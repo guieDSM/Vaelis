@@ -1,0 +1,26 @@
+[package]
+name = "vaelis-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+vaelis-model.workspace = true
+vaelis-config.workspace = true
+vaelis-net.workspace = true
+vaelis-sys.workspace = true
+vaelis-routing.workspace = true
+flate2.workspace = true
+sha2.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+url.workspace = true
+getrandom.workspace = true
+base64.workspace = true
+zeroize.workspace = true
+tempfile.workspace = true

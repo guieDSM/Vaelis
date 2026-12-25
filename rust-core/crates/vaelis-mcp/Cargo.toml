@@ -1,0 +1,25 @@
+[package]
+name = "vaelis-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "vaelis_mcp"
+path = "src/lib.rs"
+
+[[bin]]
+name = "vaelis-mcp"
+path = "src/main.rs"
+
+[dependencies]
+vaelis-ipc.workspace = true
+vaelis-model.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true

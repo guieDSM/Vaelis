@@ -1,0 +1,193 @@
+name: Rust CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-core:
+    name: rust-core (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    defaults:
+      run:
+        working-directory: rust-core
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-core -> target
+          prefix-key: rust-core
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Check all targets
+        run: cargo check --locked --workspace --all-targets
+
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Unit and integration tests
+        run: cargo test --locked --workspace
+
+      - name: Verify IPC schemas and contract docs
+        run: cargo run --locked -p vaelis-ipc --features schema --example schema -- --check ../docs/contracts
+
+      - name: Build release
+        run: cargo build --release --locked --workspace
+
+      - name: Upload Windows vaelis-core and vaelis-mcp binaries
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: vaelis-core-windows-x64
+          path: |
+            rust-core/target/release/vaelis-core.exe
+            rust-core/target/release/vaelis-mcp.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload Linux vaelis-core and vaelis-mcp binaries
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: vaelis-core-linux-x64
+          path: |
+            rust-core/target/release/vaelis-core
+            rust-core/target/release/vaelis-mcp
+          if-no-files-found: error
+          retention-days: 1
+
+  rust-ui:
+    name: rust-ui (${{ matrix.os }})
+    needs: rust-core
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    defaults:
+      run:
+        working-directory: rust-ui
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux GUI dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libgtk-3-dev \
+            libatk1.0-dev \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libfontconfig1-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-ui -> target
+          prefix-key: rust-ui
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Check all targets
+        run: cargo check --locked --all-targets
+
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Unit tests
+        run: cargo test --locked
+
+      - name: Build release
+        run: cargo build --release --locked
+
+      - name: Download Windows vaelis-core and vaelis-mcp binaries
+        if: runner.os == 'Windows'
+        uses: actions/download-artifact@v4
+        with:
+          name: vaelis-core-windows-x64
+          path: ${{ runner.temp }}/vaelis-core-bin
+
+      - name: Download Linux vaelis-core and vaelis-mcp binaries
+        if: runner.os == 'Linux'
+        uses: actions/download-artifact@v4
+        with:
+          name: vaelis-core-linux-x64
+          path: ${{ runner.temp }}/vaelis-core-bin
+
+      - name: Run live_core and e2e_flows integration tests against built Linux vaelis-core and vaelis-mcp
+        if: runner.os == 'Linux'
+        env:
+          VAELIS_TEST_CORE: ${{ runner.temp }}/vaelis-core-bin/vaelis-core
+          VAELIS_TEST_MCP: ${{ runner.temp }}/vaelis-core-bin/vaelis-mcp
+        run: |
+          chmod +x "$VAELIS_TEST_CORE" "$VAELIS_TEST_MCP"
+          cargo test --locked --test live_core -- --ignored --nocapture
+          cargo test --locked --test e2e_flows -- --ignored --nocapture
+
+      - name: Run live_core and e2e_flows integration tests against built vaelis-core.exe and vaelis-mcp.exe
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VAELIS_TEST_CORE: ${{ runner.temp }}\vaelis-core-bin\vaelis-core.exe
+          VAELIS_TEST_MCP: ${{ runner.temp }}\vaelis-core-bin\vaelis-mcp.exe
+        run: |
+          cargo test --locked --test live_core -- --ignored --nocapture
+          cargo test --locked --test e2e_flows -- --ignored --nocapture
+
+      - name: Smoke-test Windows portable packaging
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: .
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP ('portable-smoke-' + [guid]::NewGuid().ToString('N'))
+          try {
+            & ./packaging/rust-windows/build-portable.ps1 `
+              -UiExe rust-ui/target/release/vaelis-ui.exe `
+              -CoreExe (Join-Path $env:RUNNER_TEMP 'vaelis-core-bin\vaelis-core.exe') `
+              -McpExe (Join-Path $env:RUNNER_TEMP 'vaelis-core-bin\vaelis-mcp.exe') `
+              -OutputDir $out `
+              -AllowMissingEngines | Out-Null
+            if (-not (Get-ChildItem -LiteralPath $out -Filter '*.zip')) { throw 'Portable zip missing' }
+          }
+          finally {
+            if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Recurse -Force }
+          }

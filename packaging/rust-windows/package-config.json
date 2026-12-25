@@ -1,0 +1,31 @@
+{
+    "productName":  "Vaelis",
+    "displayName":  "Vaelis",
+    "publisher":  "Vaelis",
+    "version":  "0.1.0",
+    "versionInfo":  "0.1.0.0",
+    "appId":  "Vaelis-UI",
+    "installDirName":  "Vaelis",
+    "archivePrefix":  "Vaelis",
+    "installerMutex":  "VaelisInstaller",
+    "innoAppId":  "{{6D761E6C-8070-43A5-A5AD-5D87C64639E8}",
+    "autoStartValueName":  "Vaelis",
+    "homepageUrl":  "https://github.com/Vaelis/Vaelis",
+    "uiDataDirName":  "Vaelis-UI",
+    "coreDataDirName":  "Vaelis",
+    "uiExe":  "vaelis-ui.exe",
+    "coreExe":  "vaelis-core.exe",
+    "mcpBinary":  "vaelis-mcp.exe",
+    "enginesDir":  "engines",
+    "requiredEngineFiles":  [
+                                "sing-box.exe",
+                                "xray.exe"
+                            ],
+    "optionalEngineFiles":  [
+                                "libcronet.dll",
+                                "cronet-LICENSE"
+                            ],
+    "bundledRulesSubdir":  "rules",
+    "licenseFile":  "LICENSE",
+    "iconFile":  "rust-ui/assets/vaelis.ico"
+}
