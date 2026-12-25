@@ -33,7 +33,7 @@
   #define AutoStartValueName "Vaelis"
 #endif
 #ifndef HomepageUrl
-  #define HomepageUrl "https://github.com/Vaelis/Vaelis"
+  #define HomepageUrl "https://github.com/guieDSM/Vaelis"
 #endif
 #ifndef UiDataDirName
   #define UiDataDirName "Vaelis-UI"

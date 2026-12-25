@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Builds a clean, reproducible portable Windows x64 zip for the Rust client.
 .DESCRIPTION
@@ -234,10 +234,11 @@ Status in this archive:
 $($config.displayName) $($config.version) — Portable (Windows x64)
 ================================================================
 
-Launch with the bundled core (cmd.exe):
-  .\$($config.uiExe) --core "%CD%\$($config.coreExe)" --engine-dir "%CD%\$($config.enginesDir)"
+Quick start:
+  Double-click $($config.uiExe) — it automatically discovers the bundled
+  $($config.coreExe) and $($config.enginesDir)\ next to it.
 
-Or in PowerShell:
+Explicit CLI launch (PowerShell):
   .\$($config.uiExe) --core "`$PWD\$($config.coreExe)" --engine-dir "`$PWD\$($config.enginesDir)"
 
 For a fully self-contained portable data folder next to the app, add:
@@ -247,7 +248,7 @@ Optional local MCP server (stdio JSON-RPC 2.0 for AI agents):
   .\$mcpBinaryName --mode themes --data-dir "%CD%\data"
   Modes: read-only | themes | full
 
-Note: launching $($config.uiExe) without --core opens demo mode in memory.
+Note: pass --mock to open demo mode in memory without connecting to core.
 Never mix databases from an active installation without closing the old client first.
 
 Integrity:

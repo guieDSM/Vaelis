@@ -55,6 +55,18 @@ struct Sweep {
     worker: JoinHandle<Result<Vec<(Id, u32)>>>,
 }
 
+struct UpdateCheckJob {
+    id: u64,
+    cancel: Flag,
+    worker: JoinHandle<Result<UpdateInfo>>,
+}
+
+struct UpdateDownloadJob {
+    id: u64,
+    cancel: Flag,
+    worker: JoinHandle<Result<UpdatePackage>>,
+}
+
 #[derive(Default)]
 pub(crate) struct Jobs {
     next: u64,
@@ -62,6 +74,8 @@ pub(crate) struct Jobs {
     install: Option<Install>,
     tests: Option<Batch>,
     sweep: Option<Sweep>,
+    update_check: Option<UpdateCheckJob>,
+    update_download: Option<UpdateDownloadJob>,
     attempts: HashMap<SourceKey, Instant>,
 }
 
@@ -167,9 +181,72 @@ impl Jobs {
                     .filter(|t| t.id == id)
                     .map(|t| &t.cancel)
             })
+            .or_else(|| {
+                self.update_check
+                    .as_ref()
+                    .filter(|u| u.id == id)
+                    .map(|u| &u.cancel)
+            })
+            .or_else(|| {
+                self.update_download
+                    .as_ref()
+                    .filter(|u| u.id == id)
+                    .map(|u| &u.cancel)
+            })
             .ok_or(Error::NotFound)?;
         flag.store(true, Ordering::Release);
         Ok(())
+    }
+
+    pub fn check_update(&mut self, prerelease: bool, prefer_installer: bool) -> Result<u64> {
+        if self.update_check.is_some() {
+            return Err(Error::Busy);
+        }
+        let id = self.id()?;
+        let cancel = Flag::default();
+        let flag = cancel.clone();
+        let worker = Builder::new()
+            .name("update-check".into())
+            .spawn(move || {
+                vaelis_net::update::check_update(
+                    vaelis_net::update::CURRENT_VERSION,
+                    prerelease,
+                    prefer_installer,
+                    &flag,
+                )
+            })
+            .map_err(|_| Error::Unavailable)?;
+        self.update_check = Some(UpdateCheckJob { id, cancel, worker });
+        Ok(id)
+    }
+
+    pub fn download_update(
+        &mut self,
+        dir: &vaelis_sys::StateDir,
+        prerelease: bool,
+        prefer_installer: bool,
+    ) -> Result<u64> {
+        if self.update_download.is_some() {
+            return Err(Error::Busy);
+        }
+        let dest = dir.update_store()?;
+        let id = self.id()?;
+        let cancel = Flag::default();
+        let flag = cancel.clone();
+        let worker = Builder::new()
+            .name("update-download".into())
+            .spawn(move || {
+                vaelis_net::update::download_verified(
+                    &dest,
+                    vaelis_net::update::CURRENT_VERSION,
+                    prerelease,
+                    prefer_installer,
+                    &flag,
+                )
+            })
+            .map_err(|_| Error::Unavailable)?;
+        self.update_download = Some(UpdateDownloadJob { id, cancel, worker });
+        Ok(id)
     }
 
     pub fn stop_recheck(&self) {
@@ -453,11 +530,73 @@ impl Jobs {
             });
             self.tests = None;
         }
+        if self
+            .update_check
+            .as_ref()
+            .is_some_and(|u| u.worker.is_finished())
+            && let Some(job) = self.update_check.take()
+        {
+            let result = if job.cancel.load(Ordering::Acquire) {
+                Err(Error::Cancelled)
+            } else {
+                job.worker.join().unwrap_or(Err(Error::Internal))
+            };
+            let error = match result {
+                Ok(info) => {
+                    events.push(Event::Update {
+                        job_id: job.id,
+                        info,
+                    });
+                    None
+                }
+                Err(e) => Some(e),
+            };
+            events.push(log(Log::Update, error));
+            events.push(Event::Finished {
+                job_id: job.id,
+                error,
+                changes: None,
+            });
+        }
+        if self
+            .update_download
+            .as_ref()
+            .is_some_and(|u| u.worker.is_finished())
+            && let Some(job) = self.update_download.take()
+        {
+            let result = if job.cancel.load(Ordering::Acquire) {
+                Err(Error::Cancelled)
+            } else {
+                job.worker.join().unwrap_or(Err(Error::Internal))
+            };
+            let error = match result {
+                Ok(package) => {
+                    events.push(Event::UpdateReady {
+                        job_id: job.id,
+                        package,
+                    });
+                    None
+                }
+                Err(e) => Some(e),
+            };
+            events.push(log(Log::Update, error));
+            events.push(Event::Finished {
+                job_id: job.id,
+                error,
+                changes: None,
+            });
+        }
         events
     }
 
     pub fn shutdown(&mut self) {
         if let Some(job) = self.install.take() {
+            job.cancel.store(true, Ordering::Release);
+        }
+        if let Some(job) = self.update_check.take() {
+            job.cancel.store(true, Ordering::Release);
+        }
+        if let Some(job) = self.update_download.take() {
             job.cancel.store(true, Ordering::Release);
         }
         self.stop_recheck();

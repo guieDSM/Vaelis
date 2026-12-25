@@ -164,6 +164,8 @@ pub enum Purpose {
     Backups,
     Backup,
     Restore,
+    CheckUpdate(bool),
+    DownloadUpdate,
 }
 
 pub enum Effect {
@@ -205,6 +207,7 @@ pub struct Store {
     pub effects: VecDeque<Effect>,
     pub catalog_version: u64,
     pub ready_settings: bool,
+    silent_jobs: BTreeSet<u64>,
     pending: BTreeMap<u64, (Purpose, Instant)>,
     queue: VecDeque<(Request, Purpose)>,
     id: u64,
@@ -534,11 +537,14 @@ impl Store {
                     }
                     Event::Catalog => self.dirty = true,
                     Event::Finished { job_id, error, .. } => {
+                        let silent = self.silent_jobs.remove(job_id);
                         self.jobs.remove(job_id);
-                        self.dirty = true;
-                        if let Some(error) = error {
-                            self.last_code = Some(*error);
-                            self.issue = Some((*error).into());
+                        if !silent {
+                            self.dirty = true;
+                            if let Some(error) = error {
+                                self.last_code = Some(*error);
+                                self.issue = Some((*error).into());
+                            }
                         }
                     }
                     Event::Test { result, .. }
@@ -551,7 +557,11 @@ impl Store {
                 }
                 if matches!(
                     event,
-                    Event::Capture(_) | Event::Log { .. } | Event::Finished { .. }
+                    Event::Capture(_)
+                        | Event::Log { .. }
+                        | Event::Finished { .. }
+                        | Event::Update { .. }
+                        | Event::UpdateReady { .. }
                 ) {
                     self.effects.push_back(Effect::Event(event));
                 }
@@ -782,6 +792,15 @@ impl Store {
             ) => return Err(Issue::Protocol),
             (_, reply) => {
                 if let (Purpose::RuleSets, Reply::Job(job)) = (p, &reply) {
+                    self.jobs.insert(*job);
+                }
+                if let (Purpose::CheckUpdate(manual), Reply::Job(job)) = (p, &reply) {
+                    self.jobs.insert(*job);
+                    if !manual {
+                        self.silent_jobs.insert(*job);
+                    }
+                }
+                if let (Purpose::DownloadUpdate, Reply::Job(job)) = (p, &reply) {
                     self.jobs.insert(*job);
                 }
                 if matches!(

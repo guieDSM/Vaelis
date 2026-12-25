@@ -170,6 +170,7 @@ impl Lang {
             Log::Storage => self.t("Хранилище профилей", "Profile storage"),
             Log::Monitoring => self.t("Мониторинг соединений", "Connection monitoring"),
             Log::Capture => self.t("Проверка вкладки", "Tab capture"),
+            Log::Update => self.t("Обновление Vaelis", "Vaelis update"),
         }
     }
 

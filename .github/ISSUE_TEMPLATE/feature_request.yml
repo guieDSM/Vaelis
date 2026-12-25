@@ -1,0 +1,17 @@
+name: Feature request / Предложить улучшение
+description: Suggest a new feature, theme, protocol option, or MCP tool
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Goal / Идея
+      description: What problem does this solve or what would you like to add to Vaelis?
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details / Подробности
+      description: Optional mockups, workflows, or examples.

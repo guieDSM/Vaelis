@@ -56,6 +56,12 @@ pub struct Preferences {
     pub hotkeys: bool,
     pub clipboard_timeout: bool,
     pub remember_selection: bool,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    #[serde(default)]
+    pub beta_updates: bool,
+    #[serde(default)]
+    pub skipped_update: Option<String>,
     pub selected: Option<Id>,
     pub route: Option<Id>,
     pub favorites: BTreeSet<Id>,
@@ -80,6 +86,9 @@ impl Default for Preferences {
             hotkeys: false,
             clipboard_timeout: true,
             remember_selection: true,
+            auto_check_updates: true,
+            beta_updates: false,
+            skipped_update: None,
             selected: None,
             route: None,
             favorites: BTreeSet::new(),
@@ -90,6 +99,7 @@ impl Default for Preferences {
 
 pub struct Options {
     pub backend: Backend,
+    pub explicit_backend: bool,
     pub theme: Option<String>,
     pub lang: Option<Lang>,
     pub no_tray: bool,
@@ -176,18 +186,41 @@ impl Options {
                 _ => return Err(USAGE),
             }
         }
+        let explicit_backend = backend.is_some();
         let backend = backend.unwrap_or(Backend::Mock { empty: false });
         if preview.is_some() && !matches!(backend, Backend::Mock { empty: false }) {
             return Err(USAGE);
         }
         Ok(Self {
             backend,
+            explicit_backend,
             theme,
             lang,
             no_tray,
             no_save,
             preview,
         })
+    }
+
+    /// When launched directly without `--core`/`--mock`/`--empty`/`--preview-dir`,
+    /// automatically connect to a bundled `vaelis-core` binary beside the UI executable.
+    pub fn resolve_bundled_core(&mut self) {
+        if self.explicit_backend || self.preview.is_some() {
+            return;
+        }
+        let Ok(exe) = env::current_exe() else {
+            return;
+        };
+        let Some(dir) = exe.parent() else {
+            return;
+        };
+        if let Some((core, engines)) = discover_core_beside(dir) {
+            self.backend = Backend::Process {
+                executable: core,
+                data_dir: None,
+                engine_dir: engines,
+            };
+        }
     }
 
     pub fn config_dir(&self) -> Option<PathBuf> {
@@ -224,6 +257,25 @@ impl Options {
 
 const MAX_PREFS_BYTES: u64 = 512 * 1024;
 const MAX_FAVORITES: usize = 10_000;
+
+fn discover_core_beside(dir: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
+    let name = if cfg!(windows) {
+        "vaelis-core.exe"
+    } else {
+        "vaelis-core"
+    };
+    let core = dir.join(name);
+    let meta = fs::symlink_metadata(&core).ok()?;
+    if is_reparse(&meta) || !meta.is_file() {
+        return None;
+    }
+    let engines = dir.join("engines");
+    let engine_dir = fs::symlink_metadata(&engines)
+        .ok()
+        .filter(|m| !is_reparse(m) && m.is_dir())
+        .map(|_| engines);
+    Some((core, engine_dir))
+}
 
 impl Preferences {
     pub fn load(file: Option<&Path>) -> Checked<Self> {
@@ -411,5 +463,25 @@ mod tests {
         fs::write(&file, format!("{{\"favorites\":[{too_many}]}}")).unwrap();
         assert_eq!(Preferences::load(Some(&file)).unwrap_err(), Issue::Storage);
         assert_eq!(atomic_write(dir.path(), b"x"), Err(Issue::File));
+    }
+
+    #[test]
+    fn bundled_core_discovery_finds_sibling_binary_and_engines() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(discover_core_beside(dir.path()).is_none());
+        let name = if cfg!(windows) {
+            "vaelis-core.exe"
+        } else {
+            "vaelis-core"
+        };
+        let core = dir.path().join(name);
+        fs::write(&core, b"stub").unwrap();
+        assert_eq!(discover_core_beside(dir.path()), Some((core.clone(), None)));
+        let engines = dir.path().join("engines");
+        fs::create_dir(&engines).unwrap();
+        assert_eq!(
+            discover_core_beside(dir.path()),
+            Some((core, Some(engines)))
+        );
     }
 }

@@ -1440,6 +1440,48 @@
           "properties": {
             "op": {
               "type": "string",
+              "const": "check_update"
+            },
+            "prefer_installer": {
+              "type": "boolean"
+            },
+            "prerelease": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "prerelease",
+            "prefer_installer"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "download_update"
+            },
+            "prefer_installer": {
+              "type": "boolean"
+            },
+            "prerelease": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "prerelease",
+            "prefer_installer"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
               "const": "shutdown"
             }
           },

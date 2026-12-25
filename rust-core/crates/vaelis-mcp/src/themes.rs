@@ -752,6 +752,9 @@ pub fn theme_schema_json() -> Value {
             "lang": ["ru", "en"],
             "reduce_motion": { "type": "boolean", "default": false },
             "close_to_tray": { "type": "boolean", "default": true },
+            "auto_check_updates": { "type": "boolean", "default": true },
+            "beta_updates": { "type": "boolean", "default": false },
+            "skipped_update": "Optional version string skipped by the user or null",
             "log_limit": { "type": "integer", "min": 200, "max": 10000, "default": 2000 }
         },
         "wcag": {
@@ -1254,9 +1257,19 @@ impl ThemeStore {
                     prefs.insert(key.clone(), json!(n));
                 }
                 "compact_sidebar" | "show_speed_graph" | "reduce_motion" | "close_to_tray"
-                | "hotkeys" | "clipboard_timeout" | "remember_selection" => {
+                | "hotkeys" | "clipboard_timeout" | "remember_selection" | "auto_check_updates"
+                | "beta_updates" => {
                     let b = value.as_bool().ok_or(Error::InvalidInput)?;
                     prefs.insert(key.clone(), Value::Bool(b));
+                }
+                "skipped_update" => {
+                    if value.is_null() {
+                        prefs.insert(key.clone(), Value::Null);
+                    } else {
+                        let s = value.as_str().ok_or(Error::InvalidInput)?;
+                        let clean = validate_theme_text(s, 64)?;
+                        prefs.insert(key.clone(), Value::String(clean));
+                    }
                 }
                 _ => return Err(Error::InvalidInput),
             }
@@ -1289,6 +1302,9 @@ fn default_ui_prefs() -> Map<String, Value> {
     m.insert("hotkeys".into(), json!(false));
     m.insert("clipboard_timeout".into(), json!(true));
     m.insert("remember_selection".into(), json!(true));
+    m.insert("auto_check_updates".into(), json!(true));
+    m.insert("beta_updates".into(), json!(false));
+    m.insert("skipped_update".into(), Value::Null);
     m.insert("log_limit".into(), json!(2000));
     m
 }

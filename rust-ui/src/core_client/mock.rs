@@ -950,6 +950,35 @@ impl Peer {
                 Reply::Ok
             }
             Cancel { .. } | Shutdown {} => Reply::Ok,
+            CheckUpdate {
+                prerelease,
+                prefer_installer,
+            } => {
+                self.job += 1;
+                let job = self.job;
+                self.events.push(Event::Update {
+                    job_id: job,
+                    info: UpdateInfo {
+                        current_version: crate::updater::CURRENT_VERSION.into(),
+                        latest_version: crate::updater::CURRENT_VERSION.into(),
+                        available: false,
+                        prerelease,
+                        release_url: crate::updater::RELEASES_URL.into(),
+                        notes: String::new(),
+                        asset_name: None,
+                        has_sha256: false,
+                        is_installer: prefer_installer,
+                        published_at: None,
+                    },
+                });
+                self.events.push(Event::Finished {
+                    job_id: job,
+                    error: None,
+                    changes: None,
+                });
+                Reply::Job(job)
+            }
+            DownloadUpdate { .. } => return Err(Error::Unsupported),
             RuleSets {} => Reply::RuleSets(vec![
                 RuleSetInfo {
                     file: "media.srs".into(),

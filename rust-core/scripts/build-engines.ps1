@@ -2,7 +2,7 @@
 # the Go backend nor needs its wrapper, SQLite code or RPC server.
 [CmdletBinding()]
 param(
-    [string]$ModuleDirectory = (Join-Path $PSScriptRoot '..\..\core\server'),
+    [string]$ModuleDirectory = (Join-Path $PSScriptRoot 'engines-go'),
     [switch]$Offline
 )
 Set-StrictMode -Version Latest

@@ -299,6 +299,7 @@ impl App {
                     |ui| {
                         ui.set_width(content.width());
                         self.banner(ui);
+                        self.update_banner(ui);
                         ui.add_enabled_ui(self.store.link.phase != Phase::Closing, |ui| match self
                             .page
                         {
@@ -359,6 +360,72 @@ impl App {
                         }
                     } else if c::tool(ui, icon::X, l.close()).clicked() {
                         self.store.issue = None;
+                    }
+                });
+            });
+        });
+        ui.add_space(6.);
+    }
+    fn update_banner(&mut self, ui: &mut Ui) {
+        if self.backend.demo() || self.preview.is_some() {
+            return;
+        }
+        let Some(info) = self.update.info.clone().filter(|i| i.available) else {
+            return;
+        };
+        if self.prefs.skipped_update.as_deref() == Some(info.latest_version.as_str()) {
+            return;
+        }
+        let l = self.prefs.lang;
+        let p = Palette::get(ui);
+        let downloading = self.update.downloading();
+        let frame = egui::Frame::new()
+            .fill(p.selected)
+            .corner_radius(crate::design::themes::ThemeRuntime::get(ui.ctx()).group_radius)
+            .stroke(Stroke::new(1_f32, p.line))
+            .inner_margin(10);
+        frame.show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            c::line(ui, 34., |ui| {
+                c::glyph(ui, icon::ARROW_CIRCLE_UP, 20., p.tint);
+                let label = if downloading {
+                    format!(
+                        "{} v{}…",
+                        l.t("Загрузка обновления Vaelis", "Downloading Vaelis"),
+                        info.latest_version
+                    )
+                } else {
+                    format!(
+                        "{} v{}",
+                        l.t("Доступно обновление Vaelis", "Vaelis update available"),
+                        info.latest_version
+                    )
+                };
+                ui.label(RichText::new(label).color(p.text));
+                c::trailing(ui, |ui| {
+                    if c::quiet(ui, l.t("Пропустить", "Skip")).clicked() {
+                        self.prefs.skipped_update = Some(info.latest_version.clone());
+                        self.persist();
+                    }
+                    if c::plain(ui, "GitHub", icon::ARROW_SQUARE_OUT).clicked() {
+                        crate::updater::open_release_page(&info.release_url);
+                    }
+                    if info.has_sha256 {
+                        ui.add_enabled_ui(!downloading && self.store.link.ready(), |ui| {
+                            if c::primary(
+                                ui,
+                                if self.update.ready.is_some() {
+                                    l.t("Установить", "Install")
+                                } else {
+                                    l.t("Обновить", "Update")
+                                },
+                                icon::DOWNLOAD_SIMPLE,
+                            )
+                            .clicked()
+                            {
+                                self.download_update();
+                            }
+                        });
                     }
                 });
             });

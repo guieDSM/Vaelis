@@ -1,0 +1,38 @@
+name: Bug report / Сообщить об ошибке
+description: Report a bug in Vaelis (UI, core, routing, engines, or MCP)
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component / Компонент
+      options:
+        - UI (vaelis-ui)
+        - Core / Routing / DNS / TUN (vaelis-core)
+        - MCP Server (vaelis-mcp)
+        - Installer / Packaging
+        - Chrome Route Capture Extension
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Vaelis Version & OS / Версия Vaelis и ОС
+      placeholder: "v0.1.0, Windows 11 x64 / Ubuntu 24.04"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened? / Что произошло?
+      description: Describe the issue and steps to reproduce. Never paste raw VPN links, passwords, UUIDs, or private keys!
+    validations:
+      required: true
+  - type: checkboxes
+    id: hygiene
+    attributes:
+      label: Safety check
+      options:
+        - label: I confirmed no passwords, subscription URLs, tokens, or private keys are included in this report.
+          required: true

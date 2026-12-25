@@ -502,6 +502,20 @@ impl Service {
                 self.db.delete_otp(id)?;
                 self.changed(Reply::Ok)
             }
+            C::CheckUpdate {
+                prerelease,
+                prefer_installer,
+            } => Ok(Reply::Job(
+                self.jobs.check_update(prerelease, prefer_installer)?,
+            )),
+            C::DownloadUpdate {
+                prerelease,
+                prefer_installer,
+            } => Ok(Reply::Job(self.jobs.download_update(
+                &self.dir,
+                prerelease,
+                prefer_installer,
+            )?)),
             C::Shutdown {} => {
                 self.shutdown()?;
                 Ok(Reply::Ok)

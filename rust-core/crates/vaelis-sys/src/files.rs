@@ -299,6 +299,19 @@ impl StateDir {
         os::check_private(&dir, true)?;
         Ok(dir)
     }
+    /// Private user-only staging directory for SHA-256 verified update packages.
+    pub fn update_store(&self) -> Result<PathBuf> {
+        check_dir(&self.0.root)?;
+        os::check_private(&self.0.root, true)?;
+        let dir = self.0.root.join("updates");
+        let dir_native = os_path(&dir)?;
+        if !dir_native.try_exists().map_err(|_| DENY)? {
+            os::create_private(&dir)?;
+        }
+        check_dir(&dir)?;
+        os::check_private(&dir, true)?;
+        Ok(dir)
+    }
     /// A forced exit skips TempDir::drop. Reclaim only sessions bearing a
     /// valid marker for this database key and exact random directory name.
     /// Recovery of OS settings must still run when a stale folder is locked.

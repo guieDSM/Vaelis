@@ -4,6 +4,7 @@
 pub mod capture;
 mod diagnostics;
 mod subscription;
+pub mod update;
 pub use diagnostics::{Control, probe, tcp_latency};
 pub use subscription::{Downloaded, download, download_asset, quota};
 

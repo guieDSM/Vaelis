@@ -14,5 +14,7 @@ vaelis-model.workspace = true
 vaelis-routing.workspace = true
 httparse.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
 ureq.workspace = true
 url.workspace = true

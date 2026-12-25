@@ -388,6 +388,124 @@ impl App {
         if shortcuts {
             self.show(Dialog::Shortcuts);
         }
+
+        header(ui, l.t("Обновления", "Updates"));
+        let mut trigger_check = false;
+        let mut trigger_download = false;
+        let mut open_url: Option<String> = None;
+        let mut persist_prefs = false;
+        c::surface(ui, |ui| {
+            let checking = self.update.checking();
+            let downloading = self.update.downloading();
+            let status_text = if downloading {
+                l.t(
+                    "Загрузка и проверка SHA-256…",
+                    "Downloading & verifying SHA-256…",
+                )
+                .to_owned()
+            } else if checking {
+                l.t("Проверка обновлений…", "Checking for updates…")
+                    .to_owned()
+            } else if let Some(issue) = self.update.error {
+                l.error(issue).to_owned()
+            } else if let Some(info) = &self.update.info {
+                if info.available {
+                    format!(
+                        "{} v{}",
+                        l.t("Доступна версия", "Version available"),
+                        info.latest_version
+                    )
+                } else {
+                    l.t("Установлена актуальная версия", "Up to date")
+                        .to_owned()
+                }
+            } else {
+                l.t("Не проверялось", "Not checked yet").to_owned()
+            };
+            status(
+                ui,
+                &format!("Vaelis v{}", crate::updater::CURRENT_VERSION),
+                &status_text,
+            );
+            c::rule(ui);
+            if c::switch_line(
+                ui,
+                l.t(
+                    "Автоматически проверять обновления",
+                    "Check for updates automatically",
+                ),
+                &mut self.prefs.auto_check_updates,
+            ) {
+                persist_prefs = true;
+            }
+            c::rule(ui);
+            if c::switch_line(
+                ui,
+                l.t(
+                    "Предварительные версии (beta)",
+                    "Pre-release versions (beta)",
+                ),
+                &mut self.prefs.beta_updates,
+            ) {
+                persist_prefs = true;
+            }
+            c::rule(ui);
+            ui.horizontal_wrapped(|ui| {
+                ui.add_enabled_ui(!checking && !downloading && self.store.link.ready(), |ui| {
+                    if c::plain(
+                        ui,
+                        l.t("Проверить обновления", "Check for updates"),
+                        icon::ARROWS_CLOCKWISE,
+                    )
+                    .clicked()
+                    {
+                        trigger_check = true;
+                    }
+                });
+                if let Some(info) = &self.update.info
+                    && info.available
+                    && info.has_sha256
+                {
+                    ui.add_enabled_ui(!downloading && self.store.link.ready(), |ui| {
+                        if c::primary(
+                            ui,
+                            if self.update.ready.is_some() {
+                                l.t("Установить", "Install")
+                            } else {
+                                l.t("Скачать и установить", "Download & install")
+                            },
+                            icon::DOWNLOAD_SIMPLE,
+                        )
+                        .clicked()
+                        {
+                            trigger_download = true;
+                        }
+                    });
+                }
+                if c::quiet(ui, "GitHub Releases").clicked() {
+                    open_url = Some(
+                        self.update
+                            .info
+                            .as_ref()
+                            .map(|i| i.release_url.clone())
+                            .unwrap_or_else(|| crate::updater::RELEASES_URL.into()),
+                    );
+                }
+            });
+        });
+        if persist_prefs {
+            self.persist();
+        }
+        if trigger_check {
+            self.check_updates(true);
+        }
+        if trigger_download {
+            self.download_update();
+        }
+        if let Some(url) = open_url {
+            crate::updater::open_release_page(&url);
+        }
+
         if self.backend.demo() {
             ui.add_space(6.);
             c::caption(ui, l.demo_detail());

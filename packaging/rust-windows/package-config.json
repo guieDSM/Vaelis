@@ -10,7 +10,7 @@
     "installerMutex":  "VaelisInstaller",
     "innoAppId":  "{{6D761E6C-8070-43A5-A5AD-5D87C64639E8}",
     "autoStartValueName":  "Vaelis",
-    "homepageUrl":  "https://github.com/Vaelis/Vaelis",
+    "homepageUrl":  "https://github.com/guieDSM/Vaelis",
     "uiDataDirName":  "Vaelis-UI",
     "coreDataDirName":  "Vaelis",
     "uiExe":  "vaelis-ui.exe",

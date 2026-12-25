@@ -1351,6 +1351,8 @@ version = "0.1.0"
 dependencies = [
  "httparse",
  "serde_json",
+ "sha2",
+ "tempfile",
  "ureq",
  "url",
  "vaelis-model",

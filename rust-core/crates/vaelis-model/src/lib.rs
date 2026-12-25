@@ -83,3 +83,30 @@ pub fn now() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |v| v.as_secs() as i64)
 }
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateInfo {
+    pub current_version: String,
+    pub latest_version: String,
+    pub available: bool,
+    pub prerelease: bool,
+    pub release_url: String,
+    pub notes: String,
+    pub asset_name: Option<String>,
+    pub has_sha256: bool,
+    pub is_installer: bool,
+    pub published_at: Option<String>,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdatePackage {
+    pub version: String,
+    pub asset_name: String,
+    pub path: String,
+    pub sha256: String,
+    pub is_installer: bool,
+}

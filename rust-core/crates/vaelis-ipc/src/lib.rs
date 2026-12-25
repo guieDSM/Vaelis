@@ -248,6 +248,14 @@ pub enum Command {
     OtpDelete {
         id: Id,
     },
+    CheckUpdate {
+        prerelease: bool,
+        prefer_installer: bool,
+    },
+    DownloadUpdate {
+        prerelease: bool,
+        prefer_installer: bool,
+    },
     Shutdown {},
 }
 
@@ -373,6 +381,14 @@ pub enum Event {
         error: Option<Error>,
         changes: Option<Changes>,
     },
+    Update {
+        job_id: u64,
+        info: UpdateInfo,
+    },
+    UpdateReady {
+        job_id: u64,
+        package: UpdatePackage,
+    },
     Capture(Capture),
     Catalog,
 }
@@ -382,7 +398,10 @@ impl Event {
             Self::State(_) => Topic::State,
             Self::Log { .. } => Topic::Log,
             Self::Stats(_) => Topic::Stats,
-            Self::Test { .. } | Self::Finished { .. } => Topic::Jobs,
+            Self::Test { .. }
+            | Self::Finished { .. }
+            | Self::Update { .. }
+            | Self::UpdateReady { .. } => Topic::Jobs,
             Self::Capture(_) => Topic::Capture,
             Self::Catalog => Topic::Catalog,
         }
@@ -412,6 +431,7 @@ pub enum Log {
     Storage,
     Monitoring,
     Capture,
+    Update,
 }
 
 /// Inherited anonymous pipes give the UI exclusive access. Require a versioned

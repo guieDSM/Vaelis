@@ -528,6 +528,9 @@ pub fn list_tools() -> Value {
                     "hotkeys": { "type": "boolean" },
                     "clipboard_timeout": { "type": "boolean" },
                     "remember_selection": { "type": "boolean" },
+                    "auto_check_updates": { "type": "boolean" },
+                    "beta_updates": { "type": "boolean" },
+                    "skipped_update": { "type": ["string", "null"] },
                     "log_limit": { "type": "integer", "minimum": 200, "maximum": 10000 }
                 },
                 "additionalProperties": false

@@ -707,6 +707,70 @@
           "type": "object",
           "properties": {
             "data": {
+              "type": "object",
+              "properties": {
+                "info": {
+                  "$ref": "#/$defs/UpdateInfo"
+                },
+                "job_id": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "job_id",
+                "info"
+              ]
+            },
+            "kind": {
+              "type": "string",
+              "const": "update"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "data": {
+              "type": "object",
+              "properties": {
+                "job_id": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0
+                },
+                "package": {
+                  "$ref": "#/$defs/UpdatePackage"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "job_id",
+                "package"
+              ]
+            },
+            "kind": {
+              "type": "string",
+              "const": "update_ready"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "data": {
               "$ref": "#/$defs/Capture"
             },
             "kind": {
@@ -948,7 +1012,8 @@
         "probe",
         "storage",
         "monitoring",
-        "capture"
+        "capture",
+        "update"
       ]
     },
     "Logic": {
@@ -3052,6 +3117,86 @@
         }
       },
       "additionalProperties": false
+    },
+    "UpdateInfo": {
+      "type": "object",
+      "properties": {
+        "asset_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "current_version": {
+          "type": "string"
+        },
+        "has_sha256": {
+          "type": "boolean"
+        },
+        "is_installer": {
+          "type": "boolean"
+        },
+        "latest_version": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "string"
+        },
+        "prerelease": {
+          "type": "boolean"
+        },
+        "published_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "release_url": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "current_version",
+        "latest_version",
+        "available",
+        "prerelease",
+        "release_url",
+        "notes",
+        "has_sha256",
+        "is_installer"
+      ]
+    },
+    "UpdatePackage": {
+      "type": "object",
+      "properties": {
+        "asset_name": {
+          "type": "string"
+        },
+        "is_installer": {
+          "type": "boolean"
+        },
+        "path": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "asset_name",
+        "path",
+        "sha256",
+        "is_installer"
+      ]
     }
   }
 }

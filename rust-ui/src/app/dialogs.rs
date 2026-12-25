@@ -42,6 +42,7 @@ pub(super) enum Confirm {
     DeleteRoute(Id),
     DeleteOtp(Id, String),
     DeleteRule(Id, usize, Box<dto::Rule>),
+    InstallUpdate(Box<dto::UpdatePackage>),
 }
 
 pub(super) struct Picker {
@@ -396,6 +397,26 @@ impl App {
                 .into(),
                 l.add(),
             ),
+            Confirm::InstallUpdate(pkg) => (
+                l.t("Установить обновление?", "Install update?"),
+                format!(
+                    "Vaelis v{} ({}). {}",
+                    pkg.version,
+                    pkg.asset_name,
+                    if pkg.is_installer {
+                        l.t(
+                            "Контрольная сумма SHA-256 подтверждена. Приложение закроется и запустит установщик.",
+                            "SHA-256 checksum verified. Vaelis will close and launch the installer.",
+                        )
+                    } else {
+                        l.t(
+                            "Контрольная сумма SHA-256 подтверждена. Приложение закроется, обновит файлы на месте и запустится снова.",
+                            "SHA-256 checksum verified. Vaelis will close, apply files in place, and relaunch.",
+                        )
+                    }
+                ),
+                l.t("Установить", "Install"),
+            ),
         };
         c::section(ui, title);
         c::secondary(ui, body);
@@ -404,7 +425,10 @@ impl App {
             l,
             label,
             true,
-            !matches!(action, Confirm::Restart(_) | Confirm::ImportOtp(_)),
+            !matches!(
+                action,
+                Confirm::Restart(_) | Confirm::ImportOtp(_) | Confirm::InstallUpdate(_)
+            ),
         ) {
             Decision::Submit => {
                 match action {
@@ -441,6 +465,7 @@ impl App {
                     Confirm::ImportOtp(data) => {
                         self.submit(credentials::import(data.clone()), Purpose::OtpMutation)
                     }
+                    Confirm::InstallUpdate(pkg) => self.apply_downloaded_update(pkg.as_ref()),
                 }
                 true
             }

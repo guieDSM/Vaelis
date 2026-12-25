@@ -63,7 +63,8 @@ pub fn run() -> eframe::Result {
         println!("{}", crate::preferences::USAGE);
         return Ok(());
     }
-    let options = Options::parse(args).map_err(|msg| eframe::Error::AppCreation(msg.into()))?;
+    let mut options = Options::parse(args).map_err(|msg| eframe::Error::AppCreation(msg.into()))?;
+    options.resolve_bundled_core();
     let prefs = Preferences::load(options.file().as_deref()).unwrap_or_default();
     let initial_png = app_icon::resolve_png(prefs.app_icon, None, options.config_dir().as_deref());
     let mut viewport = egui::ViewportBuilder::default()
@@ -120,6 +121,27 @@ impl StyleKey {
     }
 }
 
+#[derive(Default)]
+pub(super) struct UpdateState {
+    pub check_req: Option<(u64, bool)>,
+    pub check_job: Option<(u64, bool)>,
+    pub download_req: Option<u64>,
+    pub download_job: Option<u64>,
+    pub info: Option<dto::UpdateInfo>,
+    pub ready: Option<dto::UpdatePackage>,
+    pub error: Option<Issue>,
+    pub next_auto: Option<Instant>,
+}
+
+impl UpdateState {
+    pub(super) fn checking(&self) -> bool {
+        self.check_req.is_some() || self.check_job.is_some()
+    }
+    pub(super) fn downloading(&self) -> bool {
+        self.download_req.is_some() || self.download_job.is_some()
+    }
+}
+
 struct App {
     backend: Backend,
     client: Option<Client>,
@@ -157,6 +179,7 @@ struct App {
     route_view: Option<(Id, Box<dto::Route>)>,
     routing: routing::Routing,
     pause_question: Option<(Op, Purpose)>,
+    update: UpdateState,
     preview: Option<preview::Preview>,
 }
 
@@ -225,6 +248,11 @@ impl App {
         }
         let mut settings = settings::SettingsView::default();
         settings.theme_editor.accent_input = prefs.accent_override.clone().unwrap_or_default();
+        let update = UpdateState {
+            next_auto: (!options.backend.demo() && options.preview.is_none())
+                .then(|| Instant::now() + Duration::from_secs(8)),
+            ..Default::default()
+        };
         let mut app = Self {
             backend: options.backend,
             client: None,
@@ -255,6 +283,7 @@ impl App {
             route_view: None,
             routing: routing::Routing::default(),
             pause_question: None,
+            update,
             dialog_issue: None,
             waiting: None,
             notice: None,
@@ -597,6 +626,9 @@ impl App {
             self.prefs.show_speed_graph = disk.show_speed_graph;
             self.prefs.lang = disk.lang;
             self.prefs.reduce_motion = disk.reduce_motion;
+            self.prefs.auto_check_updates = disk.auto_check_updates;
+            self.prefs.beta_updates = disk.beta_updates;
+            self.prefs.skipped_update = disk.skipped_update;
             self.settings.theme_editor.accent_input =
                 self.prefs.accent_override.clone().unwrap_or_default();
             changed = true;
@@ -667,6 +699,20 @@ impl App {
                     if matches!(purpose, Purpose::Coverage(_)) {
                         self.coverage_failed(id, issue);
                     }
+                    if let Purpose::CheckUpdate(manual) = purpose
+                        && self.update.check_req.is_some_and(|(req, _)| req == id)
+                    {
+                        self.update.check_req = None;
+                        if manual {
+                            self.update.error = Some(issue);
+                        } else {
+                            self.update.next_auto = Some(Instant::now() + Duration::from_secs(300));
+                        }
+                    }
+                    if purpose == Purpose::DownloadUpdate && self.update.download_req == Some(id) {
+                        self.update.download_req = None;
+                        self.update.error = Some(issue);
+                    }
                     if self.waiting == Some(id) {
                         self.waiting = None;
                         self.dialog_issue = Some(issue);
@@ -683,6 +729,10 @@ impl App {
             self.activity.traffic.request = None;
             self.waiting = None;
             self.pause_question = None;
+            self.update.check_req = None;
+            self.update.check_job = None;
+            self.update.download_req = None;
+            self.update.download_job = None;
             if self.hidden.get() {
                 self.show_window(ctx);
             }
@@ -721,6 +771,20 @@ impl App {
             && let Reply::Route(route) = reply
         {
             self.coverage_ready(id, route_id, &route);
+            return;
+        }
+        if let (Purpose::CheckUpdate(manual), Reply::Job(job)) = (purpose, &reply) {
+            if self.update.check_req.is_some_and(|(req, _)| req == id) {
+                self.update.check_req = None;
+                self.update.check_job = Some((*job, manual));
+            }
+            return;
+        }
+        if let (Purpose::DownloadUpdate, Reply::Job(job)) = (purpose, &reply) {
+            if self.update.download_req == Some(id) {
+                self.update.download_req = None;
+                self.update.download_job = Some(*job);
+            }
             return;
         }
         if self.waiting != Some(id) {
@@ -834,10 +898,120 @@ impl App {
             _ => self.dialog_issue = Some(Issue::Protocol),
         }
     }
+
+    pub(super) fn check_updates(&mut self, manual: bool) {
+        if self.update.checking() || self.update.downloading() || !self.store.link.ready() {
+            return;
+        }
+        self.update.error = None;
+        self.update.next_auto = Some(Instant::now() + Duration::from_secs(3600));
+        let req_id = self.store.queue(
+            Op::CheckUpdate {
+                prerelease: self.prefs.beta_updates,
+                prefer_installer: crate::updater::detect_installed_mode(),
+            },
+            Purpose::CheckUpdate(manual),
+        );
+        self.update.check_req = Some((req_id, manual));
+    }
+
+    pub(super) fn download_update(&mut self) {
+        if self.update.downloading() || !self.store.link.ready() {
+            return;
+        }
+        if let Some(pkg) = self.update.ready.clone() {
+            self.show(Dialog::Confirm(Confirm::InstallUpdate(Box::new(pkg))));
+            return;
+        }
+        self.update.error = None;
+        let req_id = self.store.queue(
+            Op::DownloadUpdate {
+                prerelease: self.prefs.beta_updates,
+                prefer_installer: crate::updater::detect_installed_mode(),
+            },
+            Purpose::DownloadUpdate,
+        );
+        self.update.download_req = Some(req_id);
+    }
+
+    pub(super) fn apply_downloaded_update(&mut self, pkg: &dto::UpdatePackage) {
+        match crate::updater::launch_verified_update(
+            Path::new(&pkg.path),
+            &pkg.sha256,
+            pkg.is_installer,
+        ) {
+            Ok(()) => {
+                self.dismiss();
+                self.store.shutdown();
+            }
+            Err(issue) => {
+                self.update.error = Some(issue);
+                self.report(issue);
+            }
+        }
+    }
+
+    fn maybe_auto_check_updates(&mut self) {
+        if self.backend.demo()
+            || self.preview.is_some()
+            || !self.prefs.auto_check_updates
+            || !self.store.link.ready()
+            || self.update.checking()
+            || self.update.downloading()
+        {
+            return;
+        }
+        if let Some(when) = self.update.next_auto
+            && Instant::now() >= when
+        {
+            self.check_updates(false);
+        }
+    }
+
     fn event(&mut self, event: Event) {
         let l = self.prefs.lang;
         match event {
             Event::Capture(capture) => self.accept_capture(capture),
+            Event::Update { info, .. } => {
+                let manual = self.update.check_job.is_some_and(|(_, m)| m);
+                if manual
+                    && info.available
+                    && self.prefs.skipped_update.as_deref() == Some(info.latest_version.as_str())
+                {
+                    self.prefs.skipped_update = None;
+                    self.persist();
+                }
+                if self
+                    .update
+                    .ready
+                    .as_ref()
+                    .is_some_and(|p| p.version != info.latest_version)
+                {
+                    self.update.ready = None;
+                }
+                let available = info.available;
+                let latest = info.latest_version.clone();
+                self.update.info = Some(info);
+                self.update.error = None;
+                if manual {
+                    if available {
+                        self.flash(format!(
+                            "{} v{latest}",
+                            l.t("Доступно обновление Vaelis", "Vaelis update available")
+                        ));
+                    } else {
+                        self.flash(l.t(
+                            "Установлена актуальная версия Vaelis",
+                            "Vaelis is up to date",
+                        ));
+                    }
+                }
+            }
+            Event::UpdateReady { package, .. } => {
+                self.update.ready = Some(package.clone());
+                self.update.error = None;
+                self.show(Dialog::Confirm(Confirm::InstallUpdate(Box::new(package))));
+            }
             Event::Log {
                 at,
                 level,
@@ -865,6 +1039,25 @@ impl App {
                 changes,
                 ..
             } => {
+                if self.update.check_job.is_some_and(|(id, _)| id == job_id) {
+                    let manual = self.update.check_job.take().is_some_and(|(_, m)| m);
+                    if let Some(err) = error {
+                        if manual {
+                            self.update.error = Some(err.into());
+                        } else {
+                            // Retry transient silent errors after 5 minutes while window is open.
+                            self.update.next_auto = Some(Instant::now() + Duration::from_secs(300));
+                        }
+                    }
+                    return;
+                }
+                if self.update.download_job == Some(job_id) {
+                    self.update.download_job = None;
+                    if let Some(err) = error {
+                        self.update.error = Some(err.into());
+                    }
+                    return;
+                }
                 self.asset_finished(job_id, error);
                 if error.is_none() {
                     if let Some(changes) = changes
@@ -965,6 +1158,7 @@ impl App {
         self.clipboard.tick(ctx);
         if !self.hidden.get() {
             self.hot_reload_themes(ctx);
+            self.maybe_auto_check_updates();
             if !self.quit_requested {
                 self.shortcuts(ctx);
             }
