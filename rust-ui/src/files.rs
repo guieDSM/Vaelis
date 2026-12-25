@@ -132,16 +132,15 @@ pub fn har_hosts(data: &[u8]) -> Checked<Secret> {
 }
 
 pub(crate) fn is_reparse(meta: &std::fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        meta.file_attributes() & 0x0400 != 0
+        meta.file_type().is_symlink() || meta.file_attributes() & 0x0400 != 0
     }
     #[cfg(not(windows))]
-    false
+    {
+        meta.file_type().is_symlink()
+    }
 }
 
 pub(crate) fn open_regular_nofollow(path: &Path) -> std::io::Result<std::fs::File> {

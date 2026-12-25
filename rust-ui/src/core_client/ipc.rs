@@ -23,31 +23,22 @@ impl Drop for Owner {
 }
 
 fn is_reparse(meta: &std::fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        meta.file_attributes() & 0x0400 != 0
-    }
-    #[cfg(not(windows))]
-    false
+    crate::files::is_reparse(meta)
 }
 
 fn local(path: &Path) -> bool {
-    if !path.is_absolute()
-        || path
+    let base_ok = path.is_absolute()
+        && !path
             .components()
             .any(|p| matches!(p, Component::ParentDir | Component::CurDir))
-        || path
+        && !path
             .to_str()
-            .is_some_and(|s| s.split(['\\', '/']).any(|seg| matches!(seg, "." | "..")))
-    {
-        return false;
-    }
+            .is_some_and(|s| s.split(['\\', '/']).any(|seg| matches!(seg, "." | "..")));
     #[cfg(windows)]
     {
+        if !base_ok {
+            return false;
+        }
         if !matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_)))
         {
             return false;
@@ -68,8 +59,12 @@ fn local(path: &Path) -> bool {
                 }
             }
         }
+        true
     }
-    true
+    #[cfg(not(windows))]
+    {
+        base_ok
+    }
 }
 
 pub(super) fn spawn(
