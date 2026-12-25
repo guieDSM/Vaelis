@@ -796,6 +796,23 @@ fn validation_and_ipc_reject_hostile_paths_ports_hosts_and_urls() {
             );
         }
     }
+    #[cfg(not(windows))]
+    for bad_path in [
+        "relative/vaelis-core",
+        "/tmp/../vaelis-core",
+        "/tmp/./vaelis-core",
+    ] {
+        let backend = Backend::Process {
+            executable: bad_path.into(),
+            data_dir: None,
+            engine_dir: None,
+        };
+        assert_eq!(
+            backend.open(|| {}).err(),
+            Some(Issue::File),
+            "ipc accepted hostile path: {bad_path:?}"
+        );
+    }
 
     // URLs
     for bad in [
