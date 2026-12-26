@@ -1330,6 +1330,8 @@ dependencies = [
  "tempfile",
  "vaelis-ipc",
  "vaelis-model",
+ "vaelis-sys",
+ "zeroize",
 ]
 
 [[package]]
@@ -1349,6 +1351,7 @@ dependencies = [
 name = "vaelis-net"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "httparse",
  "serde_json",
  "sha2",

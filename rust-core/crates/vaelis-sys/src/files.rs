@@ -13,6 +13,7 @@ use zeroize::Zeroizing;
 const DENY: Error = Error::PermissionDenied;
 const KEY: &str = "storage.key";
 const DATABASE: &str = "core.db";
+const ENDPOINT: &str = "ipc.endpoint";
 pub(crate) const JOURNAL: &str = "network.journal";
 
 pub fn default_base() -> Result<PathBuf> {
@@ -114,6 +115,17 @@ fn sqlite_files(path: &Path, private: bool) -> Result<()> {
 pub fn checked_database(path: &Path) -> Result<()> {
     checked_file(path)?;
     sqlite_files(path, false)
+}
+
+/// Reads the owner-only `core-v1/ipc.endpoint` attach descriptor without
+/// acquiring `owner.lock` (strictly rejecting symlinks/reparse points and
+/// verifying owner-only permissions).
+pub fn read_endpoint(base: &Path) -> Result<Zeroizing<Vec<u8>>> {
+    check_dir(base)?;
+    let root = base.join("core-v1");
+    check_dir(&root)?;
+    os::check_private(&root, true)?;
+    read_file(&root.join(ENDPOINT), 512)
 }
 
 struct Data {
@@ -282,6 +294,24 @@ impl StateDir {
     }
     pub fn base(&self) -> &Path {
         &self.0.base
+    }
+    /// Publishes the loopback IPC attach descriptor inside the private owner-only
+    /// `core-v1/` directory so local tools (such as `vaelis-mcp`) can attach to
+    /// the live desktop core without spawning a second owner.
+    pub fn write_endpoint(&self, bytes: &[u8]) -> Result<()> {
+        check_dir(&self.0.root)?;
+        os::check_private(&self.0.root, true)?;
+        let path = self.0.root.join(ENDPOINT);
+        let replace = regular(&path)?;
+        write_atomic(&self.0.root, ENDPOINT, bytes, replace)
+    }
+    pub fn remove_endpoint(&self) {
+        let path = self.0.root.join(ENDPOINT);
+        if regular(&path).unwrap_or(false)
+            && let Ok(native) = os_path(&path)
+        {
+            let _ = fs::remove_file(native);
+        }
     }
     /// A separate private directory, never shared with the packaged engines.
     pub fn rule_store(&self) -> Result<PathBuf> {

@@ -1,6 +1,7 @@
 use crate::{Command, Frame, Reply, Request, VERSION, encode, model::*, read, write_bytes};
 use std::{
-    io::{BufReader, Read},
+    io::{BufReader, Read, Write},
+    net::{Shutdown, SocketAddr, TcpStream},
     path::Path,
     process::{Child, Stdio},
     sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError},
@@ -10,6 +11,8 @@ use std::{
 use zeroize::Zeroizing;
 
 const MAX_OUTSTANDING: u64 = 4;
+pub const ATTACH_MAGIC: &[u8; 8] = b"VAELIS01";
+pub const ATTACH_ACK: &[u8; 2] = b"OK";
 
 struct Process(Child);
 impl Process {
@@ -51,14 +54,14 @@ fn deadline(timeout: Duration) -> Result<Instant> {
         .ok_or(Error::InvalidInput)
 }
 
-/// An exclusive UI session. Keep this on a worker thread. Handshake and
-/// shutdown wait for the child. Sending never waits for the daemon to read.
-/// Drain frames continuously, including while no request is outstanding.
+/// An IPC v1 session, either owning a spawned `vaelis-core` child process or
+/// attached to an already-running local `vaelis-core` instance via authenticated
+/// loopback transport. Keep this on a worker thread.
 pub struct Client {
     outgoing: Option<SyncSender<Bytes>>,
     incoming: Receiver<Result<Option<Frame>>>,
-    // Dropped after both channel ends, so the supervised process sees EOF.
-    process: Process,
+    // Dropped after both channel ends, so a supervised child sees EOF.
+    process: Option<Process>,
     capabilities: Capabilities,
     sent: u64,
     answered: u64,
@@ -156,6 +159,81 @@ impl Client {
                 }
             })
             .map_err(|_| Error::Unavailable)?;
+        Self::handshake(outgoing, incoming, Some(process), until)
+    }
+
+    /// Attaches to an already-running local `vaelis-core` instance on loopback
+    /// using the 32-byte owner-only session token stored in `core-v1/ipc.endpoint`.
+    pub fn attach(port: u16, token: &[u8; 32], timeout: Duration) -> Result<Self> {
+        if port == 0 {
+            return Err(Error::InvalidInput);
+        }
+        let until = deadline(timeout)?;
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        let mut stream =
+            TcpStream::connect_timeout(&addr, until.saturating_duration_since(Instant::now()))
+                .map_err(|_| Error::Unavailable)?;
+        let _ = stream.set_nodelay(true);
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(Error::Timeout);
+        }
+        stream
+            .set_write_timeout(Some(left))
+            .map_err(|_| Error::Io)?;
+        stream.set_read_timeout(Some(left)).map_err(|_| Error::Io)?;
+        let mut preamble = Zeroizing::new([0u8; 40]);
+        preamble[..8].copy_from_slice(ATTACH_MAGIC);
+        preamble[8..].copy_from_slice(token);
+        stream
+            .write_all(&*preamble)
+            .and_then(|()| stream.flush())
+            .map_err(|_| Error::Unavailable)?;
+        let mut ack = [0u8; 2];
+        stream
+            .read_exact(&mut ack)
+            .map_err(|_| Error::PermissionDenied)?;
+        if &ack != ATTACH_ACK {
+            return Err(Error::PermissionDenied);
+        }
+        stream.set_read_timeout(None).map_err(|_| Error::Io)?;
+        stream.set_write_timeout(None).map_err(|_| Error::Io)?;
+        let mut writer_stream = stream.try_clone().map_err(|_| Error::Io)?;
+        let mut reader_stream = BufReader::new(stream);
+        let (outgoing, writer) = mpsc::sync_channel::<Bytes>(MAX_OUTSTANDING as usize);
+        let (reader, incoming) = mpsc::sync_channel(16);
+        thread::Builder::new()
+            .name("core-attach-send".into())
+            .spawn(move || {
+                for bytes in writer {
+                    if write_bytes(&mut writer_stream, &bytes).is_err() {
+                        break;
+                    }
+                }
+                let _ = writer_stream.shutdown(Shutdown::Both);
+            })
+            .map_err(|_| Error::Unavailable)?;
+        thread::Builder::new()
+            .name("core-attach-recv".into())
+            .spawn(move || {
+                loop {
+                    let frame = read::<Frame>(&mut reader_stream);
+                    let end = !matches!(frame, Ok(Some(_)));
+                    if reader.send(frame).is_err() || end {
+                        break;
+                    }
+                }
+            })
+            .map_err(|_| Error::Unavailable)?;
+        Self::handshake(outgoing, incoming, None, until)
+    }
+
+    fn handshake(
+        outgoing: SyncSender<Bytes>,
+        incoming: Receiver<Result<Option<Frame>>>,
+        process: Option<Process>,
+        until: Instant,
+    ) -> Result<Self> {
         let mut session = Self {
             process,
             outgoing: Some(outgoing),
@@ -188,6 +266,10 @@ impl Client {
             Some(_) => Err(Error::InvalidFrame),
             None => Err(Error::Timeout),
         }
+    }
+
+    pub fn is_attached(&self) -> bool {
+        self.process.is_none()
     }
 
     pub fn capabilities(&self) -> &Capabilities {
@@ -261,6 +343,12 @@ impl Client {
     /// Finish only after consuming all outstanding replies. On timeout the
     /// child is terminated by the fallback guard. The watcher handles recovery.
     pub fn shutdown(mut self, timeout: Duration) -> Result<()> {
+        let Some(mut process) = self.process.take() else {
+            // Attached peer sessions disconnect cleanly without stopping the
+            // primary owner's `vaelis-core` daemon.
+            self.outgoing.take();
+            return Ok(());
+        };
         let end = deadline(timeout)?;
         let left = || end.saturating_duration_since(Instant::now());
         while self.pending() > 0 {
@@ -287,7 +375,7 @@ impl Client {
                 _ => return Err(Error::InvalidFrame),
             }
         }
-        self.process.wait(end)
+        process.wait(end)
     }
 }
 
@@ -316,7 +404,7 @@ mod tests {
         let client = Client {
             outgoing: Some(outgoing),
             incoming,
-            process: Process(child),
+            process: Some(Process(child)),
             capabilities: Capabilities::default(),
             sent: 1,
             answered: 1,

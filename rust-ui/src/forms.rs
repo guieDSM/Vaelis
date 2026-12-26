@@ -368,11 +368,24 @@ pub struct GroupForm {
 impl GroupForm {
     pub fn build(&self) -> Checked<dto::Group> {
         let mut group = self.group.clone();
-        group.name = validation::name(&group.name)?;
         if let Some(url) = &mut group.subscription {
-            dto::remote_url(url.0.trim()).map_err(|_| Issue::Url)?;
-            url.0 = url.0.trim().into();
+            let trimmed = url.0.trim();
+            // Subscription URLs shared by panels often include a `#DisplayName`
+            // fragment. Strip it cleanly before validating `remote_url`, and
+            // fall back to it when the group name is empty.
+            let (clean, frag) = match trimmed.split_once('#') {
+                Some((head, tail)) => (head.trim().to_owned(), Some(tail.trim().to_owned())),
+                None => (trimmed.to_owned(), None),
+            };
+            dto::remote_url(&clean).map_err(|_| Issue::Url)?;
+            url.0 = clean;
+            if group.name.trim().is_empty()
+                && let Some(label) = frag.filter(|s| !s.is_empty())
+            {
+                group.name = label;
+            }
         }
+        group.name = validation::name(&group.name)?;
         if let Some(hwid) = &group.hwid
             && (hwid.0.len() > 128
                 || !hwid.0.is_ascii()

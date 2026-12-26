@@ -139,6 +139,16 @@ jobs:
       - name: Build release
         run: cargo build --release --locked
 
+      - name: Verify Windows executable embeds application icon
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class IconCheck { [DllImport("shell32.dll", CharSet=CharSet.Unicode)] public static extern uint ExtractIconEx(string p, int i, IntPtr[] l, IntPtr[] s, uint n); }'
+          $exe = (Resolve-Path 'target\release\vaelis-ui.exe').Path
+          $icons = [IconCheck]::ExtractIconEx($exe, -1, $null, $null, 0)
+          Write-Host "Embedded PE icons in vaelis-ui.exe: $icons"
+          if ($icons -lt 1) { throw 'vaelis-ui.exe is missing its embedded icon resource' }
+
       - name: Download Windows vaelis-core and vaelis-mcp binaries
         if: runner.os == 'Windows'
         uses: actions/download-artifact@v4

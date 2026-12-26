@@ -10,7 +10,7 @@ mod watch;
 pub use backups::{backup, restore};
 pub use server::serve;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, atomic::AtomicBool},
     time::{Duration, Instant},
 };
@@ -47,6 +47,9 @@ pub struct Service {
     topics: Vec<Topic>,
     seq: u64,
     pending: Vec<Event>,
+    broadcast: Vec<Event>,
+    log_ring: VecDeque<Event>,
+    has_peers: bool,
     jobs: jobs::Jobs,
     capture: Option<Bridge>,
     sample_at: Instant,
@@ -84,6 +87,9 @@ impl Service {
             topics: Vec::new(),
             seq: 0,
             pending: Vec::new(),
+            broadcast: Vec::new(),
+            log_ring: VecDeque::with_capacity(64),
+            has_peers: false,
             jobs: jobs::Jobs::default(),
             capture: None,
             sample_at: clock,
@@ -121,7 +127,65 @@ impl Service {
     pub(crate) fn take_events(&mut self) -> Vec<Event> {
         std::mem::take(&mut self.pending)
     }
+    pub(crate) fn take_broadcast(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.broadcast)
+    }
+    pub(crate) fn set_has_peers(&mut self, active: bool) {
+        self.has_peers = active;
+        if !active {
+            self.broadcast.clear();
+        }
+    }
+    pub(crate) fn peer_request(
+        &mut self,
+        session: &mut ipc::Session,
+        topics: &mut Vec<Topic>,
+        req: Request,
+    ) -> (Frame, Vec<Event>) {
+        let id = req.id;
+        let mut replay = Vec::new();
+        let result = session.accept(&req).and_then(|()| {
+            if self.closing {
+                return Err(Error::Unavailable);
+            }
+            match req.command {
+                ipc::Command::Hello {} => Ok(Reply::Hello {
+                    version: ipc::VERSION,
+                    max_frame: MAX_FRAME,
+                    capabilities: self.engines.capabilities(),
+                }),
+                ipc::Command::Shutdown {} => Err(Error::PermissionDenied),
+                ipc::Command::Subscribe { topics: next } => {
+                    if next.len() > 6 || next.iter().enumerate().any(|(i, t)| next[..i].contains(t))
+                    {
+                        return Err(Error::InvalidInput);
+                    }
+                    let wants_logs = next.contains(&Topic::Log) && !topics.contains(&Topic::Log);
+                    *topics = next;
+                    if wants_logs {
+                        replay.extend(self.log_ring.iter().cloned());
+                    }
+                    Ok(Reply::Ok)
+                }
+                other => self.dispatch(other),
+            }
+        });
+        let frame = match result {
+            Ok(result) => Frame::Response { id, result },
+            Err(code) => Frame::Error { id, code },
+        };
+        (frame, replay)
+    }
     fn emit(&mut self, event: Event) {
+        if matches!(event, Event::Log { .. }) {
+            if self.log_ring.len() >= 128 {
+                self.log_ring.pop_front();
+            }
+            self.log_ring.push_back(event.clone());
+        }
+        if self.has_peers {
+            self.broadcast.push(event.clone());
+        }
         if self.topics.contains(&event.topic()) {
             self.pending.push(event);
         }
@@ -363,7 +427,7 @@ impl Service {
                 self.log(Level::Warn, Log::Refresh, Some(e));
             }
         }
-        if self.jobs.busy() {
+        if self.jobs.has_pending() {
             let none = HashSet::new();
             let active = self.active.as_ref().map_or(&none, |a| a.engine.profiles());
             let events = self
@@ -388,7 +452,7 @@ impl Service {
         }
     }
     fn delay(&self) -> Duration {
-        let idle = if self.jobs.busy() {
+        let idle = if self.jobs.has_pending() {
             Duration::from_millis(50)
         } else if self.capture.is_some() {
             Duration::from_millis(200)

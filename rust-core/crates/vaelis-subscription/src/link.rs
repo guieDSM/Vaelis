@@ -83,23 +83,34 @@ impl Query {
         }
     }
     pub(super) fn number(&self, k: &str, name: &str, v: &mut Value) -> Result<()> {
-        if let Some(s) = self.get(k) {
+        if let Some(s) = self.get(k).filter(|s| !s.is_empty()) {
             v[name] = json!(s.parse::<u32>().map_err(|_| BAD)?);
         }
         Ok(())
     }
+    pub(super) fn ignore_empty(&self, keys: &[&str]) {
+        for k in keys {
+            if let Some(f) = self.0.get(*k)
+                && f.values.iter().all(|s| s.is_empty())
+            {
+                f.read.set(true);
+            }
+        }
+    }
 }
 
 fn url_base(s: &str) -> Result<Url> {
-    let authority = s
+    let head = s.split_once('#').map_or(s, |(h, _)| h);
+    let authority = head
         .split_once("://")
         .ok_or(BAD)?
         .1
-        .split(['/', '?', '#'])
+        .split(['/', '?'])
         .next()
         .ok_or(BAD)?;
-    if s.contains('\\')
-        || s.chars().any(char::is_whitespace)
+    if head.contains('\\')
+        || head.chars().any(char::is_whitespace)
+        || s.chars().any(char::is_control)
         || authority.is_empty()
         || authority.matches('@').count() > 1
         || authority.ends_with(':')
@@ -432,6 +443,12 @@ fn fields(scheme: &str, url: &Url, q: &Query) -> Result<Profile> {
         }
         "trojan" => {
             v["password"] = json!(joined);
+            if matches!(q.get("encryption"), Some("" | "none")) {
+                // Some panels emit `encryption=none` on trojan share links.
+            } else if q.get("encryption").is_some() {
+                return Err(BAD);
+            }
+            q.ignore_empty(&["flow"]);
             transport(q, network, &mut v)?;
         }
         "anytls" => {
@@ -548,8 +565,13 @@ fn fields(scheme: &str, url: &Url, q: &Query) -> Result<Profile> {
         }
         if security == "reality" {
             tls["reality"] = json!({"enabled":true,"public_key":q.get("pbk").ok_or(BAD)?,"short_id":q.get("sid").unwrap_or("")});
-            if let Some(spx) = q.get("spx") {
+            if let Some(spx) = q.get("spx").filter(|s| !s.is_empty()) {
                 text(spx, 256)?;
+            }
+        } else {
+            q.ignore_empty(&["pbk", "sid", "spx"]);
+            if matches!(q.get("spx"), Some("/")) {
+                // Panel templates often emit default `spx=/` even on plain TLS links.
             }
         }
         for (k, key) in [
@@ -576,7 +598,7 @@ fn fields(scheme: &str, url: &Url, q: &Query) -> Result<Profile> {
                 tls[key] = json!(s.split(',').collect::<Vec<_>>());
             }
         }
-        if let Some(pin) = q.get("pinSHA256") {
+        if let Some(pin) = q.get("pinSHA256").filter(|s| !s.is_empty()) {
             if tls.get("certificate_public_key_sha256").is_some() {
                 return Err(BAD);
             }
@@ -591,6 +613,8 @@ fn fields(scheme: &str, url: &Url, q: &Query) -> Result<Profile> {
             tls["ech"] = ech;
         }
         v["tls"] = tls;
+    } else {
+        q.ignore_empty(&["sni", "fp", "alpn", "pbk", "sid", "spx"]);
     }
     profile(v, name)
 }
@@ -665,6 +689,10 @@ fn transport(q: &Query, network: &str, v: &mut Value) -> Result<()> {
     let network = match network {
         "tcp" if header_type == Some("http") => "http",
         "" | "tcp" | "raw" | "none" if matches!(header_type, None | Some("" | "none")) => {
+            q.ignore_empty(&["host", "path", "serviceName", "mode", "authority"]);
+            if matches!(q.get("path"), Some("/")) {
+                // 3x-ui / Marzban / Remnawave commonly emit `path=/` on plain TCP.
+            }
             return Ok(());
         }
         "tcp" | "raw" | "none" | "" => return Err(BAD),

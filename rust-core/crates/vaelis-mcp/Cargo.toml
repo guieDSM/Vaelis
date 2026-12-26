@@ -20,6 +20,8 @@ path = "src/main.rs"
 [dependencies]
 vaelis-ipc.workspace = true
 vaelis-model.workspace = true
+vaelis-sys.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
+zeroize.workspace = true

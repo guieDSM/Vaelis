@@ -16,12 +16,17 @@ pub use vaelis_model::subscription_quota as quota;
 
 fn redirect(current: &Url, location: &str) -> Result<Url> {
     text(location, 8192)?;
-    let next = current.join(location).map_err(|_| Error::InvalidUrl)?;
-    if current.origin() != next.origin() {
-        return Err(Error::InvalidUrl);
-    }
+    let mut next = current.join(location).map_err(|_| Error::InvalidUrl)?;
+    // HTTP requests never carry fragments; some subscription gateways append
+    // a display fragment (e.g. `#Provider`) on redirect targets.
+    next.set_fragment(None);
+    // Allows safe HTTPS -> HTTPS redirects across provider subdomains/CDNs
+    // while strictly rejecting HTTP downgrades, credentials, and SSRF hosts.
     remote_url(next.as_str())
 }
+
+const SUBSCRIPTION_USER_AGENT: &str =
+    concat!("Vaelis/", env!("CARGO_PKG_VERSION"), " (Throne/1.0.0)");
 
 fn fetch(
     source: &Secret,
@@ -29,6 +34,7 @@ fn fetch(
     cancel: &AtomicBool,
 ) -> Result<ureq::http::Response<ureq::Body>> {
     let mut url = remote_url(&source.0)?;
+    let initial_origin = url.origin();
     if let Some(value) = hwid
         && !text(&value.0, 128)?.is_ascii()
     {
@@ -37,7 +43,7 @@ fn fetch(
     let budget = Duration::from_secs(25);
     let start = Instant::now();
     let agent = remote(budget);
-    for _ in 0..=3 {
+    for _ in 0..=5 {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
@@ -47,9 +53,12 @@ fn fetch(
             .config()
             .timeout_global(Some(remaining))
             .build()
-            .header("Accept-Encoding", "identity")
-            .header("User-Agent", "Vaelis/1");
-        if let Some(value) = hwid {
+            .header("Accept-Encoding", "gzip, deflate, identity")
+            .header("User-Agent", SUBSCRIPTION_USER_AGENT);
+        // Never leak device HWID across a cross-origin redirect.
+        if let Some(value) = hwid
+            && url.origin() == initial_origin
+        {
             request = request.header("X-HWID", value.0.as_str());
         }
         let response = request.call().map_err(map_error)?;
@@ -159,17 +168,28 @@ pub fn download(source: &Secret, hwid: Option<&Secret>, cancel: &AtomicBool) -> 
 mod tests {
     use super::*;
     #[test]
-    fn reject_redirects_away_from_provider() {
+    fn redirect_policy_allows_https_subdomains_and_blocks_downgrade_or_ssrf() {
         let u = remote_url("https://sub.example/private").unwrap();
         assert_eq!(redirect(&u, "/next").unwrap().path(), "/next");
+        assert_eq!(
+            redirect(&u, "https://cdn.other.example/sub/token#DisplayName")
+                .unwrap()
+                .as_str(),
+            "https://cdn.other.example/sub/token"
+        );
+        assert_eq!(
+            redirect(&u, "//mirror.example/feed").unwrap().as_str(),
+            "https://mirror.example/feed"
+        );
         for value in [
             "http://sub.example/",
-            "//other.example/",
+            "http://cdn.other.example/sub",
             "https://127.0.0.1/",
+            "https://169.254.169.254/latest",
             "https://user@sub.example/",
-            "https://sub.example:444/",
+            "https://host.local/sub",
         ] {
-            assert!(redirect(&u, value).is_err());
+            assert!(redirect(&u, value).is_err(), "{value}");
         }
     }
     #[test]

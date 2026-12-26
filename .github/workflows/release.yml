@@ -105,6 +105,16 @@ jobs:
         working-directory: rust-ui
         run: cargo build --release --locked
 
+      - name: Verify vaelis-ui.exe embeds application icon
+        working-directory: rust-ui
+        shell: pwsh
+        run: |
+          Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class IconCheck { [DllImport("shell32.dll", CharSet=CharSet.Unicode)] public static extern uint ExtractIconEx(string p, int i, IntPtr[] l, IntPtr[] s, uint n); }'
+          $exe = (Resolve-Path 'target\release\vaelis-ui.exe').Path
+          $icons = [IconCheck]::ExtractIconEx($exe, -1, $null, $null, 0)
+          Write-Host "Embedded PE icons in vaelis-ui.exe: $icons"
+          if ($icons -lt 1) { throw 'vaelis-ui.exe is missing its embedded icon resource' }
+
       - name: Run live_core and e2e_flows against release binaries and real engines
         working-directory: rust-ui
         shell: pwsh

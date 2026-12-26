@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 vaelis-model.workspace = true
 vaelis-routing.workspace = true
+flate2.workspace = true
 httparse.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

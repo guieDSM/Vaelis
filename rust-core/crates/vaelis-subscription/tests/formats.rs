@@ -275,3 +275,78 @@ fn real_world_reality_ws_early_data_hy2_pin_and_clash_smux() {
     // Remote subscription must reject .onion targets too.
     assert!(parse_remote("socks5://hidden.onion:1080").is_err());
 }
+
+#[test]
+fn real_world_panel_subscriptions_with_spaces_empty_params_info_banners_and_full_json() {
+    // 1. Unencoded spaces in display fragment + harmless empty params from 3x-ui / Remnawave
+    let spaced = format!(
+        "vless://{UUID}@de.example.org:443?type=tcp&path=%2F&host=&serviceName=&mode=&security=reality&pbk={KEY}&fp=chrome&sni=www.example.org&sid=01&spx=%2F&encryption=none#Germany Fast 1"
+    );
+    let p = parse_link(&spaced).unwrap();
+    assert_eq!(p.name, "Germany Fast 1");
+    assert_eq!(p.kind, Protocol::Vless);
+
+    // 2. Multi-line remote subscription with info banner pointing at 127.0.0.1 + real servers
+    let banner_sub = format!(
+        "vless://{UUID}@127.0.0.1:443?security=tls&sni=info.example#Expires: 20 days\n\
+         {spaced}\n\
+         trojan://secret@nl.example.org:443?encryption=none&flow=&sni=nl.example.org&spx=%2F#Netherlands 2"
+    );
+    let parsed = parse_remote(&banner_sub).unwrap();
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(parsed[0].name, "Germany Fast 1");
+    assert_eq!(parsed[1].name, "Netherlands 2");
+
+    // 3. Full sing-box JSON subscription containing direct/selector/urltest + real VLESS node
+    let sing_full = json!({
+        "inbounds": [{"type": "mixed", "listen": "127.0.0.1", "listen_port": 2080}],
+        "outbounds": [
+            {"type": "selector", "tag": "proxy", "outbounds": ["de-node"]},
+            {"type": "direct", "tag": "direct"},
+            {"type": "block", "tag": "block"},
+            {
+                "type": "vless",
+                "tag": "de-node",
+                "server": "de.example.org",
+                "server_port": 443,
+                "uuid": UUID,
+                "tls": {"enabled": true, "server_name": "de.example.org"}
+            }
+        ],
+        "route": {"final": "proxy"}
+    });
+    let sing_parsed = parse_remote(&sing_full.to_string()).unwrap();
+    assert_eq!(sing_parsed.len(), 1);
+    assert_eq!(sing_parsed[0].name, "de-node");
+    assert_eq!(sing_parsed[0].kind, Protocol::Vless);
+
+    // 4. Xray JSON array subscription with standard settings.vnext[0]
+    let xray_arr = json!([
+        {
+            "outbounds": [
+                {"protocol": "freedom", "tag": "direct"},
+                {
+                    "protocol": "vless",
+                    "tag": "xray-node",
+                    "settings": {
+                        "vnext": [{
+                            "address": "fi.example.org",
+                            "port": 443,
+                            "users": [{"id": UUID, "encryption": "none", "flow": "xtls-rprx-vision"}]
+                        }]
+                    },
+                    "streamSettings": {
+                        "network": "xhttp",
+                        "security": "tls",
+                        "tlsSettings": {"serverName": "fi.example.org"},
+                        "xhttpSettings": {"path": "/x", "mode": "auto"}
+                    }
+                }
+            ]
+        }
+    ]);
+    let xray_parsed = parse_remote(&xray_arr.to_string()).unwrap();
+    assert_eq!(xray_parsed.len(), 1);
+    assert_eq!(xray_parsed[0].kind, Protocol::Xray);
+    assert_eq!(xray_parsed[0].name, "xray-node");
+}

@@ -101,6 +101,10 @@ impl Jobs {
         self.tests.is_some() || self.download_count() != 0 || self.sweep.is_some()
     }
 
+    pub fn has_pending(&self) -> bool {
+        self.busy() || self.update_check.is_some() || self.update_download.is_some()
+    }
+
     fn download_count(&self) -> usize {
         self.downloads.len() + usize::from(self.install.is_some())
     }

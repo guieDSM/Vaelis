@@ -23,6 +23,7 @@ impl App {
             .and_then(|s| url::Url::parse(&s.0).ok())
             .and_then(|url| url.host_str().map(str::to_owned))
             .unwrap_or_default();
+        let auto_refresh = subscription.is_some();
         let group = Group {
             name,
             subscription,
@@ -30,6 +31,7 @@ impl App {
         };
         self.show(Dialog::Group(Box::new(GroupForm {
             group,
+            refresh_after_save: auto_refresh,
             ..Default::default()
         })));
     }

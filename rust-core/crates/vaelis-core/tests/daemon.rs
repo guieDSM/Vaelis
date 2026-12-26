@@ -672,3 +672,62 @@ fn delete_group_ipc_contract_enforces_not_found_and_conflict() {
     assert!(matches!(ui.ok(C::DeleteGroup { id: second_id }), Reply::Ok));
     ui.exit();
 }
+
+#[test]
+fn live_peer_attach_shares_state_broadcasts_catalog_and_rejects_bad_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ui = Ui::launch(dir.path(), false);
+    ui.hello();
+    ui.ok(C::Subscribe {
+        topics: vec![Topic::Catalog, Topic::Log],
+    });
+
+    let raw = vaelis_sys::read_endpoint(dir.path()).expect("endpoint descriptor written");
+    let doc: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    let port = u16::try_from(doc["port"].as_u64().unwrap()).unwrap();
+    let hex = doc["token"].as_str().unwrap();
+    assert_eq!(hex.len(), 64);
+    let mut token = [0u8; 32];
+    for (slot, chunk) in token.iter_mut().zip(hex.as_bytes().as_chunks::<2>().0) {
+        *slot = u8::from_str_radix(std::str::from_utf8(chunk).unwrap(), 16).unwrap();
+    }
+
+    // Wrong token must be rejected immediately.
+    let mut wrong = token;
+    wrong[0] ^= 0xff;
+    assert!(vaelis_ipc::Client::attach(port, &wrong, Duration::from_secs(2)).is_err());
+
+    // Valid token attaches live alongside the desktop owner.
+    let mut peer = vaelis_ipc::Client::attach(port, &token, Duration::from_secs(2)).unwrap();
+    assert!(peer.is_attached());
+    let req_id = peer
+        .send(C::SaveGroup {
+            id: None,
+            group: Group {
+                name: "MCP-Live".into(),
+                ..Group::default()
+            },
+        })
+        .unwrap();
+    loop {
+        match peer.receive(Duration::from_secs(3)).unwrap().unwrap() {
+            Frame::Response {
+                id,
+                result: Reply::Id(_),
+            } if id == req_id => break,
+            Frame::Event { .. } => continue,
+            _ => panic!("unexpected peer frame"),
+        }
+    }
+
+    // Disconnecting the attached peer must NOT shut down the primary owner.
+    peer.shutdown(Duration::from_secs(2)).unwrap();
+    let Reply::Groups(groups) = ui.ok(C::Groups {}) else {
+        panic!("expected groups")
+    };
+    assert!(groups.iter().any(|g| g.name == "MCP-Live"));
+
+    // Exiting the primary owner cleans up `core-v1/ipc.endpoint`.
+    ui.exit();
+    assert!(vaelis_sys::read_endpoint(dir.path()).is_err());
+}

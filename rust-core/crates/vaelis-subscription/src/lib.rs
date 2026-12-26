@@ -15,9 +15,7 @@ use vaelis_model::*;
 
 const BAD: Error = Error::InvalidSubscription;
 
-/// A failed row fails the whole refresh so an incomplete document cannot delete
-/// existing servers. Format detection unwraps base64 only once.
-pub fn parse(input: &str) -> Result<Vec<Profile>> {
+fn decode_outer(input: &str) -> Result<String> {
     if input.len() > MAX_DOCUMENT {
         return Err(Error::LimitExceeded);
     }
@@ -25,41 +23,198 @@ pub fn parse(input: &str) -> Result<Vec<Profile>> {
     if raw.is_empty() {
         return Err(BAD);
     }
-    let mut result = Vec::new();
     if raw.starts_with(['[', '{']) || raw.contains("://") || raw.contains("proxies:") {
-        document(raw, &mut result)?;
+        Ok(raw.to_owned())
     } else {
         let b64: String = raw.chars().filter(|c| !c.is_ascii_whitespace()).collect();
         let bytes = decode64(&b64)?;
-        let raw = std::str::from_utf8(&bytes).map_err(|_| BAD)?;
-        document(raw.trim(), &mut result)?;
+        let decoded = std::str::from_utf8(&bytes).map_err(|_| BAD)?;
+        Ok(decoded.trim().to_owned())
     }
+}
+
+/// A failed row fails the whole refresh so an incomplete document cannot delete
+/// existing servers. Format detection unwraps base64 only once.
+pub fn parse(input: &str) -> Result<Vec<Profile>> {
+    let raw = decode_outer(input)?;
+    let mut result = Vec::new();
+    document(&raw, &mut result)?;
     if result.is_empty() {
         return Err(BAD);
     }
     Ok(result)
 }
 
-pub fn parse_remote(input: &str) -> Result<Vec<Profile>> {
-    let entries = parse(input)?;
-    for entry in &entries {
-        if matches!(
-            entry.kind,
-            Protocol::Direct
-                | Protocol::Chain
-                | Protocol::Autoselector
-                | Protocol::Tailscale
-                | Protocol::SingConfig
-                | Protocol::XrayConfig
-        ) || matches!(
-            entry.settings["protocol"].as_str(),
-            Some("freedom" | "blackhole")
-        ) {
-            return Err(Error::Unsupported);
-        }
-        check_remote(&entry.settings)?;
+fn validate_remote_entry(entry: &Profile) -> Result<()> {
+    if matches!(
+        entry.kind,
+        Protocol::Direct
+            | Protocol::Chain
+            | Protocol::Autoselector
+            | Protocol::Tailscale
+            | Protocol::SingConfig
+            | Protocol::XrayConfig
+    ) || matches!(
+        entry.settings["protocol"].as_str(),
+        Some("freedom" | "blackhole")
+    ) {
+        return Err(Error::Unsupported);
     }
-    Ok(entries)
+    check_remote(&entry.settings)
+}
+
+pub fn parse_remote(input: &str) -> Result<Vec<Profile>> {
+    let raw = decode_outer(input)?;
+    let strict = (|| {
+        let mut entries = Vec::new();
+        document(&raw, &mut entries)?;
+        if entries.is_empty() {
+            return Err(BAD);
+        }
+        for entry in &entries {
+            validate_remote_entry(entry)?;
+        }
+        Ok(entries)
+    })();
+    if strict.is_ok() {
+        return strict;
+    }
+
+    // Remote subscriptions from real panels (Remnawave, Marzban, 3x-ui, Happ)
+    // commonly include status/expiry banner lines pointing at `127.0.0.1` or
+    // `0.0.0.0`, or full sing-box/Xray JSON configs containing auxiliary
+    // `direct`/`block`/`selector` outbounds alongside real proxy nodes.
+    // Recover valid, SSRF-checked remote entries without weakening single-entry
+    // validation or ever letting a local/insecure node slip through.
+    if raw.starts_with(['{', '[']) {
+        if let Ok(value) = strict_json(raw.as_bytes(), MAX_DOCUMENT) {
+            let mut extracted = Vec::new();
+            if extract_remote_json(value, &mut extracted).is_ok() && !extracted.is_empty() {
+                return Ok(extracted);
+            }
+        }
+        return strict;
+    }
+    if !raw.starts_with("[Interface]")
+        && !raw.lines().any(|l| l.trim_start().starts_with("proxies:"))
+    {
+        let lines: Vec<&str> = raw
+            .lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.starts_with(['#', ';']) && !s.starts_with("//"))
+            .collect();
+        if lines.len() >= 2 {
+            let mut valid = Vec::new();
+            for line in lines {
+                if let Ok(p) = parse_link(line)
+                    && validate_remote_entry(&p).is_ok()
+                {
+                    push(&mut valid, p)?;
+                }
+            }
+            if !valid.is_empty() {
+                return Ok(valid);
+            }
+        }
+    }
+    strict
+}
+
+fn normalize_xray_outbound(mut item: Value) -> Option<Value> {
+    let proto = item.get("protocol").and_then(Value::as_str)?;
+    if matches!(proto, "freedom" | "blackhole" | "dns" | "loopback") {
+        return None;
+    }
+    if proto == "vless"
+        && let Some(settings) = item.get("settings").and_then(Value::as_object)
+        && !settings.contains_key("address")
+        && let Some(first) = settings
+            .get("vnext")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+            .and_then(Value::as_object)
+        && let Some(user) = first
+            .get("users")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+            .and_then(Value::as_object)
+    {
+        let mut simple = serde_json::Map::new();
+        simple.insert("address".into(), first.get("address")?.clone());
+        simple.insert("port".into(), first.get("port")?.clone());
+        simple.insert("id".into(), user.get("id")?.clone());
+        simple.insert(
+            "encryption".into(),
+            user.get("encryption")
+                .cloned()
+                .unwrap_or_else(|| json!("none")),
+        );
+        if let Some(flow) = user
+            .get("flow")
+            .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        {
+            simple.insert("flow".into(), flow.clone());
+        }
+        item["settings"] = Value::Object(simple);
+    }
+    Some(item)
+}
+
+fn push_remote_outbound(item: Value, out: &mut Vec<Profile>) -> Result<()> {
+    if matches!(
+        item.get("type").and_then(Value::as_str),
+        Some("direct" | "block" | "dns" | "selector" | "urltest")
+    ) || matches!(
+        item.get("protocol").and_then(Value::as_str),
+        Some("freedom" | "blackhole" | "dns" | "loopback")
+    ) {
+        return Ok(());
+    }
+    let candidate = if item.get("protocol").is_some() {
+        let Some(norm) = normalize_xray_outbound(item) else {
+            return Ok(());
+        };
+        norm
+    } else {
+        item
+    };
+    if let Ok(p) = from_value(candidate)
+        && validate_remote_entry(&p).is_ok()
+    {
+        push(out, p)?;
+    }
+    Ok(())
+}
+
+fn extract_remote_json(v: Value, out: &mut Vec<Profile>) -> Result<()> {
+    match v {
+        Value::Array(items) => {
+            for item in items {
+                if let Some(s) = item.as_str() {
+                    if let Ok(p) = parse_link(s)
+                        && validate_remote_entry(&p).is_ok()
+                    {
+                        push(out, p)?;
+                    }
+                } else if item.get("outbounds").is_some() || item.get("endpoints").is_some() {
+                    extract_remote_json(item, out)?;
+                } else {
+                    push_remote_outbound(item, out)?;
+                }
+            }
+        }
+        Value::Object(mut m) if m.contains_key("outbounds") || m.contains_key("endpoints") => {
+            for key in ["outbounds", "endpoints"] {
+                if let Some(Value::Array(items)) = m.remove(key) {
+                    for item in items {
+                        push_remote_outbound(item, out)?;
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn check_remote(v: &Value) -> Result<()> {

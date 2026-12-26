@@ -2,13 +2,15 @@
 
 use crate::redact::redact_string;
 use serde::Serialize;
+use serde_json::Value;
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
     time::Duration,
 };
 use vaelis_ipc::{Client, Command, Event, Frame, Level, Log, Reply, Topic};
-use vaelis_model::{Capabilities, Error, Runtime, Stats, TestResult, host_path};
+use vaelis_model::{Capabilities, Error, Runtime, Stats, TestResult, host_path, strict_json};
+use zeroize::Zeroizing;
 
 const MAX_LOG_RING: usize = 500;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -177,20 +179,38 @@ impl CoreBridge {
         }
     }
 
+    fn try_attach_live(&self) -> Option<Client> {
+        let base = self
+            .config
+            .data_dir
+            .clone()
+            .or_else(|| vaelis_sys::default_base().ok())?;
+        let raw = vaelis_sys::read_endpoint(&base).ok()?;
+        let doc = strict_json(&raw, 512).ok()?;
+        let port = u16::try_from(doc.get("port").and_then(Value::as_u64)?).ok()?;
+        let hex = doc.get("token").and_then(Value::as_str)?;
+        let token = decode_hex_32(hex)?;
+        Client::attach(port, &token, Duration::from_secs(2)).ok()
+    }
+
     fn ensure_connected(&mut self) -> Result<&mut Client, BridgeError> {
         if self.client.is_none() {
-            let exe = self
-                .config
-                .core_exe
-                .as_deref()
-                .ok_or_else(BridgeError::missing_core)?;
-            let client = Client::connect(
-                exe,
-                self.config.data_dir.as_deref(),
-                self.config.engine_dir.as_deref(),
-                CONNECT_TIMEOUT,
-            )
-            .map_err(|e| BridgeError::from_core(e, self.config.data_dir.as_deref()))?;
+            let client = if let Some(attached) = self.try_attach_live() {
+                attached
+            } else {
+                let exe = self
+                    .config
+                    .core_exe
+                    .as_deref()
+                    .ok_or_else(BridgeError::missing_core)?;
+                Client::connect(
+                    exe,
+                    self.config.data_dir.as_deref(),
+                    self.config.engine_dir.as_deref(),
+                    CONNECT_TIMEOUT,
+                )
+                .map_err(|e| BridgeError::from_core(e, self.config.data_dir.as_deref()))?
+            };
             self.client = Some(client);
             // Subscribe to live core events so logs_tail and status snapshots stay fresh.
             let _ = self.call(Command::Subscribe {
@@ -202,6 +222,7 @@ impl CoreBridge {
                     Topic::Catalog,
                 ],
             });
+            self.drain_events();
         }
         self.client.as_mut().ok_or_else(BridgeError::missing_core)
     }
@@ -211,7 +232,7 @@ impl CoreBridge {
             return;
         };
         let mut collected = Vec::new();
-        for _ in 0..32 {
+        for _ in 0..192 {
             match client.receive(Duration::from_millis(1)) {
                 Ok(Some(Frame::Event { event, .. })) => collected.push(event),
                 Ok(None) => break,
@@ -370,4 +391,16 @@ pub fn discover_engine_dir(core_exe: &Path) -> Option<PathBuf> {
     } else {
         None
     }
+}
+
+fn decode_hex_32(hex: &str) -> Option<Zeroizing<[u8; 32]>> {
+    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut out = Zeroizing::new([0u8; 32]);
+    for (slot, pair) in out.iter_mut().zip(hex.as_bytes().as_chunks::<2>().0) {
+        let s = std::str::from_utf8(pair).ok()?;
+        *slot = u8::from_str_radix(s, 16).ok()?;
+    }
+    Some(out)
 }

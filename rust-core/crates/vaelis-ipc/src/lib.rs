@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod client;
-pub use client::Client;
+pub use client::{ATTACH_ACK, ATTACH_MAGIC, Client};
 
 use model::*;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
