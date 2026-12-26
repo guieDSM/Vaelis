@@ -175,7 +175,12 @@ fn standard(scheme: &str, raw: &str) -> Result<Profile> {
     let profile = fields(scheme, &url, &q)?;
     // A new transport option must be understood before accepting a link. This
     // also rejects conflicting aliases that would otherwise shadow one another.
-    if q.0.values().any(|v| !v.read.get()) {
+    // Provider UI/sorting metadata keys prefixed with `x-` (e.g. `x-durev-*`)
+    // are non-transport annotations and may be safely ignored.
+    if q.0
+        .iter()
+        .any(|(k, v)| !v.read.get() && !k.to_ascii_lowercase().starts_with("x-"))
+    {
         return Err(BAD);
     }
     Ok(profile)
@@ -638,11 +643,22 @@ fn dial(q: &Query, v: &mut Value) -> Result<()> {
     ] {
         q.put(key, key, v);
     }
-    if q.flag("mux")? {
+    let mux_on = q.flag("mux")?;
+    let mux_conc = q.get("muxConcurrency").filter(|s| !s.is_empty());
+    let conc = q.get("concurrency").filter(|s| !s.is_empty());
+    if mux_on {
         let mut m = json!({"enabled":true});
         q.put("mux_protocol", "protocol", &mut m);
         for k in ["max_connections", "min_streams", "max_streams"] {
             q.number(&format!("mux_{k}"), k, &mut m)?;
+        }
+        if m.get("max_streams").is_none()
+            && let Some(raw) = mux_conc.or(conc)
+        {
+            let parsed = raw.parse::<i64>().map_err(|_| BAD)?;
+            if parsed > 0 {
+                m["max_streams"] = json!(u32::try_from(parsed).map_err(|_| BAD)?);
+            }
         }
         if q.get("mux_padding").is_some() {
             m["padding"] = q.flag("mux_padding")?.into();
@@ -770,14 +786,17 @@ fn xray(
     security: &str,
     name: Option<String>,
 ) -> Result<Profile> {
+    if !matches!(q.get("headerType"), None | Some("" | "none")) {
+        return Err(BAD);
+    }
     let mut stream = json!({"network":network,"security":security});
     match network {
         "xhttp" | "splithttp" => {
-            let mut t = json!({"mode":q.get("mode").unwrap_or("auto")});
+            let mut t = json!({"mode":q.get("mode").filter(|s| !s.is_empty()).unwrap_or("auto")});
             for k in ["host", "path"] {
                 q.put(k, k, &mut t);
             }
-            if let Some(extra) = q.get("extra") {
+            if let Some(extra) = q.get("extra").filter(|s| !s.is_empty()) {
                 t["extra"] = strict_json(extra.as_bytes(), 16384)?;
             }
             stream[format!("{network}Settings")] = t;
@@ -792,27 +811,47 @@ fn xray(
         "grpc" => {
             stream["grpcSettings"] = json!({"serviceName":q.get("serviceName").unwrap_or("")})
         }
-        "tcp" | "raw" if q.get("extra").is_none() => {}
+        "tcp" | "raw" if q.get("extra").is_none() => {
+            q.ignore_empty(&["host", "path", "mode", "serviceName"]);
+        }
         _ => return Err(BAD),
     }
     if matches!(security, "tls" | "reality") {
-        let mut tls = json!({"serverName":q.first(&["sni", "peer","server_name","serverName"]).unwrap_or(server)});
+        let mut tls = json!({"serverName":q.first(&["sni", "peer","server_name","serverName"]).filter(|s| !s.is_empty()).unwrap_or(server)});
         q.put("fp", "fingerprint", &mut tls);
         if security == "reality" {
             tls["publicKey"] = json!(q.get("pbk").ok_or(BAD)?);
             tls["shortId"] = json!(q.get("sid").unwrap_or(""));
             q.put("spx", "spiderX", &mut tls);
-        } else if let Some(a) = q.get("alpn") {
-            tls["alpn"] = json!(a.split(',').collect::<Vec<_>>());
+            // Reality ignores ALPN; consume if a panel emits a default value.
+            let _ = q.get("alpn");
+        } else {
+            if let Some(a) = q.get("alpn").filter(|s| !s.is_empty()) {
+                tls["alpn"] = json!(a.split(',').collect::<Vec<_>>());
+            }
+            q.ignore_empty(&["pbk", "sid", "spx"]);
         }
         stream[format!("{security}Settings")] = tls;
+    } else {
+        q.ignore_empty(&["sni", "fp", "alpn", "pbk", "sid", "spx"]);
     }
-    let mut settings = json!({"address":server,"port":port,"id":user,"encryption":q.get("encryption").unwrap_or("none")});
+    let mut settings = json!({"address":server,"port":port,"id":user,"encryption":q.get("encryption").filter(|s| !s.is_empty()).unwrap_or("none")});
     q.put("flow", "flow", &mut settings);
-    profile(
-        json!({"protocol":"vless","settings":settings,"streamSettings":stream}),
-        name,
-    )
+    let mut doc = json!({"protocol":"vless","settings":settings,"streamSettings":stream});
+    let mux_on = q.flag("mux")?;
+    let mux_conc = q.get("muxConcurrency").filter(|s| !s.is_empty());
+    let conc = q.get("concurrency").filter(|s| !s.is_empty());
+    if mux_on {
+        let concurrency = match mux_conc.or(conc) {
+            Some(raw) => raw.parse::<i64>().map_err(|_| BAD)?,
+            None => 8,
+        };
+        if !(-1..=256).contains(&concurrency) {
+            return Err(BAD);
+        }
+        doc["mux"] = json!({"enabled": true, "concurrency": concurrency});
+    }
+    profile(doc, name)
 }
 
 fn vmess(s: &str) -> Result<Profile> {

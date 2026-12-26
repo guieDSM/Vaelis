@@ -140,3 +140,75 @@ impl Drop for Lock {
         }
     }
 }
+
+fn read_hklm_string(subkey: &str, value_name: &str) -> Option<String> {
+    use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+    let key = wide(subkey).ok()?;
+    let val = wide(value_name).ok()?;
+    let mut size: u32 = 0;
+    // SAFETY: Querying required buffer length with null output pointer.
+    let rc = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            val.as_ptr(),
+            RRF_RT_REG_SZ,
+            null_mut(),
+            null_mut(),
+            &mut size,
+        )
+    };
+    if rc != ERROR_SUCCESS || !(2..=4096).contains(&size) {
+        return None;
+    }
+    let mut buf = vec![0u16; (size as usize).div_ceil(2)];
+    // SAFETY: Buffer size matches the byte capacity passed to RegGetValueW.
+    let rc = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            val.as_ptr(),
+            RRF_RT_REG_SZ,
+            null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    if rc != ERROR_SUCCESS {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let s = String::from_utf16(&buf[..len]).ok()?;
+    let cleaned: String = s
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control() && c.is_ascii())
+        .take(128)
+        .collect();
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
+pub fn device_info() -> Option<crate::DeviceInfo> {
+    let hwid = read_hklm_string(r"SOFTWARE\Microsoft\Cryptography", "MachineGuid")?;
+    let build = read_hklm_string(
+        r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+        "CurrentBuildNumber",
+    )
+    .unwrap_or_else(|| "0".into());
+    let os_version = format!("10.0.{build}");
+    let sys_model = read_hklm_string(r"HARDWARE\DESCRIPTION\System\BIOS", "SystemProductName");
+    let board = read_hklm_string(r"HARDWARE\DESCRIPTION\System\BIOS", "BaseBoardProduct");
+    let model = match (sys_model, board) {
+        (Some(m), Some(b)) if m != b => format!("{m}/{b}"),
+        (Some(m), _) => m,
+        (None, Some(b)) => b,
+        (None, None) => "Windows PC".into(),
+    };
+    let model: String = model.chars().take(128).collect();
+    Some(crate::DeviceInfo {
+        hwid: vaelis_model::Secret(hwid),
+        os: "Windows".into(),
+        os_version,
+        model,
+    })
+}

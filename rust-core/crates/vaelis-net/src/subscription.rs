@@ -31,6 +31,7 @@ const SUBSCRIPTION_USER_AGENT: &str =
 fn fetch(
     source: &Secret,
     hwid: Option<&Secret>,
+    device: Option<&vaelis_sys::DeviceInfo>,
     cancel: &AtomicBool,
 ) -> Result<ureq::http::Response<ureq::Body>> {
     let mut url = remote_url(&source.0)?;
@@ -56,10 +57,17 @@ fn fetch(
             .header("Accept-Encoding", "gzip, deflate, identity")
             .header("User-Agent", SUBSCRIPTION_USER_AGENT);
         // Never leak device HWID across a cross-origin redirect.
-        if let Some(value) = hwid
-            && url.origin() == initial_origin
-        {
-            request = request.header("X-HWID", value.0.as_str());
+        if url.origin() == initial_origin {
+            let effective_hwid = hwid.or_else(|| device.map(|d| &d.hwid));
+            if let Some(value) = effective_hwid {
+                request = request.header("x-hwid", value.0.as_str());
+                if let Some(dev) = device {
+                    request = request
+                        .header("x-device-os", dev.os.as_str())
+                        .header("x-ver-os", dev.os_version.as_str())
+                        .header("x-device-model", dev.model.as_str());
+                }
+            }
         }
         let response = request.call().map_err(map_error)?;
         let header = |key: &str| response.headers().get(key).and_then(|h| h.to_str().ok());
@@ -76,7 +84,7 @@ fn fetch(
 }
 
 pub fn download_asset(source: &Secret, cancel: &AtomicBool) -> Result<Vec<u8>> {
-    let response = fetch(source, None, cancel)?;
+    let response = fetch(source, None, None, cancel)?;
     let data = body(response, MAX_ASSET)?;
     if cancel.load(Ordering::Acquire) {
         return Err(Error::Cancelled);
@@ -129,7 +137,22 @@ fn content_disposition_title(raw: &str) -> Option<String> {
 }
 
 pub fn download(source: &Secret, hwid: Option<&Secret>, cancel: &AtomicBool) -> Result<Downloaded> {
-    let response = fetch(source, hwid, cancel)?;
+    let device = hwid.and_then(|_| vaelis_sys::device_info());
+    let mut response = fetch(source, hwid, device.as_ref(), cancel)?;
+    let needs_hwid = response
+        .headers()
+        .get("x-hwid-not-supported")
+        .and_then(|h| h.to_str().ok())
+        .is_some_and(truthy);
+    // Privacy-first auto-negotiation: only transmit machine HWID when the user
+    // explicitly enabled it OR the provider requires HWID via
+    // `x-hwid-not-supported: true` (Remnawave / Happ / MonkVPN panels).
+    if hwid.is_none()
+        && needs_hwid
+        && let Some(auto_dev) = vaelis_sys::device_info()
+    {
+        response = fetch(source, None, Some(&auto_dev), cancel)?;
+    }
     let header = |key: &str| response.headers().get(key).and_then(|h| h.to_str().ok());
     if header("x-hwid-limit").is_some_and(truthy)
         || header("x-hwid-not-supported").is_some_and(truthy)

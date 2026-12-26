@@ -349,4 +349,27 @@ fn real_world_panel_subscriptions_with_spaces_empty_params_info_banners_and_full
     assert_eq!(xray_parsed.len(), 1);
     assert_eq!(xray_parsed[0].kind, Protocol::Xray);
     assert_eq!(xray_parsed[0].name, "xray-node");
+
+    // 5. Post-quantum Xray VLESS + xhttp stream-one + reality + alpn + mux + vendor x-* metadata
+    let pq = format!(
+        "vless://{UUID}@pq.example.org:443?encryption=mlkem768x25519plus.xorpub.0rtt.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&type=xhttp&mode=stream-one&path=%2Fapi&host=cdn.example.org&security=reality&pbk={KEY}&sid=ab12&fp=chrome&sni=www.example.org&alpn=h2&mux=true&concurrency=8&muxConcurrency=8&x-vendor-prio=1&x-vendor-type=fast#PQ Node 1"
+    );
+    let p_pq = parse_link(&pq).unwrap();
+    assert_eq!(p_pq.kind, Protocol::Xray);
+    assert_eq!(p_pq.name, "PQ Node 1");
+    assert_eq!(p_pq.settings["mux"]["enabled"], true);
+    assert_eq!(p_pq.settings["mux"]["concurrency"], 8);
+
+    // 6. XHTTP packet-up with full Xray 26 extra JSON fields
+    let extra = percent_encoding::utf8_percent_encode(
+        r#"{"enableXmux":true,"noGRPCHeader":false,"noSSEHeader":false,"xPaddingObfsMode":true,"xPaddingBytes":"100-500","xPaddingKey":"k","xPaddingHeader":"X-Pad","xPaddingPlacement":"header","xPaddingMethod":"repeat-x","uplinkHTTPMethod":"POST","uplinkDataPlacement":"body","uplinkDataKey":"d","uplinkChunkSize":"1024","scMaxBufferedPosts":30,"scMaxEachPostBytes":"1000000","scMinPostsIntervalMs":"30","scStreamUpServerSecs":"20-80","serverMaxHeaderBytes":4096,"xmux":{"cMaxReuseTimes":0,"maxConcurrency":16,"maxConnections":0,"hKeepAlivePeriod":0,"hMaxRequestTimes":"600-900","hMaxReusableSecs":"1800-3000"}}"#,
+        percent_encoding::NON_ALPHANUMERIC,
+    )
+    .to_string();
+    let xhttp_extra = format!(
+        "vless://{UUID}@xh.example.org:443?encryption=none&type=xhttp&mode=packet-up&path=%2Fxh&security=tls&sni=xh.example.org&alpn=h2&extra={extra}#XHTTP Full"
+    );
+    let p_xh = parse_link(&xhttp_extra).unwrap();
+    assert_eq!(p_xh.kind, Protocol::Xray);
+    assert_eq!(p_xh.name, "XHTTP Full");
 }

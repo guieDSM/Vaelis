@@ -213,3 +213,33 @@ pub(crate) fn read(_: &Setting) -> Result<Setting> {
 pub(crate) fn write(_: &Setting) -> Result<()> {
     Err(Error::Unsupported)
 }
+
+fn read_clean_line(path: &str) -> Option<String> {
+    let raw = fs::read_to_string(path).ok()?;
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control() && c.is_ascii())
+        .take(128)
+        .collect();
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
+pub fn device_info() -> Option<crate::DeviceInfo> {
+    let hwid = read_clean_line("/etc/machine-id")
+        .or_else(|| read_clean_line("/var/lib/dbus/machine-id"))?;
+    let os = if cfg!(target_os = "macos") {
+        "macOS"
+    } else {
+        "Linux"
+    };
+    let os_version = read_clean_line("/proc/sys/kernel/osrelease").unwrap_or_else(|| "0".into());
+    let model = read_clean_line("/sys/devices/virtual/dmi/id/product_name")
+        .unwrap_or_else(|| format!("{os} PC"));
+    Some(crate::DeviceInfo {
+        hwid: vaelis_model::Secret(hwid),
+        os: os.into(),
+        os_version,
+        model,
+    })
+}

@@ -174,7 +174,7 @@ fn stream(s: &Value) -> Result<()> {
                 if let Some(extra) = t.get("extra") {
                     object(
                         extra,
-                        "headers xPaddingBytes noGRPCHeader noSSEHeader scMaxEachPostBytes scMinPostsIntervalMs scStreamUpServerSecs xmux",
+                        "headers xPaddingBytes xPaddingObfsMode xPaddingKey xPaddingHeader xPaddingPlacement xPaddingMethod noGRPCHeader noSSEHeader uplinkHTTPMethod sessionPlacement sessionKey seqPlacement seqKey uplinkDataPlacement uplinkDataKey uplinkChunkSize scMaxEachPostBytes scMinPostsIntervalMs scMaxBufferedPosts scMaxConcurrentPosts scStreamUpServerSecs serverMaxHeaderBytes enableXmux xmux host path mode",
                     )?;
                     if let Some(h) = extra.get("headers") {
                         headers(h)?;
@@ -192,13 +192,29 @@ fn stream(s: &Value) -> Result<()> {
                         "xPaddingBytes",
                         "scMaxEachPostBytes",
                         "scMinPostsIntervalMs",
+                        "scMaxBufferedPosts",
+                        "scMaxConcurrentPosts",
                         "scStreamUpServerSecs",
+                        "uplinkChunkSize",
+                        "serverMaxHeaderBytes",
                     ] {
                         if let Some(x) = extra.get(k) {
                             range(x)?;
                         }
                     }
-                    optional_fields(extra, "noGRPCHeader noSSEHeader", Value::is_boolean)?;
+                    optional_fields(
+                        extra,
+                        "noGRPCHeader noSSEHeader xPaddingObfsMode enableXmux",
+                        Value::is_boolean,
+                    )?;
+                    optional_fields(
+                        extra,
+                        "xPaddingKey xPaddingHeader xPaddingPlacement xPaddingMethod uplinkHTTPMethod sessionPlacement sessionKey seqPlacement seqKey uplinkDataPlacement uplinkDataKey host path mode",
+                        |v| {
+                            v.as_str()
+                                .is_some_and(|s| s.len() <= 256 && !s.chars().any(char::is_control))
+                        },
+                    )?;
                 }
             }
         }
@@ -212,10 +228,13 @@ fn stream(s: &Value) -> Result<()> {
 
 fn range(v: &Value) -> Result<()> {
     let raw = if let Some(raw) = v.as_str() {
-        raw.to_string()
+        raw.trim().to_string()
     } else {
         v.as_u64().ok_or(BAD)?.to_string()
     };
+    if raw.is_empty() {
+        return Ok(());
+    }
     let (a, b) = raw.split_once('-').unwrap_or((&raw, &raw));
     let lo = a.parse::<u32>().map_err(|_| BAD)?;
     let hi = b.parse::<u32>().map_err(|_| BAD)?;
