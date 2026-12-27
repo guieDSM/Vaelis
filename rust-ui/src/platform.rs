@@ -47,67 +47,56 @@ pub(crate) fn changed_logo(
     (current != next).then(|| render(next))
 }
 
-pub(crate) fn logo_rgba(variant: LogoVariant, png: &[u8]) -> image::RgbaImage {
-    use LogoVariant::*;
-    let colors: [[u8; 3]; 4] = match variant {
-        Light => [
-            [249, 246, 235],
-            [151, 145, 128],
-            [20, 72, 38],
-            [60, 113, 56],
-        ],
-        Dark => [
-            [28, 35, 32],
-            [97, 122, 106],
-            [115, 181, 111],
-            [196, 238, 158],
-        ],
-        MonoLight => [[244; 3], [145; 3], [25; 3], [90; 3]],
-        MonoDark => [[32; 3], [122; 3], [168; 3], [240; 3]],
-        HighContrastLight => [[255; 3], [0; 3], [0; 3], [48; 3]],
-        HighContrastDark => [[0; 3], [255; 3], [215; 3], [255; 3]],
+pub(crate) fn logo_rgba(_variant: LogoVariant, png: &[u8]) -> image::RgbaImage {
+    // Render the chosen studio icon (or custom user image) directly with its
+    // native squircle silhouette and colors—no synthetic plate, border, or wash.
+    match image::load_from_memory(png) {
+        Ok(source) => source
+            .resize_exact(LOGO_SIZE, LOGO_SIZE, image::imageops::FilterType::Lanczos3)
+            .into_rgba8(),
+        Err(_) => image::RgbaImage::new(LOGO_SIZE, LOGO_SIZE),
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn relaunch_elevated(args: &[std::ffi::OsString]) -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
     };
-    let [background, border, shadow, highlight] = colors;
-    let inset = 20;
-    let mark_size = LOGO_SIZE - 2 * inset;
-    let mark = image::load_from_memory(png).ok().map(|source| {
-        source
-            .resize_exact(mark_size, mark_size, image::imageops::FilterType::Lanczos3)
-            .into_rgba8()
-    });
-    image::RgbaImage::from_fn(LOGO_SIZE, LOGO_SIZE, |x, y| {
-        // Rounded plate and outline are shared by all three surfaces.
-        let edge = |coord: u32| 42_u32.saturating_sub(coord.min(LOGO_SIZE - 1 - coord));
-        let distance = edge(x).pow(2) + edge(y).pow(2);
-        if distance > 42_u32.pow(2) {
-            return image::Rgba([0; 4]);
+    let ps_quote = |value: &str| format!("'{}'", value.replace('\'', "''"));
+    let exe_arg = ps_quote(&exe.to_string_lossy());
+    let mut forwarded = Vec::with_capacity(args.len() + 1);
+    for arg in args {
+        if arg != "--elevated-attempt" {
+            forwarded.push(ps_quote(&arg.to_string_lossy()));
         }
-        let fill = if distance > 35_u32.pow(2) {
-            border
-        } else {
-            background
-        };
-        let mut rgb = fill;
-        if let Some(mark) = &mark
-            && let Some(pixel) =
-                mark.get_pixel_checked(x.wrapping_sub(inset), y.wrapping_sub(inset))
-        {
-            let [r, g, b, alpha] = pixel.0.map(u32::from);
-            let luma = (54 * r + 183 * g + 19 * b) / 256;
-            let tone = luma.saturating_sub(65).min(115);
-            rgb = std::array::from_fn(|channel| {
-                let ink = if matches!(variant, Light | Dark) {
-                    [r, g, b][channel]
-                } else {
-                    (u32::from(shadow[channel]) * (115 - tone)
-                        + u32::from(highlight[channel]) * tone)
-                        / 115
-                };
-                ((ink * alpha + u32::from(fill[channel]) * (255 - alpha)) / 255) as u8
-            });
-        }
-        image::Rgba([rgb[0], rgb[1], rgb[2], 255])
-    })
+    }
+    forwarded.push(ps_quote("--elevated-attempt"));
+    let script = format!(
+        "try {{ Start-Process -FilePath {exe_arg} -ArgumentList @({}) -Verb RunAs -ErrorAction Stop; exit 0 }} catch {{ exit 1 }}",
+        forwarded.join(", ")
+    );
+    std::process::Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &script,
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn relaunch_elevated(_args: &[std::ffi::OsString]) -> bool {
+    false
 }
 
 pub(crate) fn set_window_icon(ctx: &egui::Context, logo: &image::RgbaImage) {
@@ -656,7 +645,11 @@ mod tests {
     }
 
     #[test]
-    fn rgba_is_deterministic_and_monochrome_where_required() {
+    fn rgba_preserves_studio_artwork_without_border_or_tint() {
+        let original = image::load_from_memory(LOGO)
+            .expect("decode default logo")
+            .resize_exact(LOGO_SIZE, LOGO_SIZE, image::imageops::FilterType::Lanczos3)
+            .into_rgba8();
         for variant in [
             Light,
             Dark,
@@ -668,24 +661,13 @@ mod tests {
             let image = logo_rgba(variant, LOGO);
             assert_eq!(image.dimensions(), (LOGO_SIZE, LOGO_SIZE));
             assert_eq!(image.as_raw().len(), (LOGO_SIZE * LOGO_SIZE * 4) as usize);
-            assert_eq!(image, logo_rgba(variant, LOGO));
-            assert_eq!(image.get_pixel(0, 0).0, [0; 4]);
-            let plate = image.get_pixel(128, 12);
-            assert!(image.enumerate_pixels().any(|(x, y, pixel)| {
-                (64..192).contains(&x) && (64..192).contains(&y) && pixel != plate
-            }));
-            assert_eq!(
-                image.pixels().all(|pixel| {
-                    let [r, g, b, _] = pixel.0;
-                    r == g && g == b
-                }),
-                !matches!(variant, Light | Dark)
-            );
+            assert_eq!(image, original);
+            assert_eq!(image.get_pixel(0, 0).0[3], 0);
         }
     }
 
     #[test]
-    fn monochrome_keeps_each_selected_studio_icon_distinct() {
+    fn studio_icons_stay_distinct() {
         let icons = crate::app_icon::BUILTIN_ICONS
             .map(|choice| logo_rgba(MonoDark, choice.builtin_png().unwrap()));
         for (i, icon) in icons.iter().enumerate() {

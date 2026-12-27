@@ -171,7 +171,7 @@ impl App {
             if compact {
                 top.center().x
             } else {
-                top.left() + 22.
+                top.left() + 20.
             },
             top.center().y,
         );
@@ -253,6 +253,127 @@ impl App {
                 }
                 r.on_hover_text(l.phase(self.store.link.phase));
             }
+            if !self.store.link.runtime.recovery_pending {
+                ui.add_space(6.);
+                let ready = self.store.link.ready();
+                let plan = self.current_plan();
+                let privileged = self.store.capabilities.privileged;
+                let can_proxy =
+                    ready && self.store.capabilities.system_proxy && self.store.settings.mixed_enabled;
+                let demo = self.backend.demo();
+                let quick_mode = |ui: &mut Ui,
+                                  symbol: &str,
+                                  label: &str,
+                                  active: bool,
+                                  needs_admin: bool|
+                 -> bool {
+                    let (rect, r) = ui.allocate_exact_size(
+                        vec2(ui.available_width(), 30.),
+                        Sense::click(),
+                    );
+                    let rt = crate::design::themes::ThemeRuntime::get(ui.ctx());
+                    let bg = if active {
+                        p.selected
+                    } else if r.hovered() {
+                        p.hovered
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    ui.painter().rect_filled(rect, rt.radius, bg);
+                    let x = if compact {
+                        rect.center().x
+                    } else {
+                        rect.left() + 18.
+                    };
+                    let fg = if active {
+                        p.tint
+                    } else if needs_admin {
+                        p.warning
+                    } else {
+                        p.subtle
+                    };
+                    ui.painter().text(
+                        pos2(x, rect.center().y),
+                        Align2::CENTER_CENTER,
+                        symbol,
+                        icon_font(16.),
+                        fg,
+                    );
+                    if !compact {
+                        let status = if needs_admin {
+                            l.t("Админ", "Admin")
+                        } else if active {
+                            l.t("Вкл", "On")
+                        } else {
+                            l.t("Выкл", "Off")
+                        };
+                        let text_rect = Rect::from_min_max(
+                            pos2(x + 18., rect.top()),
+                            pos2(rect.right() - 42., rect.bottom()),
+                        );
+                        c::clipped(
+                            ui,
+                            text_rect,
+                            label,
+                            body(rt.caption_size),
+                            if active { p.tint } else { p.text },
+                            Align::LEFT,
+                        );
+                        ui.painter().text(
+                            pos2(rect.right() - 8., rect.center().y),
+                            Align2::RIGHT_CENTER,
+                            status,
+                            medium(11.),
+                            if active {
+                                p.tint
+                            } else if needs_admin {
+                                p.warning
+                            } else {
+                                p.subtle
+                            },
+                        );
+                    }
+                    let tip = if needs_admin {
+                        l.t(
+                            "TUN требует прав администратора — нажмите, чтобы перезапустить от имени администратора",
+                            "TUN requires administrator access — click to relaunch as administrator",
+                        )
+                    } else if active {
+                        l.t("Нажмите, чтобы выключить", "Click to disable")
+                    } else {
+                        l.t("Нажмите, чтобы включить", "Click to enable")
+                    };
+                    r.on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(tip)
+                        .clicked()
+                };
+                if ui
+                    .add_enabled_ui(ready, |ui| {
+                        quick_mode(
+                            ui,
+                            icon::NETWORK,
+                            "TUN",
+                            plan.tun && privileged,
+                            !privileged && !demo,
+                        )
+                    })
+                    .inner
+                {
+                    if !privileged && !demo {
+                        self.request_elevation(ui.ctx());
+                    } else {
+                        self.action(ui.ctx(), Action::Tun);
+                    }
+                }
+                if ui
+                    .add_enabled_ui(can_proxy, |ui| {
+                        quick_mode(ui, icon::DESKTOP, l.proxy(), plan.system_proxy, false)
+                    })
+                    .inner
+                {
+                    self.action(ui.ctx(), Action::Proxy);
+                }
+            }
         });
     }
     pub(super) fn window(&mut self, ctx: &Context) {
@@ -275,8 +396,12 @@ impl App {
                     .inner_margin(egui::Margin::symmetric(if compact { 10 } else { 14 }, 20)),
             )
             .show(ctx, |ui| self.rail(ui, compact));
-        let pad = (((ctx.available_rect().width() - layout::MAX_CONTENT) / 2.).floor())
-            .max(margin as f32);
+        let max_content = if self.page == Page::Profiles {
+            1220.
+        } else {
+            layout::MAX_CONTENT
+        };
+        let pad = (((ctx.available_rect().width() - max_content) / 2.).floor()).max(margin as f32);
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()

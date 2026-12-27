@@ -648,7 +648,7 @@ pub const BUILTIN_THEMES: [BuiltinTheme; 14] = [
     },
     BuiltinTheme {
         id: "rose-pine",
-        name_ru: "Розовая сосна",
+        name_ru: "Пыльная роза",
         name_en: "Rosé Pine",
         base: BaseMode::Dark,
         high_contrast: false,

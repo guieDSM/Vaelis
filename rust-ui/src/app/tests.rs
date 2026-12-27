@@ -481,17 +481,12 @@ fn group_menu_uses_the_selected_id() {
     w.size = vec2(1280., 820.);
     let _ = w.frame(vec![]);
     let output = w.frame(vec![]);
-    let title = output
-        .shapes
-        .iter()
-        .find_map(|s| match &s.shape {
-            egui::Shape::Text(t) if t.galley.text().contains("monkvpn · 9") => {
-                Some(t.galley.text().to_owned())
-            }
-            _ => None,
-        })
-        .unwrap();
-    w.click(&title);
+    let has_count = output.shapes.iter().any(|s| match &s.shape {
+        egui::Shape::Text(t) => t.galley.text() == "9",
+        _ => false,
+    });
+    assert!(has_count, "expected subscription count badge 9");
+    w.click("monkvpn");
     assert_eq!(w.app.catalog.filter.group, Some(3));
     assert_eq!(w.app.catalog.index.rows.len(), 9);
     w.click("All");

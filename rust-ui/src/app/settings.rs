@@ -285,6 +285,10 @@ impl App {
                             return;
                         };
                         let mut answer = None;
+                        let mut elevate = false;
+                        let show_elevate = !self.store.capabilities.privileged
+                            && !self.backend.demo()
+                            && cfg!(windows);
                         ui.add_enabled_ui(
                             self.store.ready_settings && self.store.link.ready(),
                             |ui| match other {
@@ -299,10 +303,46 @@ impl App {
                                     dns(ui, &mut draft.value.dns, l);
                                     answer = answers(ui, &mut draft.value.dns, l);
                                 }
-                                Tun => tun(ui, &mut draft.value.tun, l),
+                                Tun => {
+                                    if show_elevate {
+                                        c::surface(ui, |ui| {
+                                            c::line(ui, 36., |ui| {
+                                                c::glyph(
+                                                    ui,
+                                                    icon::SHIELD_CHECK,
+                                                    18.,
+                                                    Palette::get(ui).warning,
+                                                );
+                                                ui.label(l.t(
+                                                    "Для работы TUN нужны права администратора",
+                                                    "TUN requires administrator access",
+                                                ));
+                                                c::trailing(ui, |ui| {
+                                                    if c::primary(
+                                                        ui,
+                                                        l.t(
+                                                            "Перезапустить от админа",
+                                                            "Relaunch as admin",
+                                                        ),
+                                                        "",
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        elevate = true;
+                                                    }
+                                                });
+                                            });
+                                        });
+                                        ui.add_space(6.);
+                                    }
+                                    tun(ui, &mut draft.value.tun, l);
+                                }
                                 _ => {}
                             },
                         );
+                        if elevate {
+                            self.request_elevation(ui.ctx());
+                        }
                         if let Some(form) = answer {
                             self.show(Dialog::Answer(form));
                         }
@@ -425,6 +465,17 @@ impl App {
                 l.t("Запоминать сервер и маршрут", "Remember server and route"),
                 &mut prefs.remember_selection,
             );
+            if cfg!(windows) {
+                c::rule(ui);
+                c::switch_line(
+                    ui,
+                    l.t(
+                        "Запрашивать права администратора при запуске (для TUN)",
+                        "Request administrator access on startup (for TUN)",
+                    ),
+                    &mut prefs.prefer_admin,
+                );
+            }
             if !prefs.remember_selection {
                 prefs.selected = None;
                 prefs.route = None;

@@ -2,6 +2,15 @@
 
 All notable changes to **Vaelis** are documented in this file.
 
+## [0.2.1] — 2026-12-28
+
+### Fixed
+- **Clean Studio App Logo:** removed the synthetic rounded plate, border, and monochrome wash from `logo_rgba()` so the selected studio icon (or custom image) renders crisply across all 14 themes with its native silhouette and colors.
+- **Redesigned Subscription Sidebar & Server Rows:** replaced centered selectable buttons with left-aligned rows, monogram badges, right-aligned counts, inline refresh-all and per-subscription refresh controls (works directly from `Profiles`), drag-resizable persisted width (`sources_width` in `ui.json`), proper margins on both sides of the divider, and compact single-line server rows (`flag + name + inline tags`, subtle group line only in mixed views) with intrinsic height on `Home`.
+- **Subscription `expire=0` Handling:** treated `expires_at <= 0` as no expiration date in both `vaelis-model` header parsing and UI quota summaries instead of displaying **Expired**.
+- **Accessible TUN & UAC Elevation:** added quick **`TUN` / `Proxy`** toggles at the bottom of the left navigation rail (accessible from every page), a one-click **Relaunch as administrator** button on `Home` and in `Settings → TUN`, and an optional **Request administrator access on startup (for TUN)** preference (`prefer_admin`, remembered after elevating, guarded by `--elevated-attempt` to avoid UAC loops, zero `unsafe`).
+- **Russian Theme Naming:** renamed the Russian display label for `rose-pine` to **Пыльная роза** in both UI and MCP (14/14 parity maintained).
+
 ## [0.2.0] — 2026-12-28
 
 ### Added

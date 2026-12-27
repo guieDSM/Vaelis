@@ -314,6 +314,21 @@ impl App {
                                             },
                                         );
                                     } else if !enabled {
+                                        if action == Action::Tun
+                                            && !self.backend.demo()
+                                            && cfg!(windows)
+                                            && c::plain(
+                                                ui,
+                                                l.t(
+                                                    "Запустить от администратора",
+                                                    "Relaunch as administrator",
+                                                ),
+                                                icon::SHIELD_CHECK,
+                                            )
+                                            .clicked()
+                                        {
+                                            self.request_elevation(ui.ctx());
+                                        }
                                         c::caption(
                                             ui,
                                             if action == Action::Tun {

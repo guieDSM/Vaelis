@@ -292,7 +292,7 @@ const BUILTINS: &[BuiltinSpec] = &[
     BuiltinSpec {
         id: "rose-pine",
         name: "Rose Pine",
-        name_ru: "Розовая сосна",
+        name_ru: "Пыльная роза",
         description: "Velvet indigo night palette with foam cyan and rose gold accents.",
         base: ThemeMode::Dark,
         colors: [

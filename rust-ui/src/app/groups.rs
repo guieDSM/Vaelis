@@ -51,7 +51,7 @@ impl App {
             self.refresh_subscriptions(ctx);
         }
     }
-    fn refresh_subscriptions(&mut self, ctx: &Context) {
+    pub(super) fn refresh_subscriptions(&mut self, ctx: &Context) {
         let key = egui::Id::new("subscription_refresh_queue");
         if !self.store.link.ready()
             || !self.store.jobs.is_empty()
@@ -72,12 +72,10 @@ impl App {
         ctx.data_mut(|data| data.insert_temp(key, queue));
     }
 
-    pub(super) fn groups(&mut self, ui: &mut Ui) {
-        let p = Palette::get(ui);
-        let l = self.prefs.lang;
+    pub(super) fn drain_refresh_queue(&mut self, ctx: &Context) -> usize {
         let ready = self.store.link.ready();
         let key = egui::Id::new("subscription_refresh_queue");
-        let mut queue = ui.ctx().data_mut(|data| {
+        let mut queue = ctx.data_mut(|data| {
             data.get_temp::<std::collections::VecDeque<dto::Id>>(key)
                 .unwrap_or_default()
         });
@@ -92,7 +90,15 @@ impl App {
             }
         }
         let queued = queue.len();
-        ui.ctx().data_mut(|data| data.insert_temp(key, queue));
+        ctx.data_mut(|data| data.insert_temp(key, queue));
+        queued
+    }
+
+    pub(super) fn groups(&mut self, ui: &mut Ui) {
+        let p = Palette::get(ui);
+        let l = self.prefs.lang;
+        let ready = self.store.link.ready();
+        let queued = self.drain_refresh_queue(ui.ctx());
         let can_refresh = ready
             && queued == 0
             && self.store.jobs.is_empty()
@@ -414,7 +420,11 @@ fn quota_summary(g: &dto::GroupInfo, now: i64, l: Lang) -> (Option<String>, Opti
     } else {
         format!("{usage} · {limit_note}")
     };
-    let expiry = match quota.expires_at.map(|at| at.saturating_sub(now)) {
+    let expiry = match quota
+        .expires_at
+        .filter(|&at| at > 0)
+        .map(|at| at.saturating_sub(now))
+    {
         None => l.t("Срок не передан", "Expiry unavailable").into(),
         Some(..=0) => l.t("Срок истёк", "Expired").into(),
         Some(1..86400) => l.t("Менее суток", "Less than a day").into(),

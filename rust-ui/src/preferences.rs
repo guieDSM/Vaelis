@@ -39,6 +39,9 @@ fn default_font_scale() -> u16 {
 fn default_true() -> bool {
     true
 }
+fn default_sources_width() -> u16 {
+    228
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -57,12 +60,16 @@ pub struct Preferences {
     pub corner_style: CornerStyle,
     #[serde(default)]
     pub compact_sidebar: bool,
+    #[serde(default = "default_sources_width")]
+    pub sources_width: u16,
     #[serde(default = "default_true")]
     pub show_speed_graph: bool,
     #[serde(default)]
     pub app_icon: crate::app_icon::AppIcon,
     pub reduce_motion: bool,
     pub close_to_tray: bool,
+    #[serde(default)]
+    pub prefer_admin: bool,
     pub hotkeys: bool,
     pub clipboard_timeout: bool,
     pub remember_selection: bool,
@@ -92,10 +99,12 @@ impl Default for Preferences {
             font_scale: 100,
             corner_style: CornerStyle::Apple,
             compact_sidebar: false,
+            sources_width: default_sources_width(),
             show_speed_graph: true,
             app_icon: crate::app_icon::AppIcon::default(),
             reduce_motion: false,
             close_to_tray: true,
+            prefer_admin: false,
             hotkeys: false,
             clipboard_timeout: true,
             remember_selection: true,
@@ -120,6 +129,7 @@ pub struct Options {
     pub lang: Option<Lang>,
     pub no_tray: bool,
     pub no_save: bool,
+    pub elevated_attempt: bool,
     pub preview: Option<PathBuf>,
 }
 pub const USAGE: &str = "vaelis-ui [--mock | --empty | --core ABSOLUTE_PATH [--data-dir ABSOLUTE_DIR] [--engine-dir ABSOLUTE_DIR]] [--lang ru|en] [--theme system|light|dark|PRESET_ID|custom:ID] [--no-tray] [--no-save] [--preview-dir DIRECTORY]";
@@ -132,6 +142,7 @@ impl Options {
         let mut lang = None;
         let mut no_tray = false;
         let mut no_save = false;
+        let mut elevated_attempt = false;
         let mut preview = None;
         while let Some(arg) = args.next() {
             match arg.to_str() {
@@ -194,6 +205,7 @@ impl Options {
                 }
                 Some("--no-tray") => no_tray = true,
                 Some("--no-save") => no_save = true,
+                Some("--elevated-attempt") => elevated_attempt = true,
                 Some("--preview-dir") => {
                     preview = Some(PathBuf::from(args.next().ok_or(USAGE)?));
                     no_tray = true;
@@ -214,6 +226,7 @@ impl Options {
             lang,
             no_tray,
             no_save,
+            elevated_attempt,
             preview,
         })
     }
@@ -360,6 +373,7 @@ impl Preferences {
             return Err(Issue::Storage);
         }
         prefs.font_scale = prefs.font_scale.clamp(85, 130);
+        prefs.sources_width = prefs.sources_width.clamp(168, 380);
         prefs.log_limit = prefs.log_limit.clamp(200, 10000);
         if !prefs.remember_selection {
             prefs.last_scope = None;

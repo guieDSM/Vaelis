@@ -332,6 +332,8 @@ struct App {
     dialog_issue: Option<Issue>,
     waiting: Option<u64>,
     notice: Option<(String, Instant)>,
+    elevated_attempt: bool,
+    auto_elevate_checked: bool,
     hidden: Rc<Cell<bool>>,
     exiting: bool,
     quit_requested: bool,
@@ -421,6 +423,12 @@ impl App {
                 .then(|| Instant::now() + Duration::from_secs(8)),
             ..Default::default()
         };
+        let options_no_tray = options.no_tray;
+        let options_no_save = options.no_save;
+        let elevated_attempt = options.elevated_attempt
+            || options_no_tray
+            || options_no_save
+            || options.preview.is_some();
         let mut app = Self {
             backend: options.backend,
             client: None,
@@ -458,6 +466,8 @@ impl App {
             dialog_issue: None,
             waiting: None,
             notice: None,
+            elevated_attempt,
+            auto_elevate_checked: false,
             hidden,
             exiting: false,
             quit_requested: false,
@@ -1168,6 +1178,40 @@ impl App {
         }
     }
 
+    pub(super) fn request_elevation(&mut self, ctx: &Context) {
+        let l = self.prefs.lang;
+        if self.backend.demo() {
+            return;
+        }
+        let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+        if platform::relaunch_elevated(&args) {
+            self.prefs.prefer_admin = true;
+            self.persist();
+            self.close(ctx);
+        } else {
+            self.flash(l.t(
+                "Права администратора не предоставлены",
+                "Administrator access was not granted",
+            ));
+        }
+    }
+
+    fn maybe_auto_elevate(&mut self, ctx: &Context) {
+        if self.auto_elevate_checked || self.elevated_attempt || self.backend.demo() {
+            return;
+        }
+        if !self.store.ready_settings || self.store.capabilities.privileged {
+            if self.store.ready_settings {
+                self.auto_elevate_checked = true;
+            }
+            return;
+        }
+        self.auto_elevate_checked = true;
+        if self.prefs.prefer_admin && cfg!(windows) {
+            self.request_elevation(ctx);
+        }
+    }
+
     fn maybe_auto_check_updates(&mut self) {
         if self.backend.demo()
             || self.preview.is_some()
@@ -1381,6 +1425,7 @@ impl App {
         self.clipboard.tick(ctx);
         if !self.hidden.get() {
             self.hot_reload_themes(ctx);
+            self.maybe_auto_elevate(ctx);
             self.maybe_auto_check_updates();
             self.sync_logo(ctx);
             if !self.quit_requested {

@@ -230,10 +230,10 @@ pub fn install_style(ctx: &egui::Context, theme: Appearance, reduce_motion: bool
 
 impl super::themes::ThemeRuntime {
     pub(crate) fn server_height(self, high_contrast: bool) -> f32 {
-        // Horizontal identity header, group and tags, optional separate flag.
+        // Sleek single horizontal identity line + optional compact caption line.
         (self.control
-            + 2. * (self.caption_size * 1.3).ceil()
-            + self.item_gap[1]
+            + (self.caption_size * 1.35).ceil()
+            + 4.
             + if high_contrast { self.control } else { 0. })
         .ceil()
     }

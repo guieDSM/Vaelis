@@ -655,7 +655,9 @@ pub fn empty(ui: &mut Ui, symbol: &str, headline: &str, message: &str) {
     });
 }
 
-/// Render the visual identity within the caller's row width.
+/// Render the visual identity cleanly within the caller's row width:
+/// line 1 holds flag/icon + short name + subtle inline tags;
+/// line 2 renders only when a mixed-view group label, conflict, or HC flag label is needed.
 pub(crate) fn server_identity(
     ui: &mut Ui,
     label: &crate::server_label::ServerLabel,
@@ -664,71 +666,125 @@ pub(crate) fn server_identity(
     high_contrast: bool,
 ) {
     use crate::server_label::CategoryIcon;
+    let p = Palette::get(ui);
+    let rt = super::themes::ThemeRuntime::get(ui.ctx());
     let width = ui.available_width();
-    ui.vertical(|ui| {
-        ui.set_max_width(width);
-        ui.style_mut().interaction.selectable_labels = false;
-        ui.spacing_mut().item_spacing.y = 1.;
+    let conflict = if label.measured_conflict {
+        Some(lang.t("Страна выхода не совпадает", "Exit country mismatch"))
+    } else if label.conflict {
+        Some(lang.t("Конфликт стран", "Conflicting countries"))
+    } else {
+        None
+    };
+    let has_subline = group.is_some() || conflict.is_some() || high_contrast;
+    let mut inline_tags: Vec<String> = label.tags.iter().take(2).map(|t| t.text.clone()).collect();
+    if label.tags.len() > 2 {
+        inline_tags.push(format!("+{}", label.tags.len() - 2));
+    }
+    if let Some(multiplier) = &label.multiplier_text {
+        inline_tags.push(multiplier.clone());
+    }
+    let row_h = if has_subline {
+        (rt.body_size * 1.35 + rt.caption_size * 1.35 + 4.).ceil()
+            + if high_contrast { rt.control } else { 0. }
+    } else {
+        rt.control
+    };
+    let render_line1 = |ui: &mut Ui| {
         ui.horizontal(|ui| {
+            ui.set_max_width(width);
+            ui.spacing_mut().item_spacing.x = 6.;
             if let Some(flag) = label
                 .declared_country
                 .or(label.declared_region)
                 .or(label.measured_country)
             {
-                if high_contrast {
-                    ui.add(Label::new(RichText::new(&label.short_label).strong()).truncate())
-                        .on_hover_text(&label.raw_safe);
-                    return;
+                if !high_contrast {
+                    super::flags::draw_flag_code(ui, flag.as_str(), flag.name(lang), false);
                 }
-                super::flags::draw_flag_code(ui, flag.as_str(), flag.name(lang), high_contrast);
             } else {
                 let category = label.category_icon.unwrap_or(CategoryIcon::Globe);
                 super::category_icons::draw_category_icon(ui, category, lang)
                     .on_hover_text(category.name(lang));
             }
-            ui.add(Label::new(RichText::new(&label.short_label).strong()).truncate())
-                .on_hover_text(&label.raw_safe);
+            ui.add(
+                Label::new(
+                    RichText::new(&label.short_label)
+                        .font(medium(rt.body_size))
+                        .color(p.text),
+                )
+                .truncate(),
+            )
+            .on_hover_text(&label.raw_safe);
+            if !inline_tags.is_empty() && ui.available_width() > 48. {
+                let tag_text = inline_tags.join(" · ");
+                let mut tip = label.raw_safe.clone();
+                if label.tags.len() > 2 {
+                    let extra = label
+                        .tags
+                        .iter()
+                        .skip(2)
+                        .map(|t| t.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                    tip = format!("{tip}\n{extra}");
+                }
+                ui.add(
+                    Label::new(
+                        RichText::new(tag_text)
+                            .size(rt.caption_size)
+                            .color(p.subtle),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(tip);
+            }
         });
+    };
+    if !has_subline {
+        ui.allocate_ui_with_layout(
+            vec2(width, row_h),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.style_mut().interaction.selectable_labels = false;
+                render_line1(ui);
+            },
+        );
+        return;
+    }
+    ui.allocate_ui_with_layout(vec2(width, row_h), Layout::top_down(Align::Min), |ui| {
+        ui.style_mut().interaction.selectable_labels = false;
+        ui.spacing_mut().item_spacing.y = 2.;
+        render_line1(ui);
         if high_contrast
             && let Some(flag) = label
                 .declared_country
                 .or(label.declared_region)
                 .or(label.measured_country)
         {
-            super::flags::draw_flag_code(ui, flag.as_str(), flag.name(lang), high_contrast);
+            super::flags::draw_flag_code(ui, flag.as_str(), flag.name(lang), true);
         }
-        if let Some(group) = group {
-            ui.add(Label::new(RichText::new(group).small()).truncate())
-                .on_hover_text(group);
-        }
-        let mut detail: Vec<_> = label.tags.iter().take(2).map(|t| t.text.clone()).collect();
-        if label.tags.len() > 2 {
-            detail.push(format!("+{}", label.tags.len() - 2));
-        }
-        if let Some(multiplier) = &label.multiplier_text {
-            detail.push(multiplier.clone());
-        }
-        let conflict = if label.measured_conflict {
-            Some(lang.t("Страна выхода не совпадает", "Exit country mismatch"))
-        } else if label.conflict {
-            Some(lang.t("Конфликт стран", "Conflicting countries"))
-        } else {
-            None
-        };
-        if let Some(conflict) = conflict {
-            detail.insert(0, conflict.into());
-        }
-        if !detail.is_empty() {
-            ui.add(Label::new(RichText::new(detail.join(" · ")).small()).truncate())
-                .on_hover_text(
-                    label
-                        .tags
-                        .iter()
-                        .skip(2)
-                        .map(|tag| tag.text.as_str())
-                        .collect::<Vec<_>>()
-                        .join(" · "),
-                );
+        if group.is_some() || conflict.is_some() {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.;
+                if let Some(group) = group {
+                    ui.add(
+                        Label::new(RichText::new(group).size(rt.caption_size).color(p.subtle))
+                            .truncate(),
+                    )
+                    .on_hover_text(group);
+                }
+                if let Some(conflict) = conflict {
+                    ui.add(
+                        Label::new(
+                            RichText::new(conflict)
+                                .size(rt.caption_size)
+                                .color(p.warning),
+                        )
+                        .truncate(),
+                    );
+                }
+            });
         }
     });
 }

@@ -184,10 +184,17 @@ pub fn subscription_quota(header: &str) -> Result<Quota> {
             "upload" => result.upload.replace(number).is_some(),
             "download" => result.download.replace(number).is_some(),
             "total" => result.total.replace(number).is_some(),
-            "expire" => result
-                .expires_at
-                .replace(i64::try_from(number).map_err(|_| Error::LimitExceeded)?)
-                .is_some(),
+            "expire" => {
+                // Many panels send `expire=0` to indicate no expiration date.
+                if number == 0 {
+                    result.expires_at.is_some()
+                } else {
+                    result
+                        .expires_at
+                        .replace(i64::try_from(number).map_err(|_| Error::LimitExceeded)?)
+                        .is_some()
+                }
+            }
             _ => continue,
         };
         if repeated {
@@ -466,6 +473,8 @@ mod tests {
         assert_eq!(q.download, Some(20));
         assert_eq!(q.total, Some(100));
         assert_eq!(q.expires_at, None);
+        let q_zero = subscription_quota("upload=0; download=20; total=0; expire=0").unwrap();
+        assert_eq!(q_zero.expires_at, None);
         assert!(subscription_quota("upload=abc").is_err());
         let val = serde_json::json!({"k":"value","n":[1,2,3]});
         assert_eq!(
