@@ -74,6 +74,7 @@ pub struct ProfileForm {
     pub detailed: bool,
     pub composite: Option<Composite>,
     pub reveal: bool,
+    pub pending_protocol: Option<Protocol>,
 }
 
 impl ProfileForm {
@@ -142,10 +143,41 @@ impl ProfileForm {
             composite: Composite::parse(profile.kind, value),
             detailed: false,
             reveal: false,
+            pending_protocol: None,
         };
         form.detailed = !form.has_fields() || value.get("server_ports").is_some();
         form
     }
+    pub fn has_protocol_draft(&self) -> bool {
+        let defaults = Self::new(self.group, self.kind);
+        self.server != defaults.server
+            || self.port != defaults.port
+            || self.username.0 != defaults.username.0
+            || self.password.0 != defaults.password.0
+            || self.uuid.0 != defaults.uuid.0
+            || self.method != defaults.method
+            || self.tls != defaults.tls
+            || self.sni != defaults.sni
+            || self.raw.0 != defaults.raw.0
+            || match &self.composite {
+                Some(Composite::Chain(ids)) => !ids.is_empty(),
+                Some(Composite::Selector(options)) => {
+                    let defaults = dto::Selector {
+                        gid: self.group,
+                        ..Default::default()
+                    };
+                    **options != defaults
+                }
+                None => false,
+            }
+    }
+
+    pub fn change_protocol(&mut self, kind: Protocol) {
+        let mut fresh = Self::new(self.group, kind);
+        fresh.name = std::mem::take(&mut self.name);
+        *self = fresh;
+    }
+
     pub fn has_fields(&self) -> bool {
         self.basic() || self.composite.is_some()
     }
@@ -404,6 +436,23 @@ impl GroupForm {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn changing_protocol_preserves_name_and_discards_protocol_data() {
+        let mut form = ProfileForm::new(1, Protocol::Socks);
+        form.name = "Draft".into();
+        assert!(!form.has_protocol_draft());
+        form.password = Secret("draft-password".into());
+        form.raw = Secret(r#"{"type":"socks","password":"old-password"}"#.into());
+        assert!(form.has_protocol_draft());
+
+        form.change_protocol(Protocol::Http);
+
+        assert_eq!(form.kind, Protocol::Http);
+        assert_eq!(form.group, 1);
+        assert_eq!(form.name, "Draft");
+        assert!(!form.has_protocol_draft());
+    }
+
     #[test]
     fn credential_requirements_and_unknown_engine_options() {
         let mut p = ProfileForm::new(0, Protocol::Vless);

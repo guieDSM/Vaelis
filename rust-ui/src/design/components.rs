@@ -69,7 +69,7 @@ pub fn surface<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 pub fn field_label(ui: &mut Ui, text: &str) -> Response {
-    ui.label(RichText::new(text).font(medium(size::BODY)))
+    ui.label(RichText::new(text).font(medium(super::themes::ThemeRuntime::get(ui.ctx()).body_size)))
 }
 
 /// A compact menu that keeps its width even for user-supplied labels.
@@ -125,19 +125,21 @@ pub fn combo<T: Copy + PartialEq>(
 
 pub fn pair(ui: &Ui, rect: Rect, title: &str, detail: &str, selected: bool) -> bool {
     let p = Palette::get(ui);
+    let rt = super::themes::ThemeRuntime::get(ui.ctx());
+    let offset = (rt.label_size + rt.caption_size) * 0.34;
     let cut = clipped(
         ui,
-        rect.translate(vec2(0., -9.)),
+        rect.translate(vec2(0., -offset)),
         title,
-        medium(size::LABEL),
+        medium(rt.label_size),
         if selected { p.tint } else { p.text },
         Align::LEFT,
     );
     clipped(
         ui,
-        rect.translate(vec2(0., 10.)),
+        rect.translate(vec2(0., offset)),
         detail,
-        body(size::CAPTION),
+        body(rt.caption_size),
         p.subtle,
         Align::LEFT,
     ) || cut
@@ -581,7 +583,13 @@ pub fn row_background(ui: &Ui, r: &Response, selected: bool) {
 
 pub fn action_row(ui: &mut Ui, symbol: &str, label: &str, value: &str) -> Response {
     let p = Palette::get(ui);
-    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 40.), Sense::click());
+    let (rect, r) = ui.allocate_exact_size(
+        vec2(
+            ui.available_width(),
+            ui.spacing().interact_size.y + ui.spacing().item_spacing.y,
+        ),
+        Sense::click(),
+    );
     row_background(ui, &r, false);
     r.widget_info(|| {
         WidgetInfo::labeled(
@@ -598,16 +606,17 @@ pub fn action_row(ui: &mut Ui, symbol: &str, label: &str, value: &str) -> Respon
         icon_font(19.),
         p.subtle,
     );
+    let label_size = super::themes::ThemeRuntime::get(ui.ctx()).label_size;
     let width = (rect.width() - 74.).max(0.);
     let details = ui
         .painter()
-        .layout_no_wrap(value.to_owned(), medium(size::LABEL), p.text);
+        .layout_no_wrap(value.to_owned(), medium(label_size), p.text);
     let value_width = (details.size().x.ceil() + 1.).min(width * 0.60);
     let label_cut = clipped(
         ui,
         column(rect, 34., width - value_width),
         label,
-        body(size::LABEL),
+        body(label_size),
         p.text,
         Align::LEFT,
     );
@@ -615,7 +624,7 @@ pub fn action_row(ui: &mut Ui, symbol: &str, label: &str, value: &str) -> Respon
         ui,
         column(rect, rect.width() - 28. - value_width, value_width),
         value,
-        medium(size::LABEL),
+        medium(label_size),
         p.text,
         Align::RIGHT,
     );
@@ -644,4 +653,86 @@ pub fn empty(ui: &mut Ui, symbol: &str, headline: &str, message: &str) {
         secondary(ui, message);
         ui.add_space(12.);
     });
+}
+
+/// Render the visual identity within the caller's row width.
+pub(crate) fn server_identity(
+    ui: &mut Ui,
+    label: &crate::server_label::ServerLabel,
+    lang: crate::i18n::Lang,
+    group: Option<&str>,
+    high_contrast: bool,
+) {
+    use crate::server_label::CategoryIcon;
+    let width = ui.available_width();
+    ui.vertical(|ui| {
+        ui.set_max_width(width);
+        ui.style_mut().interaction.selectable_labels = false;
+        ui.spacing_mut().item_spacing.y = 1.;
+        ui.horizontal(|ui| {
+            if let Some(flag) = label
+                .declared_country
+                .or(label.declared_region)
+                .or(label.measured_country)
+            {
+                if high_contrast {
+                    ui.add(Label::new(RichText::new(&label.short_label).strong()).truncate())
+                        .on_hover_text(&label.raw_safe);
+                    return;
+                }
+                super::flags::draw_flag_code(ui, flag.as_str(), flag.name(lang), high_contrast);
+            } else {
+                let category = label.category_icon.unwrap_or(CategoryIcon::Globe);
+                super::category_icons::draw_category_icon(ui, category, lang)
+                    .on_hover_text(category.name(lang));
+            }
+            ui.add(Label::new(RichText::new(&label.short_label).strong()).truncate())
+                .on_hover_text(&label.raw_safe);
+        });
+        if high_contrast
+            && let Some(flag) = label
+                .declared_country
+                .or(label.declared_region)
+                .or(label.measured_country)
+        {
+            super::flags::draw_flag_code(ui, flag.as_str(), flag.name(lang), high_contrast);
+        }
+        if let Some(group) = group {
+            ui.add(Label::new(RichText::new(group).small()).truncate())
+                .on_hover_text(group);
+        }
+        let mut detail: Vec<_> = label.tags.iter().take(2).map(|t| t.text.clone()).collect();
+        if label.tags.len() > 2 {
+            detail.push(format!("+{}", label.tags.len() - 2));
+        }
+        if let Some(multiplier) = &label.multiplier_text {
+            detail.push(multiplier.clone());
+        }
+        let conflict = if label.measured_conflict {
+            Some(lang.t("Страна выхода не совпадает", "Exit country mismatch"))
+        } else if label.conflict {
+            Some(lang.t("Конфликт стран", "Conflicting countries"))
+        } else {
+            None
+        };
+        if let Some(conflict) = conflict {
+            detail.insert(0, conflict.into());
+        }
+        if !detail.is_empty() {
+            ui.add(Label::new(RichText::new(detail.join(" · ")).small()).truncate())
+                .on_hover_text(
+                    label
+                        .tags
+                        .iter()
+                        .skip(2)
+                        .map(|tag| tag.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                );
+        }
+    });
+}
+
+pub(crate) fn server_high_contrast(preset: &str) -> bool {
+    super::themes::builtin_theme(preset).is_some_and(|theme| theme.high_contrast)
 }

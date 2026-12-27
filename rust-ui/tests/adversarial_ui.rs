@@ -7,9 +7,11 @@ use std::{
     path::Path,
     time::{Duration, Instant},
 };
+#[cfg(windows)]
+use vaelis_ui::core_client::Backend;
 use vaelis_ui::{
     app_icon::{self, AppIcon, DEFAULT_PNG, MAX_SOURCE_ICON_BYTES},
-    core_client::{Backend, Command, CoreClient, Event, Frame, Reply, Request, WireLevel, dto},
+    core_client::{Command, CoreClient, Event, Frame, Reply, Request, WireLevel, dto},
     files::{self, Destination},
     forms::{Composite, GroupForm, ProfileForm},
     i18n::Lang,
@@ -802,7 +804,7 @@ fn validation_and_ipc_reject_hostile_paths_ports_hosts_and_urls() {
         "/tmp/../vaelis-core",
         "/tmp/./vaelis-core",
     ] {
-        let backend = Backend::Process {
+        let backend = vaelis_ui::core_client::Backend::Process {
             executable: bad_path.into(),
             data_dir: None,
             engine_dir: None,
@@ -835,11 +837,17 @@ fn validation_and_ipc_reject_hostile_paths_ports_hosts_and_urls() {
         host: "a.example.org".into(),
         port: 443,
         country: "DE".into(),
+        latency_at: 0,
+        exit_ip: None,
+        download_bps: None,
+        upload_bps: None,
         latency: Some(10),
         unavailable: false,
         traffic: 0,
         favorite: false,
     }]);
+    let groups = std::collections::BTreeMap::new();
+    let archived = std::collections::BTreeSet::new();
     let mut index = ProfileIndex::default();
     for query in ["port:99999", "port:500-100", "port:0", "port:abc-def"] {
         index.update(
@@ -849,6 +857,8 @@ fn validation_and_ipc_reject_hostile_paths_ports_hosts_and_urls() {
                 sort: Sort::Name,
                 ..Default::default()
             },
+            &groups,
+            &archived,
         );
         assert!(index.rows.is_empty(), "query={query}");
     }

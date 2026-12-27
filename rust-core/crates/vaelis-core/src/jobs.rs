@@ -42,7 +42,7 @@ struct Batch {
     kind: TestKind,
     url: Option<Secret>,
     settings: Settings,
-    url_results: Vec<(Id, bool)>,
+    tested_url_profiles: Vec<Id>,
     error: Option<Error>,
 }
 
@@ -144,7 +144,7 @@ impl Jobs {
         if let Some(t) = &self.tests {
             protected.extend(t.queue.iter().copied());
             protected.extend(t.running.iter().map(|(id, _)| *id));
-            protected.extend(t.url_results.iter().map(|(id, _)| *id));
+            protected.extend(t.tested_url_profiles.iter().copied());
         }
     }
     pub fn available(&self, route: bool, id: Id) -> Result<()> {
@@ -396,7 +396,7 @@ impl Jobs {
             kind,
             url,
             settings: settings.clone(),
-            url_results: Vec::new(),
+            tested_url_profiles: Vec::new(),
             error: None,
         });
         Ok(job)
@@ -515,22 +515,19 @@ impl Jobs {
         if let Some(batch) = self.tests.as_mut()
             && batch.poll(db, engines, &mut events)
         {
-            let (error, changes) = if batch.cancel.load(Ordering::Acquire) {
-                (Some(Error::Cancelled), None)
-            } else if batch.error.is_none() && !batch.url_results.is_empty() {
-                match db.prune_tested(&batch.url_results, active) {
-                    Ok(diff) => (None, (!diff.removed.is_empty()).then_some(diff)),
-                    Err(e) => (Some(e), None),
-                }
+            // Keep the legacy group flag for compatibility. Diagnostics never
+            // prune profiles; cleanup requires a separate, confirmed workflow.
+            let error = if batch.cancel.load(Ordering::Acquire) {
+                Some(Error::Cancelled)
             } else {
-                (batch.error, None)
+                batch.error
             };
             events.push(log(Log::Probe, error));
             events.push(Event::Catalog);
             events.push(Event::Finished {
                 job_id: batch.id,
                 error,
-                changes,
+                changes: None,
             });
             self.tests = None;
         }
@@ -634,8 +631,7 @@ impl Batch {
         } else if self.kind == TestKind::Url
             && matches!(result.error, None | Some(Error::Network | Error::Timeout))
         {
-            self.url_results
-                .push((result.profile_id, result.error.is_none()));
+            self.tested_url_profiles.push(result.profile_id);
         }
         events.push(Event::Test {
             job_id: self.id,
@@ -690,5 +686,69 @@ impl Batch {
             }
         }
         self.queue.is_empty() && self.running.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn url_tests_keep_profiles_with_legacy_cleanup_enabled() {
+        let db = Store::memory().unwrap();
+        let gid = db
+            .save_group(
+                None,
+                &Group {
+                    name: "URL tests".into(),
+                    auto_clear_unavailable: true,
+                    ..Group::default()
+                },
+            )
+            .unwrap();
+        let ids = ["ok.example", "network.example", "timeout.example"].map(|host| {
+            let profile = vaelis_config::from_value(serde_json::json!({
+                "type": "socks", "tag": host, "server": host, "server_port": 1080
+            }))
+            .unwrap();
+            db.save_profile(None, gid, profile).unwrap()
+        });
+        let root = tempfile::tempdir().unwrap();
+        let engines = Engines::new(root.path()).unwrap();
+        let mut jobs = Jobs::default();
+        for cancelled in [false, true, false] {
+            let job_id = jobs
+                .test(ids.to_vec(), TestKind::Url, None, &Settings::default())
+                .unwrap();
+            let batch = jobs.tests.as_mut().unwrap();
+            // Feed deterministic probe results through the normal result handler.
+            let mut probe_events = Vec::new();
+            for error in [None, Some(Error::Network), Some(Error::Timeout)] {
+                let profile_id = batch.queue.pop_front().unwrap();
+                batch.result(
+                    &db,
+                    TestResult {
+                        profile_id,
+                        error,
+                        latency_ms: error.is_none().then_some(45),
+                        ..TestResult::default()
+                    },
+                    &mut probe_events,
+                );
+            }
+            if cancelled {
+                jobs.cancel(job_id).unwrap();
+            }
+            let events = jobs.poll(&db, &engines, &HashSet::new(), None);
+            assert!(events.iter().any(|event| matches!(
+                event,
+                Event::Finished { job_id: id, error, changes: None }
+                    if *id == job_id && *error == cancelled.then_some(Error::Cancelled)
+            )));
+            let profiles = db.profiles(gid, 0, 10).unwrap();
+            assert_eq!(profiles.iter().map(|p| p.id).collect::<Vec<_>>(), ids);
+            assert_eq!(profiles[0].latency_ms, Some(45));
+        }
+        assert!(db.get_group(gid).unwrap().auto_clear_unavailable);
     }
 }

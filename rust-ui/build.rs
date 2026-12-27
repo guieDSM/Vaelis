@@ -6,18 +6,20 @@ use std::{
     process::Command,
 };
 
-fn main() {
+type BuildResult<T> = Result<T, Box<dyn std::error::Error>>;
+
+fn main() -> BuildResult<()> {
     println!("cargo:rerun-if-changed=assets/vaelis.ico");
     println!("cargo:rerun-if-changed=assets/vaelis.rc");
 
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if target_os != "windows" {
-        return;
+        return Ok(());
     }
 
     let manifest_dir =
-        PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-    let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
+        PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").ok_or("CARGO_MANIFEST_DIR")?);
+    let out_dir = PathBuf::from(env::var_os("OUT_DIR").ok_or("OUT_DIR")?);
     let assets_dir = manifest_dir.join("assets");
     let rc_file = assets_dir.join("vaelis.rc");
     let ico_file = assets_dir.join("vaelis.ico");
@@ -43,8 +45,7 @@ fn main() {
             .arg("coff")
             .arg("-o")
             .arg(&obj)
-            .status()
-            .expect("failed to execute windres for Windows icon resource");
+            .status()?;
         assert!(
             status.success() && obj.is_file(),
             "windres failed to compile vaelis.rc"
@@ -70,13 +71,14 @@ fn main() {
         if !compiled {
             // Pure-Rust fallback so MSVC builds always embed vaelis.ico even
             // when Windows SDK rc.exe is not on PATH or installed separately.
-            let ico_bytes = fs::read(&ico_file).expect("failed to read assets/vaelis.ico");
-            let res_bytes = build_win32_icon_res(&ico_bytes);
-            fs::write(&res, res_bytes).expect("failed to write vaelis-icon.res");
+            let ico_bytes = fs::read(&ico_file)?;
+            let res_bytes = build_win32_icon_res(&ico_bytes)?;
+            fs::write(&res, res_bytes)?;
         }
         assert!(res.is_file(), "failed to generate Windows icon resource");
         println!("cargo:rustc-link-arg-bin=vaelis-ui={}", res.display());
     }
+    Ok(())
 }
 
 fn find_rc_exe() -> Option<PathBuf> {
@@ -144,7 +146,7 @@ fn find_rc_exe() -> Option<PathBuf> {
 
 /// Encodes a standard Win32 `.res` file containing `RT_ICON` entries (IDs 1..=N)
 /// and one `RT_GROUP_ICON` entry (ID 1) directly from an `.ico` file.
-fn build_win32_icon_res(ico: &[u8]) -> Vec<u8> {
+fn build_win32_icon_res(ico: &[u8]) -> BuildResult<Vec<u8>> {
     assert!(ico.len() >= 6, "invalid ICO header");
     let reserved = u16::from_le_bytes([ico[0], ico[1]]);
     let kind = u16::from_le_bytes([ico[2], ico[3]]);
@@ -173,22 +175,22 @@ fn build_win32_icon_res(ico: &[u8]) -> Vec<u8> {
         let entry = &ico[6 + i * 16..6 + (i + 1) * 16];
         let size = u32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]) as usize;
         let offset = u32::from_le_bytes([entry[12], entry[13], entry[14], entry[15]]) as usize;
-        let end = offset.checked_add(size).expect("ICO entry overflow");
+        let end = offset.checked_add(size).ok_or("ICO entry overflow")?;
         assert!(end <= ico.len(), "ICO image slice out of bounds");
 
-        let icon_id = u16::try_from(i + 1).expect("too many ICO frames");
-        push_res_entry(&mut out, 3 /* RT_ICON */, icon_id, &ico[offset..end]);
+        let icon_id = u16::try_from(i + 1)?;
+        push_res_entry(&mut out, 3 /* RT_ICON */, icon_id, &ico[offset..end])?;
 
         group.extend_from_slice(&entry[0..12]);
         group.extend_from_slice(&icon_id.to_le_bytes());
     }
 
-    push_res_entry(&mut out, 14 /* RT_GROUP_ICON */, 1, &group);
-    out
+    push_res_entry(&mut out, 14 /* RT_GROUP_ICON */, 1, &group)?;
+    Ok(out)
 }
 
-fn push_res_entry(out: &mut Vec<u8>, res_type: u16, res_id: u16, data: &[u8]) {
-    let data_size = u32::try_from(data.len()).expect("resource too large");
+fn push_res_entry(out: &mut Vec<u8>, res_type: u16, res_id: u16, data: &[u8]) -> BuildResult<()> {
+    let data_size = u32::try_from(data.len())?;
     out.extend_from_slice(&data_size.to_le_bytes());
     out.extend_from_slice(&32u32.to_le_bytes()); // HeaderSize (numeric TYPE + numeric NAME)
     out.extend_from_slice(&0xFFFFu16.to_le_bytes());
@@ -203,4 +205,5 @@ fn push_res_entry(out: &mut Vec<u8>, res_type: u16, res_id: u16, data: &[u8]) {
     out.extend_from_slice(data);
     let pad = (4 - (out.len() & 3)) & 3;
     out.resize(out.len() + pad, 0);
+    Ok(())
 }

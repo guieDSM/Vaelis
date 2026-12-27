@@ -2,6 +2,22 @@
 
 All notable changes to **Vaelis** are documented in this file.
 
+## [0.2.0] — 2026-12-28
+
+### Added
+- **Redesigned Server Catalog & Inspector:** persistent left subscription sidebar (`All`, `Favorites`, `Recent`, subscriptions with quota/expiry summaries, `Local`), adaptive top switcher below `720 pt`, exact provider ordering by default (optional manual sorting), clean server rows with explicit **Connect** button, and click-to-open detail inspector (protocol, endpoint, traffic, sanitized raw name, UTC freshness, test series kind, masked exit IP, speeds).
+- **Offline Full-Color Flag Atlas & Category Icons:** embedded PNG flag atlas (21 countries/EU + neutral slot, ~11.5 KiB) and Phosphor Regular category icons (`Globe`, `Bypass`, `Gaming`, `Video`, `Rocket`, `Bolt`, `Ai`) eliminating missing emoji glyphs on Windows; full-color flags preserved even in monochrome themes, with mandatory text code and label in High Contrast.
+- **Smart Server Parsing (`server_label`):** safe linear-time RU/EN parser handling regional/category emojis (including VS16), tags (`Optimal`, `Bypass`, `Gaming`, `4K`, `AI`, `ULTRA`, `VIP`), multipliers, trailing numbers/ranges, chains, conflicts, and bidi/ZWJ/ANSI trust boundaries without mutating stored profile names.
+- **Quick Selection, Recents & Tray Menu:** session-homogeneous **Best now** recommendation (5 min freshness window), context-aware `Ctrl+K` picker separating **Connect** from **Select only**, capped recent profiles (`24`) and symmetric favorites limit (`10,000`), and tray menu showing up to 5 favorites + 5 recents + **Switch server…** with mnemonic/control escaping and private tooltip.
+- **Adaptive Chrome & Complete Theme Parity:** native Windows titlebar sync via `ViewportCommand::SetTheme`, adaptive theme variants for the active app icon across sidebar/window/tray, **14/14 UI↔MCP palette parity**, and fixed contrast ratios on `pressed`/`track`/`knob` states (`nord-frost`, `solarized-light`, `catppuccin-mocha`, `high-contrast-light`, `obsidian-mono`).
+
+### Improved
+- **Subscriptions, Routing & Diagnostics Clarity:** explicit quota/expiry edge cases (partial counters, missing limit, `< 24 h`, expired, overrun), sequential `Ctrl+U` queue, archived group exclusion from catalog/bulk checks, local default target for manual imports, honest `Test shown (N)` / `Test selected (N)` labels, clear `exact host → parent domain` exception warnings, local `Explain` notice, distinct `SRS` statuses, pause counter + UTC error summary + IPv4/IPv6 scrubbing in logs, protocol-switch draft protection, migration archive label, backup restore summary, hotkey conflict checks, and idle quick-access Home view.
+- **Demo Mode & MCP Hardening:** realistic anonymized demo dataset (`Durev`, `monkvpn`, `Local`, archived test group) with visible Demo badge; Unicode case-insensitive search and cross-group offset pagination in `vaelis-mcp`; `ui_prefs_update` preserves adjacent private fields.
+
+### Fixed
+- **Safety:** blocked active `profile_test` calls with `ids` in MCP `read-only` and `themes` modes; disabled automatic `prune_tested` profile deletion during URL latency tests; enforced URL validation and mock/core parity for all 5 test types; fixed theme save error handling and preview rollback (`--no-save` reports temporary status).
+
 ## [0.1.0] — 2026-12-26
 
 ### Added

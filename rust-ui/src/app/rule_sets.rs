@@ -7,6 +7,7 @@ use dto::{RuleSet, RuleSetInfo, RuleSetSource, Secret};
 pub(super) struct Assets {
     entries: Vec<RuleSetInfo>,
     installing: bool,
+    verification_error: Option<dto::Error>,
     remove: Option<String>,
     job: Option<u64>,
     remote: bool,
@@ -73,6 +74,18 @@ impl Assets {
     }
 }
 
+fn verification_detail(l: crate::i18n::Lang, error: dto::Error) -> &'static str {
+    if error == dto::Error::InvalidConfig {
+        // The core shares this code between digest, size and format checks.
+        l.t(
+            "Возможные причины: несовпадение SHA-256, размер или формат SRS. Сверьте файл и контрольную сумму.",
+            "Possible causes: SHA-256 mismatch, SRS size or format. Check the file and checksum.",
+        )
+    } else {
+        l.error(error.into())
+    }
+}
+
 impl App {
     pub(super) fn show_assets(&mut self) {
         self.show(Dialog::RuleSets(Box::default()));
@@ -104,7 +117,7 @@ impl App {
         {
             form.job = None;
             if let Some(e) = error {
-                self.dialog_issue = Some(e.into());
+                form.verification_error = Some(e);
                 self.store.issue = None;
             } else {
                 self.submit(Op::RuleSets {}, Purpose::RuleSets);
@@ -118,6 +131,7 @@ impl App {
             return true;
         }
         if f.job.is_some() {
+            c::section(ui, l.t("Проверка SRS", "Verifying SRS"));
             c::secondary(
                 ui,
                 l.t(
@@ -152,6 +166,13 @@ impl App {
             return false;
         }
         if f.installing {
+            if let Some(error) = f.verification_error {
+                ui.colored_label(
+                    Palette::get(ui).warning,
+                    l.t("Ошибка проверки", "Verification failed"),
+                );
+                c::caption(ui, verification_detail(l, error));
+            }
             c::line(ui, 38., |ui| {
                 c::choice(ui, &mut f.remote, false, l.t("Файл", "File"));
                 c::choice(ui, &mut f.remote, true, "HTTPS");
@@ -211,7 +232,10 @@ impl App {
                 };
             match dialog_buttons(ui, l, l.t("Установить", "Install"), enabled, false) {
                 Decision::Submit => match f.operation() {
-                    Ok(op) => self.submit(op, Purpose::RuleSets),
+                    Ok(op) => {
+                        f.verification_error = None;
+                        self.submit(op, Purpose::RuleSets);
+                    }
                     Err(e) => self.dialog_issue = Some(e),
                 },
                 Decision::Cancel => {
@@ -240,6 +264,9 @@ impl App {
                 )
             },
         );
+        if self.waiting.is_some() {
+            c::secondary(ui, l.t("Обновление списка SRS…", "Updating the SRS list…"));
+        }
         if f.entries.is_empty() && self.waiting.is_none() {
             c::secondary(
                 ui,
@@ -331,11 +358,16 @@ impl App {
                 c::line(ui, 40., |ui| {
                     let (area, r) = ui
                         .allocate_exact_size(vec2(ui.available_width() - 92., 40.), Sense::hover());
-                    let file = if set.file.is_empty() {
-                        l.t("Нужен локальный файл", "Missing local file")
-                    } else {
-                        &set.file
-                    };
+                    let file =
+                        if set.file.is_empty() {
+                            l.t("Нет локальной привязки", "No local binding")
+                        } else if b.entries.as_ref().is_some_and(|entries| {
+                            !entries.iter().any(|entry| entry.file == set.file)
+                        }) {
+                            l.t("Не установлен", "Not installed")
+                        } else {
+                            &set.file
+                        };
                     c::pair(ui, area, &set.tag, file, false);
                     r.on_hover_text(file);
                     c::trailing(ui, |ui| {
@@ -457,6 +489,14 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ambiguous_srs_verification_error_mentions_sha256_in_both_languages() {
+        use crate::i18n::Lang;
+        for lang in [Lang::Ru, Lang::En] {
+            assert!(verification_detail(lang, dto::Error::InvalidConfig).contains("SHA-256"));
+        }
+    }
+
     #[test]
     fn source_and_binding_require_explicit_trust_and_distinct_tags() {
         let mut f = Assets {

@@ -118,13 +118,34 @@ impl App {
                         if c::primary(ui, l.exception(), icon::PLUS).clicked() {
                             command = Some(Command::Exception);
                         }
-                        if c::tool(ui, icon::TRAY_ARROW_UP, l.export()).clicked() {
+                    });
+                    let exchange = c::plain(
+                        ui,
+                        l.t("Обмен маршрутами", "Route import / export"),
+                        icon::TRAY_ARROW_DOWN,
+                    );
+                    egui::Popup::menu(&exchange).show(|ui| {
+                        if ui
+                            .button(l.t("Импортировать как новый маршрут", "Import as a new route"))
+                            .clicked()
+                        {
+                            self.import_route(None);
+                            ui.close();
+                        }
+                        if ui
+                            .add_enabled(
+                                self.routing.selected.is_some(),
+                                egui::Button::new(l.t(
+                                    "Экспортировать выбранный маршрут",
+                                    "Export selected route",
+                                )),
+                            )
+                            .clicked()
+                        {
                             command = Some(Command::Export);
+                            ui.close();
                         }
                     });
-                    if c::tool(ui, icon::TRAY_ARROW_DOWN, l.import()).clicked() {
-                        self.import_route(None);
-                    }
                 });
             });
         });
@@ -140,12 +161,7 @@ impl App {
                 ),
             );
             ui.vertical_centered(|ui| {
-                if c::plain(
-                    ui,
-                    l.t("Создать маршрут", "New routing profile"),
-                    icon::PLUS,
-                )
-                .clicked()
+                if c::plain(ui, l.t("Новый маршрут", "New route"), icon::PLUS).clicked()
                 {
                     self.show(Dialog::RouteForm(Box::default()));
                 }
@@ -159,6 +175,14 @@ impl App {
         let locked = remote || self.route_locked(id);
         let mut selected = Some(id);
         c::surface(ui, |ui| {
+            c::caption(
+                ui,
+                if locked {
+                    l.t("Просматриваемый маршрут", "Route in view")
+                } else {
+                    l.t("Редактируемый маршрут", "Route being edited")
+                },
+            );
             c::line(ui, 43., |ui| {
                 let options = self
                     .store
@@ -173,7 +197,7 @@ impl App {
                     &options,
                     (ui.available_width() * 0.40).clamp(180., 322.),
                 );
-                if active {
+                if current || active {
                     c::glyph(ui, icon::CHECK_CIRCLE, 17., p.positive);
                     c::secondary(
                         ui,
@@ -183,7 +207,8 @@ impl App {
                             l.t("Для подключения", "Selected")
                         },
                     );
-                } else if c::quiet(ui, l.t("Применить", "Use route")).clicked() {
+                }
+                if !active && c::quiet(ui, l.t("Применить", "Use route")).clicked() {
                     command = Some(Command::Activate);
                 }
                 c::trailing(ui, |ui| {
@@ -214,15 +239,6 @@ impl App {
                     });
                     if c::tool(
                         ui,
-                        icon::PLUS,
-                        l.t("Создать маршрут", "New routing profile"),
-                    )
-                    .clicked()
-                    {
-                        command = Some(Command::Create);
-                    }
-                    if c::tool(
-                        ui,
                         if locked {
                             icon::EYE
                         } else {
@@ -240,13 +256,17 @@ impl App {
                     }
                 });
             });
+            if c::plain(ui, l.t("Новый маршрут", "New route"), icon::PLUS).clicked() {
+                command = Some(Command::Create);
+            }
             if let Some((_, route)) = &self.route_view {
                 c::line(ui, 24., |ui| {
-                    let outbound = target_name(l, &self.store, route.default_outbound);
+                    let (outbound, raw) = target_reference(l, &self.store, route.default_outbound);
                     c::caption(
                         ui,
                         format!("{}  ·  {outbound}", l.t("По умолчанию", "Default")),
-                    );
+                    )
+                    .on_hover_text(raw);
                     c::trailing(ui, |ui| {
                         if locked {
                             c::caption(
@@ -272,6 +292,31 @@ impl App {
             ui.ctx().request_repaint();
             return;
         }
+        if let Some(running) = self
+            .store
+            .link
+            .runtime
+            .route_id
+            .and_then(|id| self.store.route(id))
+        {
+            c::caption(
+                ui,
+                format!(
+                    "{} · {}",
+                    l.t("Активный маршрут", "Active route"),
+                    running.name
+                ),
+            );
+        }
+        if current && !locked {
+            c::caption(
+                ui,
+                l.t(
+                    "Изменения выбранного маршрута требуют перезапуска подключения.",
+                    "Editing this route requires reconnecting.",
+                ),
+            );
+        }
         ui.add_space(10.);
         if let Some((_, route)) = &self.route_view {
             let mut changed = false;
@@ -284,7 +329,7 @@ impl App {
                     l.t("Все правила", "All rules"),
                 );
                 changed |= c::choice(ui, &mut a.only_quick, true, l.t("Исключения", "Exceptions"));
-                let w = (ui.available_width() - 137.).max(115.);
+                let w = ui.available_width().max(80.);
                 changed |= c::search(
                     ui,
                     l,
@@ -294,21 +339,26 @@ impl App {
                     &mut a.focus,
                 )
                 .changed();
-                c::trailing(ui, |ui| {
-                    ui.add_enabled_ui(!locked, |ui| {
-                        if c::tool(ui, icon::PLUS, l.t("Добавить правило", "Add rule")).clicked()
-                        {
-                            command = Some(if a.only_quick {
-                                Command::Exception
-                            } else {
-                                Command::Rule(None)
-                            });
-                        }
-                    });
-                    if c::quiet(ui, l.t("Проверить", "Inspect")).clicked() {
-                        command = Some(Command::Inspect);
+            });
+            ui.horizontal_wrapped(|ui| {
+                let a = &self.routing;
+                ui.add_enabled_ui(!locked, |ui| {
+                    let label = if a.only_quick {
+                        l.t("Добавить исключение", "Add exception")
+                    } else {
+                        l.t("Добавить правило", "Add rule")
+                    };
+                    if c::plain(ui, label, icon::PLUS).clicked() {
+                        command = Some(if a.only_quick {
+                            Command::Exception
+                        } else {
+                            Command::Rule(None)
+                        });
                     }
                 });
+                if c::quiet(ui, l.t("Проверить", "Inspect")).clicked() {
+                    command = Some(Command::Inspect);
+                }
             });
             if changed {
                 self.routing.filter(route);
@@ -353,7 +403,7 @@ impl App {
                             let n = self.routing.rows[i];
                             let rule = &route.rules[n];
                             let (title, detail) = rule_text(l, rule);
-                            let action = outcome(l, &self.store, rule.action, rule.outbound);
+                            let (action, raw) = outcome(l, &self.store, rule.action, rule.outbound);
                             ui.push_id(("rule", n), |ui| {
                                 ui.spacing_mut().item_spacing.x = 0.;
                                 c::line(ui, layout::ROW, |ui| {
@@ -393,8 +443,10 @@ impl App {
                                     if r.clicked() {
                                         command = Some(Command::Rule(Some(n)));
                                     }
-                                    if cut {
-                                        r.on_hover_text(format!("{title}\n{detail}"));
+                                    if cut || !raw.is_empty() {
+                                        r.on_hover_text(format!(
+                                            "{title}\n{detail}\n{action}\n{raw}"
+                                        ));
                                     }
                                     let more =
                                         c::tool(ui, icon::DOTS_THREE, l.t("Действия", "Actions"));
@@ -587,25 +639,32 @@ pub(super) fn outcome(
     store: &Store,
     action: dto::Action,
     target: Option<dto::Target>,
-) -> String {
+) -> (String, String) {
     use dto::Action::*;
-    match action {
-        Route => target
-            .map(|target| target_name(l, store, target))
-            .unwrap_or_else(|| l.t("Не определено", "Undetermined").into()),
-        Reject => l.outbound("block").into(),
-        HijackDns => l.outbound("hijack-dns").into(),
-        Bypass => l.t("Обход", "Bypass").into(),
-        RouteOptions => l.t("Параметры", "Options").into(),
-        Sniff => l.t("Определить протокол", "Detect protocol").into(),
-        Resolve => l.t("Запрос DNS", "DNS lookup").into(),
-    }
+    let text = match action {
+        Route => {
+            if let Some(target) = target {
+                return target_reference(l, store, target);
+            }
+            l.t("По умолчанию", "Default")
+        }
+        Reject => l.outbound("block"),
+        HijackDns => l.outbound("hijack-dns"),
+        Bypass => l.t("Обход", "Bypass"),
+        RouteOptions => l.t("Параметры", "Options"),
+        Sniff => l.t("Определить протокол", "Detect protocol"),
+        Resolve => l.t("Запрос DNS", "DNS lookup"),
+    };
+    (text.into(), String::new())
 }
+
 pub(super) fn target_name(l: Lang, store: &Store, target: dto::Target) -> String {
-    if let dto::Target::Profile(id) = target
-        && let Some(p) = store.profile(id)
-    {
-        return p.name.clone();
+    target_reference(l, store, target).0
+}
+
+pub(super) fn target_reference(l: Lang, store: &Store, target: dto::Target) -> (String, String) {
+    if let dto::Target::Profile(id) = target {
+        return super::selector::profile_reference(l, store, id);
     }
-    l.outbound(&target.tag()).to_owned()
+    (l.outbound(&target.tag()).to_owned(), String::new())
 }

@@ -218,9 +218,9 @@ const BUILTINS: &[BuiltinSpec] = &[
         description: "Pure black OLED canvas with deep navy cards and crisp blue accents.",
         base: ThemeMode::Dark,
         colors: [
-            "#000000", "#07090d", "#10131a", "#181d27", "#262c38", "#3a4354", "#f4f7fb", "#a8b3c7",
-            "#7cc0ff", "#1f6feb", "#ffffff", "#1d2432", "#273144", "#163357", "#5ce0a8", "#0e3528",
-            "#ffc56d", "#ff8a93", "#c42b38", "#5ad8c8", "#7ab8ff", "#647084", "#ffffff",
+            "#000000", "#0a0c10", "#12151c", "#191d26", "#252b38", "#364053", "#f4f6fa", "#a3afc2",
+            "#6ec0ff", "#0a5ed7", "#fefeff", "#1f2532", "#283040", "#142b47", "#52dc96", "#0e3324",
+            "#ffc36d", "#ff828a", "#c42836", "#5ee0cf", "#74b9ff", "#5f6b7d", "#fefefe",
         ],
         shadow_alpha: 120,
     },
@@ -231,11 +231,11 @@ const BUILTINS: &[BuiltinSpec] = &[
         description: "Neutral monochrome charcoal surfaces with restrained cool steel accents.",
         base: ThemeMode::Dark,
         colors: [
-            "#1c1c1e", "#161618", "#252528", "#2e2e32", "#3a3a3f", "#4e4e55", "#f2f2f7", "#b4b4bc",
-            "#9bb8e8", "#4d5a70", "#ffffff", "#34343a", "#404047", "#2c3749", "#6cd9a5", "#1c3c2f",
-            "#f5c16c", "#ff9094", "#b82d38", "#6cd0c2", "#90b8f0", "#787882", "#fefefe",
+            "#1c1c1c", "#161616", "#262626", "#2f2f2f", "#3d3d3d", "#505050", "#f0f0f0", "#b3b3b3",
+            "#d0d0d0", "#5b5b5b", "#fefeff", "#353535", "#404040", "#383838", "#66d495", "#1c3a29",
+            "#f2bd6b", "#ff8a8a", "#b52f35", "#72d1be", "#a3c2e0", "#6f6f6f", "#fefefe",
         ],
-        shadow_alpha: 92,
+        shadow_alpha: 96,
     },
     BuiltinSpec {
         id: "nord-frost",
@@ -244,11 +244,11 @@ const BUILTINS: &[BuiltinSpec] = &[
         description: "Arctic polar-night surfaces paired with crisp frost cyan highlights.",
         base: ThemeMode::Dark,
         colors: [
-            "#222732", "#1b2029", "#2a303e", "#313847", "#3e475a", "#505b72", "#eceff4", "#b8c3d4",
-            "#88c0d0", "#3a6c8e", "#ffffff", "#374052", "#424d63", "#264154", "#8fd49c", "#1e3b2e",
-            "#f0ca7d", "#f2939c", "#b93a47", "#88d0c4", "#8fbcdd", "#77849c", "#eceff4",
+            "#2e3440", "#272c36", "#3b4252", "#434c5e", "#4c566a", "#5e6980", "#eceff4", "#c4cbd9",
+            "#9bd2e3", "#3b6ea5", "#fefeff", "#475063", "#4a556a", "#30495e", "#a3d99b", "#2c4738",
+            "#f2cb8b", "#ffb4ba", "#a83b46", "#8fbcbb", "#88c0d0", "#828da4", "#fefefe",
         ],
-        shadow_alpha: 96,
+        shadow_alpha: 84,
     },
     BuiltinSpec {
         id: "warm-paper",
@@ -257,9 +257,9 @@ const BUILTINS: &[BuiltinSpec] = &[
         description: "Soft warm parchment light theme easy on the eyes for long sessions.",
         base: ThemeMode::Light,
         colors: [
-            "#faf7f2", "#f0ebe1", "#f4efe6", "#fffdf9", "#ded6c8", "#c7bca9", "#231f1b", "#5f564b",
-            "#1b599e", "#1e60a8", "#fffdf9", "#e9e2d5", "#ddd4c3", "#dde7f2", "#166d42", "#dfeee3",
-            "#8d4e08", "#ad282d", "#b4282e", "#147266", "#1d5ea8", "#84796a", "#fffdf9",
+            "#faf6ee", "#f1eadb", "#f4eee2", "#fffdf8", "#ded4c3", "#c5b8a3", "#2c241b", "#635545",
+            "#7c4a1d", "#8b4f1f", "#fffcf8", "#eae0ce", "#ddd0ba", "#eedcc5", "#1f6b3d", "#ddeee0",
+            "#8a4b00", "#a32620", "#a82822", "#1c6e62", "#235a99", "#8f8270", "#fffdf8",
         ],
         shadow_alpha: 28,
     },
@@ -270,9 +270,9 @@ const BUILTINS: &[BuiltinSpec] = &[
         description: "Soothing pastel dark theme tuned for strict WCAG AA readability.",
         base: ThemeMode::Dark,
         colors: [
-            "#1e1e2e", "#181825", "#27273a", "#313244", "#41435a", "#545773", "#cdd6f4", "#b4bdd9",
-            "#89b4fa", "#3b5fc2", "#ffffff", "#383a50", "#45475a", "#27395c", "#a6e3a1", "#1f3d2d",
-            "#f9e2af", "#f38ba8", "#ba3253", "#94e2d5", "#89b4fa", "#7f849c", "#f5f7ff",
+            "#1e1e2e", "#181825", "#313244", "#3a3b50", "#45475a", "#585b70", "#cdd6f4", "#b4befe",
+            "#9ec5ff", "#3366cc", "#fefeff", "#404258", "#4b4e68", "#273558", "#a6e3a1", "#213d2e",
+            "#f9e2af", "#f599b2", "#b82e52", "#94e2d5", "#89b4fa", "#777b91", "#f5f7ff",
         ],
         shadow_alpha: 96,
     },
@@ -283,11 +283,11 @@ const BUILTINS: &[BuiltinSpec] = &[
         description: "Deep pine forest dark canvas with vivid emerald status indicators.",
         base: ThemeMode::Dark,
         colors: [
-            "#0f1715", "#0a100f", "#17221f", "#1e2c28", "#2b3d38", "#3d544d", "#edf6f2", "#a5bcb4",
-            "#5ee0b0", "#107554", "#ffffff", "#23332f", "#2d413b", "#143d32", "#6be6a8", "#123c2c",
-            "#f5c66e", "#ff9197", "#bd2f3c", "#5ce0c0", "#78c4ff", "#637d75", "#f4faf7",
+            "#0d1916", "#091210", "#142520", "#1b302a", "#264139", "#36594e", "#ebf5f1", "#a6c4b9",
+            "#63e2b7", "#0f7a56", "#fefeff", "#1e362f", "#27453c", "#12382c", "#6be6a4", "#123f2c",
+            "#ffc970", "#ff8e94", "#b82d39", "#66e0d4", "#7ac7ff", "#527368", "#f8fffc",
         ],
-        shadow_alpha: 100,
+        shadow_alpha: 104,
     },
     BuiltinSpec {
         id: "rose-pine",
@@ -296,11 +296,11 @@ const BUILTINS: &[BuiltinSpec] = &[
         description: "Velvet indigo night palette with foam cyan and rose gold accents.",
         base: ThemeMode::Dark,
         colors: [
-            "#191724", "#13111c", "#211f30", "#29263b", "#3a3652", "#4f4a6e", "#e0def4", "#b4b0ce",
-            "#9ccfd8", "#336e7d", "#ffffff", "#302d45", "#3c3856", "#243c47", "#8fd9b6", "#1b3b34",
-            "#f6c177", "#f288a4", "#ba3056", "#9ccfd8", "#c4a7e7", "#787394", "#f5f4fc",
+            "#191724", "#13111c", "#1f1d2e", "#28263b", "#37334e", "#4b4668", "#e8e4f3", "#b4aed1",
+            "#d0b8f0", "#7a4ea8", "#fefeff", "#2e2b42", "#383451", "#33274d", "#9bd6db", "#1d3b42",
+            "#f6c177", "#f08fa8", "#b52b51", "#9ccfd8", "#c4a7e7", "#6d678a", "#faf8ff",
         ],
-        shadow_alpha: 98,
+        shadow_alpha: 104,
     },
     BuiltinSpec {
         id: "solarized-light",
@@ -309,11 +309,11 @@ const BUILTINS: &[BuiltinSpec] = &[
         description: "Precision solarized cream workspace with high-contrast slate ink.",
         base: ThemeMode::Light,
         colors: [
-            "#fdf6e3", "#eee8d5", "#f3eddc", "#fffbf0", "#ddd6c0", "#c4bca3", "#1c3238", "#4e6268",
-            "#155c93", "#1a67a3", "#fffdf7", "#e7e0cb", "#dad2ba", "#d7e5ed", "#2d6b18", "#e1ecd6",
-            "#8c5200", "#b52624", "#bc2825", "#176e66", "#1b659e", "#7c8682", "#fffbf0",
+            "#fdf6e3", "#eee8d5", "#f4eedc", "#fffbf0", "#dad2be", "#c4baa2", "#1d2b30", "#4f6166",
+            "#195e91", "#1b6399", "#fffdf7", "#e6dec9", "#e1d7be", "#d7e4ea", "#3d6600", "#e1ecc9",
+            "#825700", "#b02120", "#b52524", "#176b63", "#1b6399", "#7d8c8f", "#fffdf7",
         ],
-        shadow_alpha: 30,
+        shadow_alpha: 28,
     },
     BuiltinSpec {
         id: "high-contrast-light",
@@ -322,11 +322,11 @@ const BUILTINS: &[BuiltinSpec] = &[
         description: "WCAG AAA accessibility light theme with pure white and stark outlines.",
         base: ThemeMode::Light,
         colors: [
-            "#ffffff", "#f2f2f2", "#f7f7f7", "#ffffff", "#767676", "#222222", "#000000", "#333333",
-            "#003c9e", "#003c9e", "#ffffff", "#e4e4e4", "#d2d2d2", "#d4e4ff", "#005229", "#d7f2e3",
-            "#6e3800", "#940014", "#940014", "#00554d", "#003c9e", "#4a4a4a", "#ffffff",
+            "#ffffff", "#f2f4f7", "#f4f6f9", "#ffffff", "#6b7280", "#374151", "#000000", "#1f2937",
+            "#003d99", "#003d99", "#ffffff", "#e5e7eb", "#d6dae0", "#dbeafe", "#0a4f2d", "#dcfce7",
+            "#6e3600", "#8f0d16", "#8f0d16", "#064e46", "#003d99", "#4b5563", "#ffffff",
         ],
-        shadow_alpha: 40,
+        shadow_alpha: 48,
     },
     BuiltinSpec {
         id: "high-contrast-dark",
@@ -335,9 +335,9 @@ const BUILTINS: &[BuiltinSpec] = &[
         description: "WCAG AAA accessibility dark theme with pure black and crisp white text.",
         base: ThemeMode::Dark,
         colors: [
-            "#000000", "#0a0a0a", "#121212", "#181818", "#666666", "#d0d0d0", "#ffffff", "#e0e0e0",
-            "#7dd3ff", "#0050b8", "#ffffff", "#242424", "#333333", "#003066", "#6effb3", "#003b1d",
-            "#ffd966", "#ff94a2", "#a8001c", "#6ef7e0", "#8cc8ff", "#999999", "#ffffff",
+            "#000000", "#0a0a0c", "#121216", "#16161c", "#71717a", "#a1a1aa", "#ffffff", "#e4e4e7",
+            "#93d5ff", "#0047ab", "#ffffff", "#27272e", "#353540", "#0c2d57", "#7ef7b4", "#082e1b",
+            "#ffdb78", "#ff9ea4", "#9e1120", "#7ff5e8", "#93d5ff", "#8a8a96", "#ffffff",
         ],
         shadow_alpha: 140,
     },
@@ -350,7 +350,7 @@ const BUILTINS: &[BuiltinSpec] = &[
         colors: [
             "#000000", "#080808", "#111113", "#18181b", "#242428", "#36363c", "#f4f4f5", "#9898a0",
             "#d4d4d8", "#f2f2f3", "#09090b", "#1c1c20", "#26262b", "#232328", "#6ee7b7", "#10281f",
-            "#f3c97c", "#f59b9e", "#e5636b", "#d4d4d8", "#a1a1aa", "#52525b", "#f4f4f5",
+            "#f3c97c", "#f59b9e", "#b92c38", "#d4d4d8", "#a1a1aa", "#606069", "#f4f4f5",
         ],
         shadow_alpha: 112,
     },
@@ -547,6 +547,19 @@ pub fn contrast_ratio(fg_hex: &str, bg_hex: &str) -> Result<f64> {
     Ok((ratio * 100.0).round() / 100.0)
 }
 
+// Use the same on-colors and tie-breaking as the UI.
+fn best_on_color(background: &str) -> &'static str {
+    let light = "#fefeff";
+    let dark = "#0d1117";
+    if contrast_ratio(light, background).unwrap_or(1.0)
+        >= contrast_ratio(dark, background).unwrap_or(1.0)
+    {
+        light
+    } else {
+        dark
+    }
+}
+
 impl ThemePalette {
     pub fn validate_and_normalize(&mut self) -> Result<()> {
         let fields = [
@@ -622,6 +635,7 @@ impl ThemePalette {
     }
 
     pub fn contrast_report(&self) -> ContrastReport {
+        let danger_fg = best_on_color(&self.danger);
         let pairs: &[(&str, &str, &str)] = &[
             ("text/canvas", &self.text, &self.canvas),
             ("text/rail", &self.text, &self.rail),
@@ -637,7 +651,7 @@ impl ThemePalette {
             ("tint/field", &self.tint, &self.field),
             ("tint/selected", &self.tint, &self.selected),
             ("on_primary/primary", &self.on_primary, &self.primary),
-            ("on_primary/danger", &self.on_primary, &self.danger),
+            ("best_on_color/danger", danger_fg, &self.danger),
             ("positive/canvas", &self.positive, &self.canvas),
             ("positive/rail", &self.positive, &self.rail),
             ("positive/panel", &self.positive, &self.panel),
@@ -1157,6 +1171,10 @@ impl ThemeStore {
         Ok(obj)
     }
 
+    pub fn read_public_ui_prefs(&self) -> Result<Map<String, Value>> {
+        Ok(public_ui_prefs(self.read_ui_prefs()?))
+    }
+
     pub fn update_ui_prefs(&self, patch: &Map<String, Value>) -> Result<Map<String, Value>> {
         let mut prefs = self.read_ui_prefs()?;
         for (key, value) in patch {
@@ -1281,8 +1299,34 @@ impl ThemeStore {
         }
         ensure_safe_dir(&self.ui_dir, true)?;
         atomic_write_file(&self.prefs_path(), &bytes)?;
-        Ok(prefs)
+        Ok(public_ui_prefs(prefs))
     }
+}
+
+// Keep UI-owned selection, history, and future fields on disk only.
+fn public_ui_prefs(mut prefs: Map<String, Value>) -> Map<String, Value> {
+    let defaults = default_ui_prefs();
+    prefs.retain(|key, value| match key.as_str() {
+        "lang" => matches!(value.as_str(), Some("ru" | "en")),
+        "app_icon" => value
+            .as_str()
+            .is_some_and(|icon| VALID_APP_ICONS.contains(&icon)),
+        "theme" => matches!(value.as_str(), Some("system" | "light" | "dark")),
+        "theme_preset" => value.as_str().is_some_and(|s| {
+            s == "system"
+                || find_builtin(s).is_some()
+                || s.strip_prefix("custom:")
+                    .is_some_and(|id| validate_theme_id(id).is_ok())
+        }),
+        "density" => matches!(value.as_str(), Some("compact" | "standard" | "comfortable")),
+        "corner_style" => matches!(value.as_str(), Some("sharp" | "apple" | "soft")),
+        "accent_override" => {
+            value.is_null() || value.as_str().is_some_and(|s| parse_hex_color(s).is_ok())
+        }
+        "font_scale" | "log_limit" => value.is_u64(),
+        _ => defaults.get(key).is_some_and(Value::is_boolean) && value.is_boolean(),
+    });
+    prefs
 }
 
 fn default_ui_prefs() -> Map<String, Value> {
@@ -1312,6 +1356,70 @@ fn default_ui_prefs() -> Map<String, Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builtin_palettes_match_ui() {
+        let themes = include_str!("../../../../rust-ui/src/design/themes.rs");
+        let tokens = include_str!("../../../../rust-ui/src/design/tokens.rs");
+        let ui_themes = themes.split("    BuiltinTheme {").skip(1);
+        let mcp_themes = builtin_themes();
+        assert_eq!(mcp_themes.len(), 14);
+
+        let mut matched = std::collections::BTreeSet::new();
+        for entry in ui_themes {
+            let Some((_, rest)) = entry.split_once("id: \"") else {
+                continue;
+            };
+            let (id, rest) = rest.split_once('"').expect("UI theme ID");
+            let palette = match rest.split_once("palette: Palette").expect("UI palette").1 {
+                body if body.starts_with("::LIGHT") => {
+                    tokens
+                        .split_once("pub const LIGHT: Self = Self {")
+                        .expect("light palette")
+                        .1
+                }
+                body if body.starts_with("::DARK") => {
+                    tokens
+                        .split_once("pub const DARK: Self = Self {")
+                        .expect("dark palette")
+                        .1
+                }
+                body => body,
+            };
+            let mut colors = Map::new();
+            for line in palette
+                .lines()
+                .skip(1)
+                .take_while(|line| !line.trim_start().starts_with('}'))
+            {
+                let (role, value) = line.trim().split_once(": ").expect("UI palette role");
+                if let Some(hex) = value
+                    .strip_prefix("rgb(0x")
+                    .and_then(|v| v.strip_suffix("),"))
+                {
+                    colors.insert(role.into(), json!(format!("#{hex}")));
+                } else if let Some(alpha) = value
+                    .strip_prefix("Color32::from_black_alpha(")
+                    .and_then(|v| v.strip_suffix("),"))
+                {
+                    assert_eq!(role, "shadow");
+                    colors.insert(
+                        "shadow_alpha".into(),
+                        json!(alpha.parse::<u8>().expect("UI shadow alpha")),
+                    );
+                }
+            }
+            assert_eq!(colors.len(), 24, "{id}");
+            let mcp = find_builtin(id).expect("MCP theme matching UI ID");
+            assert_eq!(
+                serde_json::to_value(mcp.colors).expect("MCP palette"),
+                Value::Object(colors),
+                "{id}"
+            );
+            assert!(matched.insert(id), "duplicate UI theme {id}");
+        }
+        assert_eq!(matched.len(), mcp_themes.len());
+    }
 
     #[test]
     fn all_14_builtin_themes_pass_wcag_aa_and_high_contrast_pass_aaa() {

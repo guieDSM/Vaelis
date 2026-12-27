@@ -82,6 +82,10 @@ pub(super) fn list(ui: &mut Ui, dns: &mut dto::Dns, l: Lang) -> Option<Answer> {
             });
         });
     });
+    c::caption(ui, l.t(
+        "Сверху вниз действует первый подходящий ответ. example.org — только это имя, domain_suffix:example.org — также его поддомены.",
+        "The first matching answer wins, top to bottom. example.org matches only that name. domain_suffix:example.org includes subdomains.",
+    ));
     if dns.answers.is_empty() {
         return edit;
     }

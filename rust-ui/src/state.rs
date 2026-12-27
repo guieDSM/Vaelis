@@ -51,7 +51,11 @@ impl Link {
         self.runtime.profile_id.or(self.selected)
     }
     pub fn apply(&mut self, state: Runtime) {
-        if let Some(id) = state.profile_id {
+        // An online status refresh must not overwrite a separately selected next start.
+        if let Some(id) = state.profile_id
+            && !(self.runtime.profile_id == Some(id)
+                && self.selected.is_some_and(|selected| selected != id))
+        {
             self.selected = Some(id);
             self.desired = Start {
                 profile_id: id,
@@ -186,6 +190,15 @@ struct Loading {
     waiting: bool,
 }
 
+pub const FRESH_SECONDS: i64 = 300;
+pub struct Series {
+    pub job: u64,
+    pub kind: TestKind,
+    pub targets: BTreeSet<Id>,
+    pub finished: bool,
+    pub cancelled: bool,
+    pub started: i64,
+}
 #[derive(Default)]
 pub struct Store {
     pub link: Link,
@@ -194,6 +207,11 @@ pub struct Store {
     pub groups: Vec<GroupInfo>,
     pub profiles: Arc<Vec<Profile>>,
     positions: HashMap<Id, usize>,
+    pub recent_profile_ids: Vec<Id>,
+    pub series: Option<Series>,
+    pending_test: Option<(u64, TestKind, BTreeSet<Id>)>,
+    test_tail: VecDeque<Command>,
+    continuing: Option<u64>,
     pub favorites: BTreeSet<Id>,
     pub routes: Vec<RouteInfo>,
     pub stats: Stats,
@@ -222,12 +240,66 @@ pub struct Store {
 }
 
 impl Store {
+    pub fn best_now(&self, group: Id, at: i64) -> Option<(Id, u32)> {
+        let s = self.series.as_ref()?;
+        if self.pending_test.is_some()
+            || !s.finished
+            || s.cancelled
+            || !matches!(s.kind, TestKind::Tcp | TestKind::Url)
+            || !(0..=FRESH_SECONDS).contains(&at.saturating_sub(s.started))
+            || !self
+                .group(group)
+                .is_some_and(|g| g.subscribed && !g.archived)
+        {
+            return None;
+        }
+        self.test_results
+            .values()
+            .filter(|r| {
+                r.error.is_none()
+                    && s.targets.contains(&r.profile_id)
+                    && self
+                        .profile(r.profile_id)
+                        .is_some_and(|p| p.group == group && p.protocol != "autoselector")
+            })
+            .filter_map(|r| Some((r.profile_id, r.latency_ms?)))
+            .min_by_key(|&(id, ms)| (ms, id))
+    }
+    pub fn toggle_favorite(&mut self, id: Id) -> Checked<bool> {
+        if self.favorites.remove(&id) {
+            return Ok(false);
+        }
+        if self.favorites.len() >= crate::preferences::MAX_FAVORITES {
+            return Err(Issue::TooLarge);
+        }
+        Ok(self.favorites.insert(id))
+    }
     pub fn start(&mut self) {
         self.queue(Command::Hello {}, Purpose::Hello);
     }
 
-    pub fn queue(&mut self, command: Command, purpose: Purpose) -> u64 {
+    pub fn queue(&mut self, mut command: Command, purpose: Purpose) -> u64 {
         self.id += 1;
+        if let Command::Test { kind, ids, url } = &mut command {
+            self.test_tail.clear();
+            self.continuing = None;
+            if ids.len() > MAX_PROFILES {
+                for chunk in ids[MAX_PROFILES..].chunks(MAX_PROFILES) {
+                    self.test_tail.push_back(Command::Test {
+                        kind: *kind,
+                        ids: chunk.to_vec(),
+                        url: url.clone(),
+                    });
+                }
+                ids.truncate(MAX_PROFILES);
+            }
+            self.pending_test = Some((self.id, *kind, ids.iter().copied().collect()));
+        }
+        if let Command::Cancel { job_id } = &command
+            && let Some(s) = self.series.as_mut().filter(|s| s.job == *job_id)
+        {
+            s.cancelled = true;
+        }
         self.queue
             .push_back((Request::new(self.id, command), purpose));
         self.id
@@ -246,10 +318,17 @@ impl Store {
         if self.link.phase == Phase::Offline || self.exited {
             return false;
         }
-        (!self.queue.is_empty() && self.can_submit())
-            || (self.dirty && !self.loading.waiting && self.link.ready())
+        (!self.queue.is_empty() && self.can_submit()) || self.can_refresh_catalog()
     }
 
+    fn can_refresh_catalog(&self) -> bool {
+        // Publish latency changes together, including multi-request series.
+        self.dirty
+            && !self.loading.waiting
+            && self.link.ready()
+            && self.pending_test.is_none()
+            && self.series.as_ref().is_none_or(|s| s.finished)
+    }
     fn can_submit(&self) -> bool {
         self.pending.len() < MAX_PENDING
             && (self.link.phase != Phase::Closing || self.pending.is_empty())
@@ -264,6 +343,11 @@ impl Store {
     pub fn route(&self, id: Id) -> Option<&RouteInfo> {
         self.routes.iter().find(|r| r.id == id)
     }
+    pub fn is_archived(&self, profile: &Profile) -> bool {
+        self.group(profile.group)
+            .is_some_and(|group| group.archived)
+    }
+
     pub fn current(&self) -> Option<&Profile> {
         self.link.current().and_then(|id| self.profile(id))
     }
@@ -441,6 +525,10 @@ impl Store {
         self.pending.clear();
         self.queue.clear();
         self.jobs.clear();
+        self.series = None;
+        self.pending_test = None;
+        self.test_tail.clear();
+        self.continuing = None;
         self.loading.waiting = false;
         self.connections.clear();
         self.connection_version += 1;
@@ -494,7 +582,7 @@ impl Store {
             self.offline(Issue::Timeout);
             return false;
         }
-        if self.dirty && !self.loading.waiting && self.link.ready() {
+        if self.can_refresh_catalog() {
             self.refresh();
         }
         while self.can_submit() {
@@ -539,6 +627,32 @@ impl Store {
                     Event::Finished { job_id, error, .. } => {
                         let silent = self.silent_jobs.remove(job_id);
                         self.jobs.remove(job_id);
+                        if let Some(s) = self
+                            .series
+                            .as_mut()
+                            .filter(|s| s.job == *job_id && !s.finished)
+                        {
+                            s.cancelled |= error.is_some();
+                            if s.cancelled || self.link.phase == Phase::Closing {
+                                self.test_tail.clear();
+                            }
+                            if let Some(Command::Test { kind, ids, url }) =
+                                self.test_tail.pop_front()
+                            {
+                                // Only dispatch the next chunk after the prior job has finished.
+                                s.finished = true;
+                                self.id += 1;
+                                self.continuing = Some(self.id);
+                                self.pending_test =
+                                    Some((self.id, kind, ids.iter().copied().collect()));
+                                self.queue.push_back((
+                                    Request::new(self.id, Command::Test { kind, ids, url }),
+                                    Purpose::Test,
+                                ));
+                            } else {
+                                s.finished = true;
+                            }
+                        }
                         if !silent {
                             self.dirty = true;
                             if let Some(error) = error {
@@ -547,11 +661,17 @@ impl Store {
                             }
                         }
                     }
-                    Event::Test { result, .. }
-                        if self.test_results.contains_key(&result.profile_id)
-                            || self.test_results.len() < MAX_TOTAL_PROFILES =>
+                    Event::Test { result, job_id }
+                        if self.series.as_ref().is_some_and(|s| {
+                            s.job == *job_id
+                                && !s.finished
+                                && !s.cancelled
+                                && s.targets.contains(&result.profile_id)
+                        }) && self.test_results.len() < MAX_TOTAL_PROFILES =>
                     {
-                        self.test_results.insert(result.profile_id, result.clone());
+                        self.test_results
+                            .entry(result.profile_id)
+                            .or_insert_with(|| result.clone());
                     }
                     _ => {}
                 }
@@ -590,6 +710,15 @@ impl Store {
                     return Ok(());
                 }
                 match purpose {
+                    Purpose::Test => {
+                        self.test_tail.clear();
+                        self.pending_test = None;
+                        if self.continuing.take().is_some()
+                            && let Some(s) = self.series.as_mut()
+                        {
+                            s.cancelled = true;
+                        }
+                    }
                     Purpose::Validate
                     | Purpose::Start
                     | Purpose::Stop
@@ -687,7 +816,18 @@ impl Store {
                     Err(e) => self.issue = Some(e),
                 }
             }
-            (Purpose::Start | Purpose::Recover, Reply::Status(state)) => self.apply(state),
+            (Purpose::Start, Reply::Status(state)) => {
+                if let Some(id) = state.profile_id
+                    && !state.recovery_pending
+                {
+                    self.recent_profile_ids.retain(|i| *i != id);
+                    self.recent_profile_ids.insert(0, id);
+                    self.recent_profile_ids
+                        .truncate(crate::preferences::MAX_RECENT);
+                }
+                self.apply(state)
+            }
+            (Purpose::Recover, Reply::Status(state)) => self.apply(state),
             (Purpose::Groups(g), Reply::Groups(groups)) => {
                 if self.loading.generation != g {
                     return Ok(());
@@ -777,7 +917,31 @@ impl Store {
                     self.connection_version += 1;
                 }
             }
-            (Purpose::Test | Purpose::Refresh, Reply::Job(job)) => {
+            (Purpose::Test, Reply::Job(job)) => {
+                let (_, kind, targets) = self
+                    .pending_test
+                    .take()
+                    .filter(|(token, ..)| *token == id)
+                    .ok_or(Issue::Protocol)?;
+                if self.continuing.take() == Some(id) {
+                    let s = self.series.as_mut().ok_or(Issue::Protocol)?;
+                    s.job = job;
+                    s.targets.extend(targets);
+                    s.finished = false;
+                } else {
+                    self.series = Some(Series {
+                        job,
+                        kind,
+                        targets,
+                        started: now(),
+                        finished: false,
+                        cancelled: false,
+                    });
+                    self.test_results.clear();
+                }
+                self.jobs.insert(job);
+            }
+            (Purpose::Refresh, Reply::Job(job)) => {
                 self.jobs.insert(job);
             }
             (
@@ -855,11 +1019,18 @@ impl Store {
                 && self
                     .link
                     .selected
-                    .is_none_or(|id| self.profile(id).is_none())
+                    .is_none_or(|id| self.profile(id).is_none_or(|p| self.is_archived(p)))
             {
-                self.link.selected = self.profiles.first().map(|p| p.id);
+                self.link.selected = self.first_active_profile();
             }
         }
+    }
+
+    fn first_active_profile(&self) -> Option<Id> {
+        self.profiles
+            .iter()
+            .find(|p| !self.is_archived(p))
+            .map(|p| p.id)
     }
 
     fn apply(&mut self, state: Runtime) {
@@ -872,6 +1043,15 @@ impl Store {
             self.issue = Some(Issue::Recovery);
         }
         self.link.apply(state);
+        if !self.link.running()
+            && self
+                .link
+                .selected
+                .and_then(|id| self.profile(id))
+                .is_some_and(|p| self.is_archived(p))
+        {
+            self.link.selected = self.first_active_profile();
+        }
     }
 
     fn reset_telemetry(&mut self) {
@@ -1177,6 +1357,7 @@ mod tests {
             unavailable: false,
             traffic: 0,
             favorite: false,
+            ..Default::default()
         });
         store.next_page(None);
         assert!(store.test_results.contains_key(&1));
@@ -1214,8 +1395,168 @@ mod tests {
     }
 
     #[test]
-    fn test_results_map_is_bounded_on_event_spam() {
+    fn only_confirmed_starts_enter_bounded_recents() {
         let mut store = Store::default();
+        let status = |profile_id| {
+            Reply::Status(Runtime {
+                profile_id,
+                ..Default::default()
+            })
+        };
+        store.reply(1, Purpose::Recover, status(Some(77))).unwrap();
+        store.reply(2, Purpose::Start, status(None)).unwrap();
+        assert!(store.recent_profile_ids.is_empty());
+        for id in (1..=40).chain([30]) {
+            store.reply(3, Purpose::Start, status(Some(id))).unwrap();
+        }
+        assert_eq!(
+            store.recent_profile_ids.len(),
+            crate::preferences::MAX_RECENT
+        );
+        assert_eq!(&store.recent_profile_ids[..2], &[30, 40]);
+        assert_eq!(
+            store
+                .recent_profile_ids
+                .iter()
+                .filter(|&&id| id == 30)
+                .count(),
+            1
+        );
+    }
+    #[test]
+    fn large_test_waits_for_each_job_and_ignores_late_results() {
+        let mut store = Store::default();
+        let token = store.queue(
+            Command::Test {
+                ids: (0..=MAX_PROFILES as Id).collect(),
+                kind: TestKind::Tcp,
+                url: None,
+            },
+            Purpose::Test,
+        );
+        assert_eq!(store.test_tail.len(), 1);
+        store.reply(token, Purpose::Test, Reply::Job(10)).unwrap();
+        store
+            .accept(Frame::Event {
+                sequence: 1,
+                event: Event::Finished {
+                    job_id: 10,
+                    error: None,
+                    changes: None,
+                },
+            })
+            .unwrap();
+        assert!(store.test_tail.is_empty());
+        store
+            .reply(token + 1, Purpose::Test, Reply::Job(11))
+            .unwrap();
+        assert_eq!(
+            store.series.as_ref().unwrap().targets.len(),
+            MAX_PROFILES + 1
+        );
+        store
+            .accept(Frame::Event {
+                sequence: 2,
+                event: Event::Test {
+                    job_id: 10,
+                    result: TestResult::default(),
+                },
+            })
+            .unwrap();
+        assert!(store.test_results.is_empty());
+    }
+    #[test]
+    fn recommendation_requires_one_completed_fresh_job() {
+        let mut store = Store::default();
+        store.groups.push(GroupInfo {
+            id: 2,
+            name: String::new(),
+            subscribed: true,
+            archived: false,
+            count: 2,
+            last_update: 0,
+            quota: Default::default(),
+        });
+        store.profiles = Arc::new(vec![
+            Profile {
+                id: 1,
+                group: 2,
+                ..Default::default()
+            },
+            Profile {
+                id: 2,
+                group: 2,
+                ..Default::default()
+            },
+        ]);
+        store.positions = HashMap::from([(1, 0), (2, 1)]);
+        let at = now();
+        assert_eq!(store.best_now(2, at), None);
+        let mut seq = 0;
+        for (job, kind) in [(1, TestKind::Tcp), (2, TestKind::Url)] {
+            let token = store.queue(
+                Command::Test {
+                    ids: vec![1, 2],
+                    kind,
+                    url: None,
+                },
+                Purpose::Test,
+            );
+            store.reply(token, Purpose::Test, Reply::Job(job)).unwrap();
+            for (job_id, profile_id, ms) in [(1, 1, 1), (job, 2, 35)] {
+                seq += 1;
+                store
+                    .accept(Frame::Event {
+                        sequence: seq,
+                        event: Event::Test {
+                            job_id,
+                            result: TestResult {
+                                profile_id,
+                                latency_ms: Some(ms),
+                                ..Default::default()
+                            },
+                        },
+                    })
+                    .unwrap();
+            }
+            assert_eq!(store.best_now(2, now()), None);
+            seq += 1;
+            store
+                .accept(Frame::Event {
+                    sequence: seq,
+                    event: Event::Finished {
+                        job_id: job,
+                        error: None,
+                        changes: None,
+                    },
+                })
+                .unwrap();
+            assert_eq!(
+                store.best_now(2, now()),
+                if job == 1 {
+                    Some((1, 1))
+                } else {
+                    Some((2, 35))
+                }
+            );
+            assert_eq!(store.best_now(2, now() + FRESH_SECONDS + 1), None);
+        }
+        store.groups[0].archived = true;
+        assert_eq!(store.best_now(2, now()), None);
+    }
+    #[test]
+    fn test_results_map_is_bounded_on_event_spam() {
+        let mut store = Store {
+            series: Some(Series {
+                job: 1,
+                kind: TestKind::Tcp,
+                targets: (0..=MAX_TOTAL_PROFILES as Id + 25).collect(),
+                started: now(),
+                finished: false,
+                cancelled: false,
+            }),
+            ..Default::default()
+        };
         for n in 0..=(MAX_TOTAL_PROFILES as Id + 25) {
             store
                 .accept(Frame::Event {
@@ -1260,7 +1601,7 @@ mod tests {
                     server: Some("example.org".into()),
                     port: Some(1080),
                     latency_ms: None,
-                    latency_at: 0,
+                    latency_at: 123456,
                     upload: 0,
                     download: 0,
                     country: None,
@@ -1308,6 +1649,7 @@ mod tests {
             }
         }
         assert_eq!(store.profiles.len(), 12_000);
+        assert_eq!(store.profiles[0].latency_at, 123456);
 
         // Exceeding MAX_PROFILES within a single group must fail with Protocol.
         let mut store2 = Store {

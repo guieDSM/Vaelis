@@ -14,6 +14,7 @@ pub mod platform;
 pub mod preferences;
 pub mod routes;
 pub mod search;
+pub mod server_label;
 pub mod state;
 pub mod updater;
 pub mod validation;

@@ -18,26 +18,32 @@ impl App {
         let selector = current
             .filter(|p| p.protocol == "autoselector")
             .map(|p| p.id);
-        let server = current
-            .map(|p| {
-                let protocol = p.protocol.to_uppercase();
-                match p.latency {
-                    Some(ms) => format!(
-                        "{}   ·   {}   ·   {}",
-                        p.name,
-                        protocol,
-                        l.latency(Some(ms), false)
-                    ),
-                    _ => format!("{}   ·   {}", p.name, protocol),
-                }
-            })
-            .unwrap_or_else(|| l.t("Выбрать профиль", "Choose profile").into());
+        let server = current.map(|profile| {
+            (
+                profile.label(l),
+                l.latency(profile.latency, profile.unavailable),
+                self.store.group(profile.group).map(|g| g.name.clone()),
+            )
+        });
         let route = link
             .desired
             .route_id
             .and_then(|id| self.store.route(id))
             .map(|r| r.name.clone())
             .unwrap_or_else(|| l.t("По умолчанию", "Default").into());
+        let local = match phase {
+            Phase::Online => link.runtime.mixed_port,
+            Phase::Idle if self.store.settings.mixed_enabled => {
+                Some(self.store.settings.mixed_port)
+            }
+            _ => None,
+        }
+        .filter(|port| *port != 0);
+        let exit = current
+            .and_then(|profile| self.store.test_results.get(&profile.id))
+            .filter(|result| result.error.is_none())
+            .and_then(|result| result.exit_ip.as_deref())
+            .map(mask_exit);
         let subtitle = match phase {
             _ if recovery => l
                 .t(
@@ -45,19 +51,11 @@ impl App {
                     "Restore network settings before connecting",
                 )
                 .into(),
-            Phase::Online => {
-                let elapsed = link
-                    .runtime
-                    .started_at
-                    .map(|t| i18n::duration(dto::now().saturating_sub(t)))
-                    .unwrap_or_default();
-                let port = link
-                    .runtime
-                    .mixed_port
-                    .map(|p| format!("   ·   127.0.0.1:{p}"))
-                    .unwrap_or_default();
-                format!("{elapsed}{port}")
-            }
+            Phase::Online => link
+                .runtime
+                .started_at
+                .map(|t| i18n::duration(dto::now().saturating_sub(t)))
+                .unwrap_or_default(),
             Phase::Idle if !has_profile => l
                 .t(
                     "Добавьте профиль для первого подключения",
@@ -67,21 +65,9 @@ impl App {
             Phase::Idle if !self.store.settings.mixed_enabled => l
                 .t("Локальный прокси выключен", "Local proxy disabled")
                 .into(),
-            Phase::Idle => {
-                let port = self.store.settings.mixed_port;
-                if port == 0 {
-                    l.t(
-                        "Локальный порт выбирается при запуске",
-                        "Local port assigned on start",
-                    )
-                    .into()
-                } else {
-                    format!(
-                        "{}   127.0.0.1:{port}",
-                        l.t("Локальный прокси", "Local proxy")
-                    )
-                }
-            }
+            Phase::Idle if local.is_none() => l
+                .t("Порт назначится при запуске", "Port assigned on start")
+                .into(),
             Phase::Offline => l
                 .t("Состояние сети неизвестно", "Network status unknown")
                 .into(),
@@ -139,7 +125,7 @@ impl App {
                             ui.add_enabled_ui(phase != Phase::Recovering, |ui| {
                                 if c::primary(
                                     ui,
-                                    l.t("Восстановить", "Restore"),
+                                    l.t("Восстановить сеть", "Restore network"),
                                     icon::ARROWS_CLOCKWISE,
                                 )
                                 .clicked()
@@ -150,12 +136,14 @@ impl App {
                             });
                         } else {
                             ui.add_enabled_ui(ready, |ui| {
-                                let r = if running {
-                                    c::plain(ui, l.disconnect(), icon::POWER)
+                                let r = if !ready {
+                                    c::plain(ui, l.phase(phase), icon::POWER)
+                                } else if running {
+                                    c::plain(ui, l.t("Отключиться", "Disconnect"), icon::POWER)
                                 } else if !has_profile && phase == Phase::Idle {
                                     c::primary(ui, l.t("Импорт", "Import"), icon::PLUS)
                                 } else {
-                                    c::primary(ui, l.connect(), icon::POWER)
+                                    c::primary(ui, l.t("Подключиться", "Connect"), icon::POWER)
                                 };
                                 if r.clicked() {
                                     self.toggle(ui.ctx());
@@ -186,16 +174,64 @@ impl App {
                 ui.add_enabled_ui(ready, |ui| {
                     c::surface(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 2.;
-                        if c::action_row(ui, icon::GLOBE, l.server(), &server).clicked() {
-                            if has_profile {
-                                self.show(Dialog::Server(Box::default()));
-                            } else {
-                                self.go(Page::Profiles);
+                        if let Some((label, _, group)) = &server {
+                            c::section(
+                                ui,
+                                if phase == Phase::Online {
+                                    l.t("Подключён", "Connected")
+                                } else {
+                                    l.t("План", "Plan")
+                                },
+                            );
+                            c::server_identity(
+                                ui,
+                                label,
+                                l,
+                                group.as_deref(),
+                                c::server_high_contrast(&self.prefs.theme_preset),
+                            );
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            if c::plain(ui, l.t("Сменить сервер", "Change server"), "").clicked()
+                            {
+                                if has_profile {
+                                    self.show(Dialog::Server(Box::default()));
+                                } else {
+                                    self.go(Page::Profiles);
+                                }
                             }
+                            if let Some((_, latency, _)) = &server {
+                                c::caption(ui, latency);
+                            }
+                            if let Some(port) = local {
+                                let address = format!("127.0.0.1:{port}");
+                                if ui
+                                    .link(format!(
+                                        "{} · {address}",
+                                        l.t("Локальный прокси", "Local proxy")
+                                    ))
+                                    .on_hover_text(l.t("Скопировать адрес", "Copy address"))
+                                    .clicked()
+                                {
+                                    ui.ctx().copy_text(address);
+                                }
+                            }
+                        });
+                        if let Some(address) = &exit {
+                            c::caption(
+                                ui,
+                                format!(
+                                    "{} · {address}",
+                                    l.t(
+                                        "Выход · По последней проверке профиля",
+                                        "Exit · Last profile check"
+                                    )
+                                ),
+                            );
                         }
                         c::rule(ui);
                         if c::action_row(ui, icon::GIT_BRANCH, l.route(), &route).clicked() {
-                            self.show(Dialog::Route(Picker::default()));
+                            self.show(Dialog::Route(Box::default()));
                         }
                     });
                     ui.add_space(if short { 4. } else { 9. });
@@ -256,7 +292,28 @@ impl App {
                                             self.action(ui.ctx(), action);
                                         }
                                     });
-                                    if !enabled {
+                                    if enabled && ready {
+                                        c::caption(
+                                            ui,
+                                            if running {
+                                                if on {
+                                                    l.t(
+                                                        "Вкл. · смена с перезапуском",
+                                                        "On · restart to change",
+                                                    )
+                                                } else {
+                                                    l.t(
+                                                        "Выкл. · смена с перезапуском",
+                                                        "Off · restart to change",
+                                                    )
+                                                }
+                                            } else if on {
+                                                l.t("Включится при запуске", "On at startup")
+                                            } else {
+                                                l.t("Выкл. при запуске", "Off at startup")
+                                            },
+                                        );
+                                    } else if !enabled {
                                         c::caption(
                                             ui,
                                             if action == Action::Tun {
@@ -286,7 +343,7 @@ impl App {
                         }
                         if let Some(id) = selector {
                             c::trailing(ui, |ui| {
-                                if c::quiet(ui, l.t("Автовыбор сервера", "Server selection"))
+                                if c::quiet(ui, l.t("Автовыбор · участники", "Auto · members"))
                                     .clicked()
                                 {
                                     self.show_selector(id);
@@ -298,13 +355,83 @@ impl App {
                 if !short {
                     ui.add_space(8.);
                 }
-                self.traffic(ui, bottom);
+                if phase == Phase::Idle && !self.store.rates.iter().any(|r| r.down > 0 || r.up > 0)
+                {
+                    self.quick_access(ui);
+                } else {
+                    self.traffic(ui, bottom);
+                }
             });
+    }
+
+    fn quick_access(&mut self, ui: &mut Ui) {
+        let l = self.prefs.lang;
+        let mut target = None;
+        c::section(ui, l.t("Быстрый доступ", "Quick access"));
+        c::surface(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if c::plain(ui, l.t("Все серверы", "All servers"), icon::NETWORK).clicked()
+                {
+                    target = Some(crate::search::Filter::default());
+                }
+                for group in self
+                    .store
+                    .groups
+                    .iter()
+                    .filter(|g| g.subscribed && !g.archived)
+                    .take(3)
+                {
+                    let title = format!("{} · {}", group.name, l.profiles(group.count as usize));
+                    if c::plain(ui, &title, icon::RSS).clicked() {
+                        target = Some(crate::search::Filter {
+                            group: Some(group.id),
+                            ..Default::default()
+                        });
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                for profile in self
+                    .store
+                    .favorites
+                    .iter()
+                    .filter_map(|id| self.store.profile(*id))
+                    .filter(|p| self.store.group(p.group).is_some_and(|g| !g.archived))
+                    .take(3)
+                {
+                    if c::plain(ui, &profile.label(l).short_label, icon::STAR).clicked() {
+                        target = Some(crate::search::Filter {
+                            group: Some(profile.group),
+                            favorites: true,
+                            text: profile.name.clone(),
+                            ..Default::default()
+                        });
+                    }
+                }
+            });
+        });
+        if let Some(filter) = target {
+            self.catalog.filter = filter;
+            self.catalog.selection.clear();
+            self.go(Page::Profiles);
+        }
     }
 
     fn first_profile(&mut self, ui: &mut Ui) {
         let l = self.prefs.lang;
         c::surface(ui, |ui| {
+            if c::primary(ui, l.t("Добавить подписку", "Add subscription"), icon::RSS).clicked()
+            {
+                self.new_group(Some(dto::Secret::default()));
+            }
+            c::secondary(
+                ui,
+                l.t(
+                    "Не публикуйте ссылку подписки. Она может содержать ключ доступа.",
+                    "Keep the subscription link private. It may contain an access key.",
+                ),
+            );
+            c::rule(ui);
             if c::action_row(
                 ui,
                 icon::CLIPBOARD_TEXT,
@@ -325,17 +452,6 @@ impl App {
             .clicked()
             {
                 self.file(ui.ctx(), FileJob::Read(None, Destination::Auto));
-            }
-            c::rule(ui);
-            if c::action_row(
-                ui,
-                icon::RSS,
-                l.t("Добавить подписку", "Add subscription"),
-                "HTTPS",
-            )
-            .clicked()
-            {
-                self.new_group(Some(dto::Secret::default()));
             }
             c::rule(ui);
             if c::action_row(
@@ -487,12 +603,16 @@ fn graph(
         if let Some(a) = previous
             && s.at - a.at <= 2
         {
-            for (before, now, color) in [(a.down, s.down, p.down), (a.up, s.up, p.up)] {
-                painter.line_segment(
-                    [pos2(x(a.at), y(before)), pos2(x(s.at), y(now))],
-                    Stroke::new(2_f32, color),
-                );
-            }
+            painter.line_segment(
+                [pos2(x(a.at), y(a.down)), pos2(x(s.at), y(s.down))],
+                Stroke::new(2_f32, p.down),
+            );
+            painter.extend(egui::Shape::dashed_line(
+                &[pos2(x(a.at), y(a.up)), pos2(x(s.at), y(s.up))],
+                Stroke::new(2_f32, p.up),
+                4.,
+                3.,
+            ));
         }
         previous = Some(*s);
     }
@@ -519,5 +639,23 @@ fn graph(
             l.t("Отдача", "Upload"),
             l.speed(s.up)
         ));
+    }
+}
+
+fn mask_exit(address: &str) -> String {
+    match address.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => format!("{}.{}.×.×", ip.octets()[0], ip.octets()[1]),
+        Ok(std::net::IpAddr::V6(ip)) => format!("{:x}:…", ip.segments()[0]),
+        Err(_) => "•••".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn home_masks_profile_exit() {
+        assert_eq!(super::mask_exit("203.0.113.35"), "203.0.×.×");
+        assert_eq!(super::mask_exit("2001:db8::1"), "2001:…");
+        assert_eq!(super::mask_exit("unknown"), "•••");
     }
 }

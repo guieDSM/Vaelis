@@ -19,6 +19,7 @@ pub(super) struct Exceptions {
     routes: BTreeSet<Id>,
     candidates: BTreeMap<String, bool>,
     preview: Vec<Target>,
+    scopes: BTreeSet<(String, String)>,
     expanded: bool,
     blocked: u32,
     coverage: BTreeMap<Id, Coverage>,
@@ -175,6 +176,15 @@ impl Exceptions {
         }
         Ok(entries)
     }
+    fn refresh_preview(&mut self) {
+        self.preview = self.parse().unwrap_or_default();
+        self.scopes.clear();
+        if self.kind == Kind::Site && !self.exact && !self.preview.is_empty() {
+            self.scopes
+                .extend(self.input.lines().filter_map(Target::site_scope));
+        }
+    }
+
     fn candidate(&mut self, host: &str) {
         if self.candidates.len() < 256
             && let Ok(host) = validation::host(host)
@@ -240,7 +250,7 @@ impl App {
                 form.kind = Kind::Process;
             }
             form.input = input;
-            form.preview = form.parse().unwrap_or_default();
+            form.refresh_preview();
         }
         self.show(Dialog::Exception(Box::new(form)));
     }
@@ -264,7 +274,7 @@ impl App {
                 }
                 _ => {}
             }
-            form.preview = form.parse().unwrap_or_default();
+            form.refresh_preview();
         }
     }
 
@@ -315,6 +325,7 @@ impl App {
         if form.kind != previous {
             form.input.zeroize();
             form.preview.clear();
+            form.scopes.clear();
             form.candidates.clear();
             self.end_capture();
             self.dialog_issue = None;
@@ -465,8 +476,32 @@ impl App {
             }
         }
         if changed {
-            form.preview = form.parse().unwrap_or_default();
+            form.refresh_preview();
             self.dialog_issue = None;
+        }
+        if !form.scopes.is_empty() {
+            ui.colored_label(
+                p.warning,
+                l.t(
+                    "Сейчас (точный хост) → после (домен и все его поддомены)",
+                    "Exact-host scope → domain and all its subdomains",
+                ),
+            );
+            c::caption(
+                ui,
+                l.t(
+                    "Напрямую также пойдут поддомены и соседние хосты в пределах указанного домена.",
+                    "Subdomains and sibling hosts within the listed domain will also connect directly.",
+                ),
+            );
+            ScrollArea::vertical()
+                .id_salt("scope-change")
+                .max_height(66.)
+                .show(ui, |ui| {
+                    for (host, suffix) in &form.scopes {
+                        ui.label(format!("{host} → {suffix}"));
+                    }
+                });
         }
         if form.reading.is_none()
             && self.store.link.ready()
@@ -602,6 +637,22 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exact_host_and_site_modes_have_distinct_scope() {
+        let mut form = Exceptions::default();
+        form.input = "api.example.org".into();
+        form.exact = true;
+        assert_eq!(
+            form.parse().unwrap(),
+            [Target::Domain("api.example.org".into())]
+        );
+        form.exact = false;
+        assert_eq!(
+            form.parse().unwrap(),
+            [Target::Suffix("example.org".into())]
+        );
+    }
+
     #[test]
     fn coverage_keeps_network_direction_and_ignores_conditional_rules() {
         let rule = |s| Target::site(s).unwrap().for_rule(dto::Target::DIRECT, true);

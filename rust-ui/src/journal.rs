@@ -74,6 +74,7 @@ fn to_lowercase_string(src: &str) -> String {
 pub struct Journal {
     limit: usize,
     start: u64,
+    latest_error: Option<u64>,
     lines: VecDeque<Entry>,
     lower: VecDeque<String>,
     visible: VecDeque<u64>,
@@ -90,6 +91,7 @@ impl Journal {
         Self {
             limit: limit.clamp(1, MAX_LOG_LIMIT),
             start: 0,
+            latest_error: None,
             lines: VecDeque::new(),
             lower: VecDeque::new(),
             visible: VecDeque::new(),
@@ -106,6 +108,9 @@ impl Journal {
         if self.level.is_none_or(|l| l == entry.level) && self.query.matches(&entry.message, &lower)
         {
             self.visible.push_back(self.start + self.lines.len() as u64);
+        }
+        if entry.level == Level::Error {
+            self.latest_error = Some(self.start + self.lines.len() as u64);
         }
         self.lines.push_back(entry);
         self.lower.push_back(lower);
@@ -152,6 +157,7 @@ impl Journal {
 
     pub fn clear(&mut self) {
         self.start += self.lines.len() as u64;
+        self.latest_error = None;
         self.lines.clear();
         self.lower.clear();
         self.visible.clear();
@@ -166,6 +172,16 @@ impl Journal {
     pub fn total(&self) -> usize {
         self.lines.len()
     }
+    pub fn received_since(&self, snapshot: &Self) -> u64 {
+        (self.start + self.lines.len() as u64)
+            .saturating_sub(snapshot.start + snapshot.lines.len() as u64)
+    }
+
+    pub fn latest_error(&self) -> Option<&Entry> {
+        let offset = self.latest_error?.checked_sub(self.start)?;
+        self.lines.get(offset as usize)
+    }
+
     pub fn get(&self, row: usize) -> Option<&Entry> {
         let seq = self.visible.get(row)?;
         self.lines.get((*seq - self.start) as usize)
@@ -312,6 +328,25 @@ fn contains_secret_marker(cleaned: &str, scratch: &mut String) -> bool {
     SECRET_MARKERS.iter().any(|key| scratch.contains(key))
 }
 
+fn contains_ip(token: &str) -> bool {
+    static CANDIDATES: std::sync::LazyLock<Option<regex::Regex>> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*|(?:[0-9]{1,3}\.){3}[0-9]{1,3}").ok()
+    });
+    let Some(candidates) = CANDIDATES.as_ref() else {
+        return true;
+    };
+    candidates.find_iter(token).any(|m| {
+        let address = m.as_str().trim_matches('.');
+        address.parse::<std::net::IpAddr>().is_ok()
+            || address
+                .split(':')
+                .any(|part| part.parse::<std::net::Ipv4Addr>().is_ok())
+            || address
+                .strip_prefix(':')
+                .is_some_and(|host| host.parse::<std::net::IpAddr>().is_ok())
+    })
+}
+
 fn scrub_with_scratch(text: &str, cleaned: &mut String, scratch: &mut String) -> String {
     let text = &text[..text.floor_char_boundary(4096.min(text.len()))];
     strip_ansi_and_spoofing(text, cleaned);
@@ -323,7 +358,11 @@ fn scrub_with_scratch(text: &str, cleaned: &mut String, scratch: &mut String) ->
         if !out.is_empty() {
             out.push(' ');
         }
-        if token.contains("://") || token.contains('@') || is_uuid_token(token) {
+        if token.contains("://")
+            || token.contains('@')
+            || is_uuid_token(token)
+            || contains_ip(token)
+        {
             out.push_str("[...]");
         } else {
             out.push_str(token);
@@ -372,6 +411,33 @@ mod tests {
         assert!(!log.invalid_pattern());
         assert_eq!(log.get(3).unwrap().message, "[...]");
     }
+    #[test]
+    fn paused_snapshot_counts_even_evicted_and_filtered_entries() {
+        let mut log = Journal::new(1);
+        let snapshot = log.clone();
+        log.filter(&LogFilter {
+            level: Some(Level::Info),
+            ..Default::default()
+        });
+        for time in 1..=3 {
+            log.push(Entry {
+                time,
+                level: Level::Error,
+                message: "Failed at [2001:db8::1]:443 via 192.0.2.1:8080".into(),
+            });
+        }
+        assert_eq!(log.received_since(&snapshot), 3);
+        assert!(log.is_empty());
+        let error = log.latest_error().unwrap();
+        assert_eq!(error.time, 3);
+        assert_eq!(error.message, "Failed at [...] via [...]");
+        log.filter(&LogFilter::default());
+        assert_eq!(log.export(), "3\tError\tFailed at [...] via [...]\n");
+        log.clear();
+        assert!(log.latest_error().is_none());
+        assert_eq!(log.received_since(&snapshot), 3);
+    }
+
     #[test]
     fn eviction_filter_and_redaction() {
         let mut log = Journal::new(3);

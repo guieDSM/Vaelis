@@ -11,7 +11,7 @@ use crate::{
 
 pub(super) struct Import {
     pub data: Secret,
-    pub group: Id,
+    pub group: Option<Id>,
     pub preview: Option<Vec<Preview>>,
     pub reveal: bool,
 }
@@ -159,10 +159,12 @@ impl App {
         }
     }
     pub(super) fn import_profiles(&mut self, data: Option<Secret>) {
-        let Some(group) = self.default_group() else {
-            self.new_group(None);
-            return;
-        };
+        let group = self
+            .store
+            .groups
+            .iter()
+            .find(|g| !g.archived && !g.subscribed)
+            .map(|g| g.id);
         self.show(Dialog::Import(Box::new(Import {
             data: data.unwrap_or_default(),
             group,
@@ -175,7 +177,60 @@ impl App {
         if dialog_header(ui, l, l.t("Импорт профилей", "Import profiles")) {
             return true;
         }
-        self.group_combo(ui, &mut form.group);
+        let mut choices: Vec<_> = self
+            .store
+            .groups
+            .iter()
+            .filter(|g| !g.archived)
+            .map(|g| (Some(g.id), g.name.as_str()))
+            .collect();
+        let has_local = self
+            .store
+            .groups
+            .iter()
+            .any(|g| !g.archived && !g.subscribed);
+        if !choices.is_empty() {
+            choices.insert(0, (None, l.t("Выберите группу", "Choose a group")));
+            c::field_label(ui, l.group());
+            c::combo(
+                ui,
+                "import_group",
+                &mut form.group,
+                &choices,
+                ui.available_width(),
+            );
+        }
+        let target = form
+            .group
+            .and_then(|id| self.store.group(id))
+            .filter(|g| !g.archived);
+        let target_id = target.map(|group| group.id);
+        if target.is_some_and(|g| g.subscribed) {
+            ui.label(
+                RichText::new(l.t(
+                    "Ручные профили могут исчезнуть при обновлении подписки.",
+                    "Manually imported profiles may disappear when the subscription refreshes.",
+                ))
+                .strong()
+                .color(Palette::get(ui).error),
+            );
+        }
+        if !has_local {
+            c::secondary(
+                ui,
+                l.t("Нет активной локальной группы.", "No active local group."),
+            );
+            if c::plain(
+                ui,
+                l.t("Создать локальную группу", "Create local group"),
+                icon::PLUS,
+            )
+            .clicked()
+            {
+                self.new_group(None);
+                return false;
+            }
+        }
         if let Some(rows) = &form.preview {
             c::secondary(ui, l.profiles(rows.len()));
             c::rule(ui);
@@ -268,15 +323,18 @@ impl App {
             } else {
                 l.t("Проверить", "Preview")
             },
-            valid,
+            valid && (!preview || target_id.is_some()),
             false,
         ) {
             Decision::Cancel => true,
             Decision::Submit => {
                 if preview {
+                    let Some(group_id) = target_id else {
+                        return false;
+                    };
                     self.submit(
                         Op::Import {
-                            group_id: form.group,
+                            group_id,
                             data: form.data.clone(),
                             replace: false,
                         },

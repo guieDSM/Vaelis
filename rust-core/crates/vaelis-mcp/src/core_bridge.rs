@@ -9,7 +9,9 @@ use std::{
     time::Duration,
 };
 use vaelis_ipc::{Client, Command, Event, Frame, Level, Log, Reply, Topic};
-use vaelis_model::{Capabilities, Error, Runtime, Stats, TestResult, host_path, strict_json};
+use vaelis_model::{
+    Capabilities, Changes, Error, Runtime, Stats, TestResult, host_path, strict_json,
+};
 use zeroize::Zeroizing;
 
 const MAX_LOG_RING: usize = 500;
@@ -89,6 +91,8 @@ pub struct CoreBridge {
     last_state: Option<Runtime>,
     last_stats: Option<Stats>,
 }
+
+pub type TestJobOutcome = (Vec<TestResult>, Option<Error>, Option<Changes>);
 
 impl CoreBridge {
     pub fn new(config: CoreConfig) -> Self {
@@ -249,6 +253,7 @@ impl CoreBridge {
 
     pub fn call(&mut self, command: Command) -> Result<Reply, BridgeError> {
         let data_dir = self.config.data_dir.clone();
+        let is_test = matches!(&command, Command::Test { .. });
         let id = {
             let client = self.ensure_connected()?;
             match client.send(command) {
@@ -266,7 +271,7 @@ impl CoreBridge {
         loop {
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
             if remaining.is_zero() {
-                return Err(BridgeError::from_core(Error::Timeout, data_dir.as_deref()));
+                return Err(wait_timeout(is_test));
             }
             let frame = {
                 let Some(client) = self.client.as_mut() else {
@@ -286,7 +291,7 @@ impl CoreBridge {
                     self.record_event(event);
                 }
                 Ok(None) => {
-                    return Err(BridgeError::from_core(Error::Timeout, data_dir.as_deref()));
+                    return Err(wait_timeout(is_test));
                 }
                 Ok(Some(_)) => {
                     self.client = None;
@@ -308,14 +313,14 @@ impl CoreBridge {
         &mut self,
         job_id: u64,
         timeout: Duration,
-    ) -> Result<(Vec<TestResult>, Option<Error>), BridgeError> {
+    ) -> Result<TestJobOutcome, BridgeError> {
         let data_dir = self.config.data_dir.clone();
         let deadline = std::time::Instant::now() + timeout;
         let mut results = Vec::new();
         loop {
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
             if remaining.is_zero() {
-                return Err(BridgeError::from_core(Error::Timeout, data_dir.as_deref()));
+                return Err(wait_timeout(true));
             }
             let frame = {
                 let Some(client) = self.client.as_mut() else {
@@ -333,12 +338,14 @@ impl CoreBridge {
                         result,
                     } if jid == job_id => results.push(result),
                     Event::Finished {
-                        job_id: jid, error, ..
-                    } if jid == job_id => return Ok((results, error)),
+                        job_id: jid,
+                        error,
+                        changes,
+                    } if jid == job_id => return Ok((results, error, changes)),
                     other => self.record_event(other),
                 },
                 Ok(None) => {
-                    return Err(BridgeError::from_core(Error::Timeout, data_dir.as_deref()));
+                    return Err(wait_timeout(true));
                 }
                 Ok(Some(_)) => {
                     self.client = None;
@@ -360,6 +367,14 @@ impl CoreBridge {
             let _ = client.shutdown(Duration::from_secs(5));
         }
     }
+}
+
+fn wait_timeout(is_test: bool) -> BridgeError {
+    let mut error = BridgeError::from_core(Error::Timeout, None);
+    if is_test {
+        error.message = "Timed out waiting for profile_test. Cancellation of core work is unconfirmed; probes and state changes may still occur.".into();
+    }
+    error
 }
 
 impl Drop for CoreBridge {

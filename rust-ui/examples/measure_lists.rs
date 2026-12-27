@@ -1,6 +1,11 @@
 //! Local release microbenchmarks for the actual view models. Deliberately
 //! exclude data generation, drawing, disk and IPC. Only synthetic data.
-use std::{hint::black_box, sync::Arc, time::Instant};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    hint::black_box,
+    sync::Arc,
+    time::Instant,
+};
 use vaelis_ui::{
     journal::{Journal, LogFilter},
     model::{Entry, Level, Profile},
@@ -36,6 +41,10 @@ fn main() {
                 protocol: if id % 2 == 0 { "VLESS" } else { "SOCKS" }.into(),
                 host: format!("edge{id}.example.org"),
                 port: if id % 2 == 0 { 443 } else { 1080 },
+                latency_at: 0,
+                exit_ip: None,
+                download_bps: None,
+                upload_bps: None,
                 latency: Some(((id * 107) % 524) as u32),
                 unavailable: id % 31 == 0,
                 favorite: id % 10 == 0,
@@ -43,25 +52,27 @@ fn main() {
             })
             .collect(),
     );
+    let groups = BTreeMap::new();
+    let archived = BTreeSet::new();
     let mut index = ProfileIndex::default();
     let mut filter = Filter::default();
     measure("10k profiles, new index", 60, |_| {
         let mut fresh = ProfileIndex::default();
-        fresh.update(black_box(&entries), black_box(&filter));
+        fresh.update(black_box(&entries), black_box(&filter), &groups, &archived);
         black_box(fresh);
     });
     measure("10k profiles, changed query", 100, |n| {
         filter.text = ["сервер DE vless port:443", "edge9 port:80-1080"][n % 2].into();
-        black_box(index.update(&entries, &filter));
+        black_box(index.update(&entries, &filter, &groups, &archived));
     });
     filter.text.clear();
     measure("10k profiles, changed sort", 100, |n| {
         filter.sort = [Sort::Latency, Sort::Name][n % 2];
-        black_box(index.update(&entries, &filter));
+        black_box(index.update(&entries, &filter, &groups, &archived));
     });
     measure("10k profiles, 1000 cache hits", 100, |_| {
         for _ in 0..1000 {
-            assert!(!index.update(black_box(&entries), black_box(&filter)));
+            assert!(!index.update(black_box(&entries), black_box(&filter), &groups, &archived));
         }
     });
     let mut journal = Journal::new(10_000);

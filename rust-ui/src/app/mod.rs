@@ -18,8 +18,138 @@ mod rule_editor;
 mod rule_sets;
 mod selector;
 mod settings;
+mod test_input;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_tray {
+    use super::*;
+
+    #[test]
+    fn profile_click_revalidates_then_uses_connection_state_machine() {
+        let ctx = Context::default();
+        let options = Options::parse(["--mock", "--no-save", "--no-tray"].map(Into::into)).unwrap();
+        let mut app = App::new(&ctx, options, Rc::new(Cell::new(false)));
+        let until = |app: &mut App, ready: fn(&Store) -> bool| {
+            let end = Instant::now() + Duration::from_secs(6);
+            while !ready(&app.store) {
+                assert!(Instant::now() < end);
+                app.pump(&ctx);
+                std::thread::yield_now();
+            }
+        };
+        until(&mut app, |s| {
+            s.catalog_version > 0 && s.ready_settings && !s.loading()
+        });
+        let group = app.store.profile(7).unwrap().group;
+        let index = app.store.groups.iter().position(|g| g.id == group).unwrap();
+        app.store.groups[index].archived = true;
+        for id in [Id::MAX, 7] {
+            app.action(&ctx, Action::Profile(id));
+            assert_eq!(app.store.link.phase, Phase::Idle);
+            assert!(app.store.issue.is_none());
+        }
+        app.store.groups[index].archived = false;
+        app.action(&ctx, Action::Profile(7));
+        until(&mut app, |s| s.link.phase == Phase::Online);
+        assert_eq!(app.store.link.current(), Some(7));
+        let other = app
+            .store
+            .profiles
+            .iter()
+            .find(|p| p.id != 7 && !app.store.is_archived(p))
+            .unwrap()
+            .id;
+        app.action(&ctx, Action::Profile(other));
+        assert!(
+            matches!(&app.dialog, Some(Dialog::Confirm(Confirm::Restart(plan))) if plan.profile_id == other)
+        );
+        assert_eq!(app.store.link.current(), Some(7));
+    }
+}
+#[cfg(test)]
+mod tests_window {
+    use super::*;
+    use egui::SystemTheme::{Dark, Light, SystemDefault};
+
+    #[test]
+    fn builtin_window_themes_follow_the_resolved_palette() {
+        let cases = [
+            ("warm-paper", Light),
+            ("apple-light", Light),
+            ("solarized-light", Light),
+            ("alabaster-mono", Light),
+            ("high-contrast-light", Light),
+            ("obsidian-mono", Dark),
+            ("apple-dark", Dark),
+            ("midnight-oled", Dark),
+            ("nord-frost", Dark),
+            ("catppuccin-mocha", Dark),
+            ("emerald-night", Dark),
+            ("rose-pine", Dark),
+            ("graphite", Dark),
+            ("high-contrast-dark", Dark),
+        ];
+        assert_eq!(cases.len(), themes::BUILTIN_THEMES.len());
+        for (preset, expected) in cases {
+            assert!(themes::builtin_theme(preset).is_some());
+            let prefs = Preferences {
+                theme_preset: preset.into(),
+                ..Preferences::default()
+            };
+            let (_, _, forced_dark) = themes::resolve_theme_pair(&prefs, &[]);
+            assert_eq!(
+                platform::viewport_system_theme(forced_dark, false),
+                expected,
+                "{preset}"
+            );
+        }
+    }
+
+    #[test]
+    fn system_window_theme_defers_to_the_os() {
+        assert_eq!(platform::viewport_system_theme(None, false), SystemDefault);
+        for forced_dark in [None, Some(false), Some(true)] {
+            assert_eq!(
+                platform::viewport_system_theme(forced_dark, true),
+                SystemDefault
+            );
+        }
+    }
+
+    #[test]
+    fn window_theme_commands_are_sent_only_on_change() {
+        let ctx = Context::default();
+        let mut applied = None;
+        for (theme, expected) in [
+            (Light, Some(Light)),
+            (Light, None),
+            (Dark, Some(Dark)),
+            (Light, Some(Light)),
+        ] {
+            let output = ctx.run(Default::default(), |ctx| {
+                platform::sync_viewport_theme(ctx, &mut applied, theme);
+            });
+            let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
+            let sent = commands.iter().filter_map(|command| match command {
+                Window::SetTheme(theme) => Some(*theme),
+                _ => None,
+            });
+            assert!(sent.eq(expected));
+        }
+    }
+
+    #[test]
+    fn window_title_contains_only_brand_and_optional_demo_label() {
+        for lang in [Lang::En, Lang::Ru] {
+            assert_eq!(window_title(false, lang), WINDOW_BRAND);
+            assert_eq!(
+                window_title(true, lang),
+                format!("{WINDOW_BRAND} · {}", lang.demo())
+            );
+        }
+    }
+}
 mod traffic;
 mod transfer;
 
@@ -41,7 +171,7 @@ use crate::{
     state::{Effect, Phase, Purpose, Store},
     validation::{self, Checked, Issue},
 };
-use dialogs::{Confirm, Decision, Dialog, Picker, dialog_buttons, dialog_header};
+use dialogs::{Confirm, Decision, Dialog, dialog_buttons, dialog_header};
 use eframe::egui::{
     self, Align, Align2, Color32, Context, FontId, Layout, Rect, RichText, ScrollArea, Sense,
     Stroke, Ui, ViewportCommand as Window, pos2, vec2,
@@ -53,9 +183,38 @@ use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::Arc,
     time::{Duration, Instant},
 };
+
+const WINDOW_BRAND: &str = "Vaelis";
+
+fn window_title(demo: bool, lang: Lang) -> String {
+    if demo {
+        format!("{WINDOW_BRAND} · {}", lang.demo())
+    } else {
+        WINDOW_BRAND.into()
+    }
+}
+
+fn active_logo_variant(ctx: &Context, prefs: &Preferences) -> platform::LogoVariant {
+    let runtime = ThemeRuntime::get(ctx);
+    let dark = runtime
+        .forced_dark
+        .unwrap_or_else(|| ctx.style().visuals.dark_mode);
+    let base = if dark {
+        themes::BaseMode::Dark
+    } else {
+        themes::BaseMode::Light
+    };
+    let high_contrast =
+        themes::builtin_theme(&prefs.theme_preset).is_some_and(|theme| theme.high_contrast);
+    platform::logo_variant(&prefs.theme_preset, base, high_contrast)
+}
+
+fn logo_image(rgba: &image::RgbaImage) -> egui::ColorImage {
+    let size = platform::LOGO_SIZE as usize;
+    egui::ColorImage::from_rgba_unmultiplied([size, size], rgba.as_raw())
+}
 
 pub fn run() -> eframe::Result {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
@@ -68,7 +227,10 @@ pub fn run() -> eframe::Result {
     let prefs = Preferences::load(options.file().as_deref()).unwrap_or_default();
     let initial_png = app_icon::resolve_png(prefs.app_icon, None, options.config_dir().as_deref());
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("Vaelis")
+        .with_title(window_title(
+            options.backend.demo(),
+            options.lang.unwrap_or_default(),
+        ))
         .with_inner_size(layout::INITIAL)
         .with_min_inner_size(layout::MIN)
         .with_app_id("Vaelis-UI")
@@ -152,7 +314,9 @@ struct App {
     custom_rev: usize,
     theme_watcher: ThemeWatcher,
     applied: StyleKey,
+    viewport_theme: Option<egui::SystemTheme>,
     shell: Shell,
+    tray_cache: platform::TrayCache,
     files: Files,
     file_origin: u64,
     clipboard: Clipboard,
@@ -161,6 +325,7 @@ struct App {
     icon_thumbs: [egui::TextureHandle; 5],
     custom_icon_thumb: Option<egui::TextureHandle>,
     applied_icon: AppIcon,
+    logo_variant: platform::LogoVariant,
     page: Page,
     dialog: Option<Dialog>,
     dialog_id: u64,
@@ -230,7 +395,6 @@ impl App {
         let applied_icon = prefs.app_icon;
         let custom_icon = app_icon::load_custom_icon(config_dir);
         let initial_png = app_icon::resolve_png(applied_icon, custom_icon.as_deref(), None);
-        let logo = icon_texture(ctx, "Vaelis", &initial_png);
         let icon_thumbs = BUILTIN_ICONS.map(|choice| {
             icon_texture(
                 ctx,
@@ -241,7 +405,11 @@ impl App {
         let custom_icon_thumb = custom_icon
             .as_deref()
             .map(|png| icon_texture(ctx, AppIcon::Custom.id(), png));
-        let mut shell = Shell::new(ctx, options.no_tray, &initial_png);
+        let logo_variant = active_logo_variant(ctx, &prefs);
+        let rgba = platform::logo_rgba(logo_variant, &initial_png);
+        platform::set_window_icon(ctx, &rgba);
+        let logo = ctx.load_texture("Vaelis", logo_image(&rgba), egui::TextureOptions::LINEAR);
+        let mut shell = Shell::new(ctx, options.no_tray, &rgba);
         if let Err(e) = shell.keys(prefs.hotkeys) {
             prefs.hotkeys = false;
             store.issue = Some(e);
@@ -258,6 +426,7 @@ impl App {
             client: None,
             store,
             applied: StyleKey::from_prefs(&prefs, 0),
+            viewport_theme: None,
             log: Journal::new(prefs.log_limit),
             activity: activity::Activity::default(),
             settings,
@@ -268,6 +437,7 @@ impl App {
             custom_rev: 0,
             theme_watcher,
             shell,
+            tray_cache: Default::default(),
             files: Files::default(),
             file_origin: 0,
             clipboard: Clipboard::default(),
@@ -276,6 +446,7 @@ impl App {
             icon_thumbs,
             custom_icon_thumb,
             applied_icon,
+            logo_variant,
             page: Page::Home,
             dialog: None,
             dialog_id: 0,
@@ -296,17 +467,22 @@ impl App {
                 .map(|path| preview::Preview::new(path, options.lang)),
         };
         app.set_title(ctx);
+        app.sync_window_theme(ctx, forced_dark);
         app.open(ctx);
         app
     }
 
     fn set_title(&self, ctx: &Context) {
-        let title = if self.backend.demo() {
-            format!("Vaelis · {}", self.prefs.lang.demo())
-        } else {
-            "Vaelis".into()
-        };
-        ctx.send_viewport_cmd(Window::Title(title));
+        ctx.send_viewport_cmd(Window::Title(window_title(
+            self.backend.demo(),
+            self.prefs.lang,
+        )));
+    }
+
+    fn sync_window_theme(&mut self, ctx: &Context, forced_dark: Option<bool>) {
+        // winit checks Windows high contrast in system mode, but exposes no HC query.
+        let theme = platform::viewport_system_theme(forced_dark, false);
+        platform::sync_viewport_theme(ctx, &mut self.viewport_theme, theme);
     }
 
     fn open(&mut self, ctx: &Context) {
@@ -335,6 +511,7 @@ impl App {
                 self.prefs.route = self.store.link.desired.route_id;
             }
             self.store = Store::default();
+            self.tray_cache = Default::default();
             self.catalog = catalog::Catalog::default();
             self.routing = routing::Routing::default();
             self.route_view = None;
@@ -403,6 +580,7 @@ impl App {
             )
     }
     fn close(&mut self, ctx: &Context) {
+        self.cancel_theme_editor(ctx);
         if self.store.link.phase == Phase::Closing {
             return;
         }
@@ -476,6 +654,25 @@ impl App {
         }
         match action {
             Action::Toggle => self.toggle(ctx),
+            Action::Profile(id) => {
+                let link = &self.store.link;
+                if !link.ready()
+                    || link.runtime.recovery_pending
+                    || link.runtime.profile_id == Some(id)
+                    || platform::tray_profile(&self.store, id).is_none()
+                {
+                    return;
+                }
+                let plan = Start {
+                    profile_id: id,
+                    ..self.current_plan()
+                };
+                if link.running() {
+                    self.set_plan(ctx, plan);
+                } else {
+                    self.request_start(plan);
+                }
+            }
             Action::Proxy | Action::Tun | Action::Dns => {
                 let mut start = self.current_plan();
                 match action {
@@ -499,7 +696,7 @@ impl App {
                 self.show_window(ctx);
                 match action {
                     Action::Server => self.show(Dialog::Server(Box::default())),
-                    Action::Route => self.show(Dialog::Route(Picker::default())),
+                    Action::Route => self.show(Dialog::Route(Box::default())),
                     Action::Exception => self.exception(None, None),
                     Action::Settings => self.go(Page::Settings),
                     _ => {}
@@ -529,14 +726,12 @@ impl App {
 
     pub(super) fn apply_app_icon(&mut self, ctx: &Context) {
         let png = app_icon::resolve_png(self.prefs.app_icon, self.custom_icon.as_deref(), None);
-        self.logo.set(
-            app_icon::color_image(&png, 96),
-            egui::TextureOptions::LINEAR,
-        );
-        self.shell.set_icon(&png);
-        if let Ok(icon_data) = eframe::icon_data::from_png_bytes(&png) {
-            ctx.send_viewport_cmd(Window::Icon(Some(Arc::new(icon_data))));
-        }
+        self.logo_variant = active_logo_variant(ctx, &self.prefs);
+        let rgba = platform::logo_rgba(self.logo_variant, &png);
+        self.logo
+            .set(logo_image(&rgba), egui::TextureOptions::LINEAR);
+        platform::set_window_icon(ctx, &rgba);
+        self.shell.set_logo(&rgba);
         self.applied_icon = self.prefs.app_icon;
     }
 
@@ -580,6 +775,7 @@ impl App {
     }
 
     pub(super) fn apply_theme_now(&mut self, ctx: &Context) {
+        self.settings.theme_editor.previous_runtime = None;
         self.custom_rev = self.custom_rev.wrapping_add(1);
         let (light, dark, forced_dark) =
             themes::resolve_theme_pair(&self.prefs, &self.custom_themes);
@@ -592,8 +788,25 @@ impl App {
             self.prefs.font_scale,
         );
         tokens::install_runtime(ctx, self.prefs.theme, runtime, self.prefs.reduce_motion);
+        self.sync_window_theme(ctx, forced_dark);
         self.applied = StyleKey::from_prefs(&self.prefs, self.custom_rev);
         self.set_title(ctx);
+    }
+
+    fn sync_logo(&mut self, ctx: &Context) {
+        let next = active_logo_variant(ctx, &self.prefs);
+        if let Some(rgba) = platform::changed_logo(self.logo_variant, next, |v| {
+            platform::logo_rgba(
+                v,
+                &app_icon::resolve_png(self.prefs.app_icon, self.custom_icon.as_deref(), None),
+            )
+        }) {
+            self.logo_variant = next;
+            self.logo
+                .set(logo_image(&rgba), egui::TextureOptions::LINEAR);
+            platform::set_window_icon(ctx, &rgba);
+            self.shell.set_logo(&rgba);
+        }
     }
 
     fn hot_reload_themes(&mut self, ctx: &Context) {
@@ -658,7 +871,11 @@ impl App {
         }
         let link = &self.store.link;
         let cap = &self.store.capabilities;
+        if !self.shell.available() {
+            return;
+        }
         self.shell.sync(MenuState {
+            profiles: self.tray_cache.snapshot(&self.store, self.prefs.lang),
             lang: self.prefs.lang,
             demo: self.backend.demo(),
             phase: link.phase,
@@ -1096,6 +1313,12 @@ impl App {
         ctx.request_repaint_after(self.next_tick.saturating_duration_since(now));
     }
     fn persist(&mut self) {
+        if let Err(issue) = self.try_persist() {
+            self.store.issue = Some(issue);
+        }
+    }
+
+    fn try_persist(&mut self) -> Checked<()> {
         if let Some(path) = &self.prefs_path {
             if self.store.catalog_version > 0 {
                 self.prefs.selected = self
@@ -1111,12 +1334,10 @@ impl App {
                     .filter(|_| self.prefs.remember_selection);
                 self.prefs.favorites.clone_from(&self.store.favorites);
             }
-            if let Err(e) = self.prefs.save(path) {
-                self.store.issue = Some(e);
-            } else {
-                self.theme_watcher.record_prefs_saved(path);
-            }
+            self.prefs.save(path)?;
+            self.theme_watcher.record_prefs_saved(path);
         }
+        Ok(())
     }
 }
 
@@ -1126,6 +1347,7 @@ impl App {
             return;
         }
         if ctx.input(|i| i.viewport().close_requested()) {
+            self.cancel_theme_editor(ctx);
             ctx.send_viewport_cmd(Window::CancelClose);
             // Hide to tray only on an interactive close of a visible window.
             // A close sent while already hidden (e.g. installer/Restart Manager)
@@ -1152,6 +1374,7 @@ impl App {
         self.file_events(ctx);
         if self.hidden.get() {
             self.mask_secrets();
+            self.cancel_theme_editor(ctx);
         }
         self.sync_shell(ctx);
         self.observe(ctx);
@@ -1159,10 +1382,21 @@ impl App {
         if !self.hidden.get() {
             self.hot_reload_themes(ctx);
             self.maybe_auto_check_updates();
+            self.sync_logo(ctx);
             if !self.quit_requested {
+                if self.settings.theme_editor.theme.is_some()
+                    && ctx.input_mut(|input| {
+                        input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                    })
+                {
+                    self.cancel_theme_editor(ctx);
+                }
                 self.shortcuts(ctx);
             }
             self.window(ctx);
+            if self.page != Page::Settings || self.settings.tab != settings::Section::Appearance {
+                self.cancel_theme_editor(ctx);
+            }
             self.modal(ctx);
             self.toast(ctx);
         }

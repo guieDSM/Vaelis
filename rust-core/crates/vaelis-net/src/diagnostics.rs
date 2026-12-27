@@ -205,6 +205,32 @@ fn millis(start: Instant) -> u32 {
     u32::try_from(start.elapsed().as_millis()).unwrap_or(u32::MAX)
 }
 
+const DOWNLOAD_LIMIT: u64 = 32 * 1024 * 1024;
+const UPLOAD_BYTES: usize = 1024 * 1024;
+const EXIT_IP_LIMIT: usize = 16 * 1024;
+
+fn transfer_budget(kind: TestKind) -> (u64, usize) {
+    match kind {
+        TestKind::Download => (DOWNLOAD_LIMIT, 0),
+        TestKind::Upload => (0, UPLOAD_BYTES),
+        _ => (0, 0),
+    }
+}
+
+fn parse_exit_ip(data: &[u8]) -> Result<(IpAddr, Option<String>)> {
+    let info = strict_json(data, EXIT_IP_LIMIT)?;
+    let ip = info["ip"]
+        .as_str()
+        .ok_or(Error::Network)?
+        .parse()
+        .map_err(|_| Error::Network)?;
+    let country = info["country_code"]
+        .as_str()
+        .filter(|s| s.len() == 2 && s.bytes().all(|b| b.is_ascii_alphabetic()))
+        .map(str::to_ascii_uppercase);
+    Ok((ip, country))
+}
+
 /// HTTPS diagnostics always use the per-test mixed listener. A missing proxy
 /// fails the job instead of falling back to a direct request.
 pub fn probe(
@@ -240,8 +266,9 @@ pub fn probe(
         profile_id: id,
         ..TestResult::default()
     };
-    let response = if kind == TestKind::Upload {
-        let payload = vec![0u8; 1024 * 1024];
+    let (download_limit, upload_bytes) = transfer_budget(kind);
+    let response = if upload_bytes > 0 {
+        let payload = vec![0u8; upload_bytes];
         let response = agent
             .post(url.as_str())
             .header("Content-Type", "application/octet-stream")
@@ -264,22 +291,14 @@ pub fn probe(
     }
     match kind {
         TestKind::ExitIp => {
-            let data = body(response, 16 * 1024)?;
+            let data = body(response, EXIT_IP_LIMIT)?;
+            let (ip, country) = parse_exit_ip(&data)?;
             result.bytes.down = data.len() as u64;
-            let info = strict_json(&data, 16 * 1024)?;
-            let ip: IpAddr = info["ip"]
-                .as_str()
-                .ok_or(Error::Network)?
-                .parse()
-                .map_err(|_| Error::Network)?;
-            let country = info["country_code"]
-                .as_str()
-                .filter(|s| s.len() == 2 && s.bytes().all(|b| b.is_ascii_alphabetic()));
             result.exit_ip = Some(ip.to_string());
-            result.country = country.map(str::to_ascii_uppercase);
+            result.country = country;
         }
         TestKind::Download => {
-            let mut stream = response.into_body().into_reader().take(32 * 1024 * 1024);
+            let mut stream = response.into_body().into_reader().take(download_limit);
             let mut buf = [0; 16384];
             loop {
                 if cancel.load(Ordering::Relaxed) {
@@ -302,4 +321,55 @@ pub fn probe(
         return Err(Error::Cancelled);
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diagnostic_urls_use_remote_https_policy() {
+        assert!(remote_url("https://probe.test/").is_ok());
+        for url in [
+            "http://probe.test/",
+            "https://probe.test/a b",
+            "https://probe.test/a\tb",
+            "https://user@probe.test/",
+            "https://probe.test/#fragment",
+            "https://loop.local/",
+            &format!("https://probe.test/{}", "a".repeat(8192)),
+        ] {
+            assert!(remote_url(url).is_err(), "{url}");
+        }
+    }
+
+    #[test]
+    fn speed_tests_have_fixed_transfer_budgets() {
+        assert_eq!(transfer_budget(TestKind::Download), (32 * 1024 * 1024, 0));
+        assert_eq!(transfer_budget(TestKind::Upload), (0, 1024 * 1024));
+        for kind in [TestKind::Tcp, TestKind::Url, TestKind::ExitIp] {
+            assert_eq!(transfer_budget(kind), (0, 0));
+        }
+    }
+
+    #[test]
+    fn exit_ip_requires_an_address_and_normalizes_optional_country() {
+        let (ip, country) = parse_exit_ip(br#"{"ip":"192.0.2.35","country_code":"us"}"#).unwrap();
+        assert_eq!(ip.to_string(), "192.0.2.35");
+        assert_eq!(country.as_deref(), Some("US"));
+        for data in [
+            br#"{"ip":"192.0.2.35"}"#.as_slice(),
+            br#"{"ip":"192.0.2.35","country_code":"123"}"#,
+        ] {
+            assert_eq!(parse_exit_ip(data).unwrap().1, None);
+        }
+        for data in [
+            br#"{}"#.as_slice(),
+            br#"{"ip":"invalid"}"#,
+            br#"{"ip":"192.0.2.35","ip":"192.0.2.36"}"#,
+        ] {
+            assert!(parse_exit_ip(data).is_err());
+        }
+        assert!(parse_exit_ip(&vec![b' '; EXIT_IP_LIMIT + 1]).is_err());
+    }
 }

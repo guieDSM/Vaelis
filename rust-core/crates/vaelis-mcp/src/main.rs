@@ -16,7 +16,7 @@ const HELP: &str = "Vaelis MCP Server (JSON-RPC 2.0 over stdio)
 Modes:
   --mode full       Allow diagnostics, core control, and UI theme/preference updates (default).
   --mode themes     Allow diagnostics + UI theme/preference updates; deny core mutations.
-  --mode read-only  Strictly read-only diagnostics and inspection (alias: --read-only).
+  --mode read-only  Allow diagnostic and inspection commands, gated by MCP (alias: --read-only).
   --allow-themes    Combine with --read-only to allow UI theme/preference updates only.
 
 Paths:

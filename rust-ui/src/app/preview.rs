@@ -65,6 +65,10 @@ pub(super) struct Preview {
     scene: usize,
     frames: u32,
     requested: bool,
+    at: i64,
+    profiles: Option<std::sync::Arc<Vec<crate::model::Profile>>>,
+    groups: Option<Vec<dto::GroupInfo>>,
+    journal: Option<Journal>,
 }
 
 impl Preview {
@@ -75,6 +79,10 @@ impl Preview {
             scene: 0,
             frames: 0,
             requested: false,
+            at: dto::now(),
+            profiles: None,
+            groups: None,
+            journal: None,
         }
     }
     pub(super) fn step(&mut self, app: &mut App, ctx: &Context) {
@@ -109,6 +117,11 @@ impl Preview {
                     app.store.shutdown();
                     return;
                 }
+                if scene == "connections" {
+                    app.toggle(ctx);
+                } else {
+                    app.store.link.apply(dto::Runtime::default());
+                }
                 self.requested = false;
                 self.frames = 0;
                 if scene == "compact-app-icon" {
@@ -133,14 +146,44 @@ impl Preview {
             app.notice = None;
             app.store.issue = None;
             app.go(Page::Home);
+            ctx.send_viewport_cmd(Window::InnerSize(layout::INITIAL.into()));
+            app.store.profiles = self
+                .profiles
+                .get_or_insert_with(|| app.store.profiles.clone())
+                .clone();
+            app.store.groups = self
+                .groups
+                .get_or_insert_with(|| app.store.groups.clone())
+                .clone();
+            app.log = self.journal.get_or_insert_with(|| app.log.clone()).clone();
+            app.catalog = Default::default();
+            app.route_view = None;
+            app.activity = Default::default();
+            app.settings.tab = settings::Section::General;
+            app.store.link = Default::default();
+            app.store.link.apply(dto::Runtime::default());
+            app.store.link.selected = Some(1);
+            app.store.link.desired = Start {
+                profile_id: 1,
+                route_id: Some(1),
+                ..Start::default()
+            };
+            app.store.stats = Default::default();
+            app.store.rates.clear();
+            app.store.connections.clear();
+            app.store.connection_version += 1;
             app.prefs.theme = Appearance::Light;
             app.prefs.theme_preset = "apple-light".into();
             app.prefs.lang = self.lang.unwrap_or(Lang::Ru);
             app.apply_theme_now(ctx);
             match scene {
                 "traffic" => {
-                    app.store.link.desired.system_proxy = true;
-                    app.toggle(ctx);
+                    app.store.link.apply(dto::Runtime {
+                        profile_id: Some(1),
+                        route_id: Some(1),
+                        system_proxy: true,
+                        ..Default::default()
+                    });
                 }
                 "servers" => app.show(Dialog::Server(Box::default())),
                 "restart" => {
@@ -182,13 +225,13 @@ impl Preview {
                         },
                     );
                     if scene == "chain" {
-                        form.name = "London → Helsinki".into();
+                        form.name = "London → Auto EU".into();
                         form.composite = Some(Composite::Chain(vec![7, 1]));
                     } else {
                         form.name = "Северная Европа".into();
                         if let Some(Composite::Selector(s)) = &mut form.composite {
                             s.gid = 2;
-                            s.country_filter = "FI, SE, DK".into();
+                            s.country_filter = "FR, DE, PL".into();
                         }
                     }
                     app.show(Dialog::Profile(Box::new(form)));
@@ -228,8 +271,12 @@ impl Preview {
                     app.prefs.theme_preset = scene.into();
                     themes::sync_appearance_base(&mut app.prefs, &app.custom_themes);
                     app.apply_theme_now(ctx);
-                    app.store.link.desired.system_proxy = true;
-                    app.toggle(ctx);
+                    app.store.link.apply(dto::Runtime {
+                        profile_id: Some(1),
+                        route_id: Some(1),
+                        system_proxy: true,
+                        ..Default::default()
+                    });
                 }
                 "routes" => app.go(Page::Routes),
                 "route-form" => {
@@ -245,13 +292,13 @@ impl Preview {
                 "route-inspect" => {
                     app.go(Page::Routes);
                     let mut form = rule_editor::Inspector::new(1);
-                    form.text = "cdn.example.org".into();
+                    form.text = "cdn.demo.example.test".into();
                     app.show(Dialog::Inspect(Box::new(form)));
                     app.submit(
                         Op::Explain {
                             route_id: 1,
                             probe: Box::new(dto::Probe {
-                                domain: Some("cdn.example.org".into()),
+                                domain: Some("cdn.demo.example.test".into()),
                                 ..Default::default()
                             }),
                         },
@@ -270,7 +317,7 @@ impl Preview {
                         && let Some(Dialog::Profile(form)) = &mut app.dialog
                     {
                         form.name = "Paris".into();
-                        form.server = "fr.example.org".into();
+                        form.server = "fr.preview.example.test".into();
                         form.port = "70000".into();
                         app.dialog_issue = form.build().err();
                     }
@@ -278,7 +325,7 @@ impl Preview {
                 "import-preview" => {
                     app.go(Page::Profiles);
                     let data = dto::Secret(
-                        "socks5://fr.example.org:1080#Paris\nsocks5://es.example.org:1080#Madrid"
+                        "socks5://fr.preview.example.test:1080#Paris\nsocks5://es.preview.example.test:1080#Madrid"
                             .into(),
                     );
                     app.import_profiles(Some(data.clone()));
@@ -292,17 +339,19 @@ impl Preview {
                     app.go(Page::Groups);
                     app.new_group(Some(dto::Secret::default()));
                 }
-                "exception" => app.exception(None, Some("music.example.net".into())),
+                "exception" => app.exception(None, Some("music.preview.example.test".into())),
                 "logs" => app.go(Page::Activity),
                 "connections" => {
                     app.go(Page::Activity);
                     app.activity.tab = activity::Tab::Connections;
+                    app.toggle(ctx);
                 }
                 "history" => {
                     app.go(Page::Activity);
                     app.preview_history();
                 }
                 "by-profile" => {
+                    app.go(Page::Activity);
                     app.go(Page::Activity);
                     app.activity.tab = activity::Tab::History;
                     app.start_traffic(None);
@@ -338,7 +387,7 @@ impl Preview {
                             app.activity.tab = activity::Tab::Logs;
                         }
                         "compact-exception" => {
-                            app.exception(None, Some("music.example.net".into()))
+                            app.exception(None, Some("music.preview.example.test".into()))
                         }
                         "compact-settings" => {
                             app.go(Page::Settings);
@@ -353,22 +402,31 @@ impl Preview {
                     app.store.link.selected = None;
                     app.store.link.desired = Start::default();
                     app.store.profiles = Default::default();
+                    app.store.groups.clear();
                     app.store.rates.clear();
                     app.store.stats = Default::default();
                 }
                 "recovery" => {
                     app.store.link.runtime.recovery_pending = true;
                 }
-                "offline" => app.store.offline(Issue::Offline),
+                "offline" => {
+                    app.store.link.lost();
+                    app.store.issue = Some(Issue::Offline);
+                }
                 _ => {}
             }
         }
         if scene == "compact-app-icon" && self.frames == 2 {
             app.settings.scroll_to_app_icon = true;
         }
-        if app.store.link.running() && scene != "connections" {
-            sample_minute(app);
+        if app.store.link.running() {
+            if scene == "connections" && app.store.connections.is_empty() {
+                app.store.observe(false, true);
+                return;
+            }
+            sample_minute(app, self.at);
         }
+        app.next_tick = Instant::now() + Duration::from_secs(120);
         self.frames += 1;
         if self.frames >= 6
             && app.waiting.is_none()
@@ -381,8 +439,7 @@ impl Preview {
     }
 }
 
-fn sample_minute(app: &mut App) {
-    let now = dto::now();
+fn sample_minute(app: &mut App, now: i64) {
     app.store.rates.clear();
     for i in 0..60 {
         let t = i as f32;
@@ -403,5 +460,4 @@ fn sample_minute(app: &mut App) {
         up: 41_811_092,
     };
     app.store.link.runtime.started_at = Some(now - 827);
-    app.next_tick = Instant::now() + Duration::from_secs(120);
 }

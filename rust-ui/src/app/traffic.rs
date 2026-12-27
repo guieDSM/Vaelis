@@ -11,6 +11,7 @@ pub(super) struct Traffic {
     days: u8,
     until: i64,
     offset: u32,
+    updated_at: Option<i64>,
     has_more: bool,
     rows: Vec<TrafficRow>,
     history: Vec<dto::Bucket>,
@@ -25,6 +26,7 @@ impl Default for Traffic {
             days: 1,
             until: dto::now(),
             offset: 0,
+            updated_at: None,
             has_more: false,
             rows: vec![],
             history: vec![],
@@ -34,11 +36,16 @@ impl Default for Traffic {
 }
 
 impl Traffic {
+    fn from(&self) -> i64 {
+        self.until - i64::from(self.days) * 86_400
+    }
+
     fn load(&mut self, store: &mut Store, reset: bool) {
         if reset {
             self.until = dto::now();
             self.offset = 0;
         }
+        self.updated_at = None;
         self.rows.clear();
         self.has_more = false;
         self.history.clear();
@@ -47,7 +54,7 @@ impl Traffic {
             return;
         }
         let until = self.until;
-        let from = until - i64::from(self.days) * 86_400;
+        let from = self.from();
         let command = match self.subject.clone() {
             Some(subject) => Op::History {
                 subject,
@@ -78,16 +85,41 @@ impl Traffic {
             }
             _ => return Err(Issue::Protocol),
         }
+        self.updated_at = Some(dto::now());
         Ok(())
     }
 }
 
+pub(super) fn utc_datetime(seconds: i64) -> String {
+    time::OffsetDateTime::from_unix_timestamp(seconds)
+        .map(|v| {
+            format!(
+                "{} {:02}:{:02}:{:02}",
+                v.date(),
+                v.hour(),
+                v.minute(),
+                v.second()
+            )
+        })
+        .unwrap_or_else(|_| "—".into())
+}
+
+fn profile_name(id: Id, name: Option<&str>, l: Lang) -> String {
+    name.filter(|name| !name.trim().is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("{} #{id}", l.t("Удалённый профиль", "Deleted profile")))
+}
+
 fn subject_name(store: &Store, subject: &Subject, l: Lang) -> String {
     match subject {
-        Subject::Profile(id) => store
-            .profile(*id)
-            .map(|p| p.name.clone())
-            .unwrap_or_else(|| format!("{} {id}", l.t("Профиль", "Profile"))),
+        Subject::Profile(id) => profile_name(
+            *id,
+            store
+                .profile(*id)
+                .filter(|p| p.id == *id)
+                .map(|p| p.name.as_str()),
+            l,
+        ),
         Subject::App(app) => app.rsplit(['\\', '/']).next().unwrap_or(app).to_owned(),
     }
 }
@@ -155,6 +187,36 @@ impl App {
             a.load(&mut self.store, reset);
             return;
         }
+        c::secondary(
+            ui,
+            format!(
+                "{} · {} – {} UTC",
+                l.t("Период", "Period"),
+                utc_datetime(a.from()),
+                utc_datetime(a.until)
+            ),
+        );
+        if let Some(updated) = a.updated_at {
+            c::secondary(
+                ui,
+                format!(
+                    "{} · {} UTC",
+                    l.t("Обновлено", "Updated"),
+                    utc_datetime(updated)
+                ),
+            );
+        }
+        c::secondary(ui, l.t(
+            "История клиента за выбранный период. Сеанс учитывает трафик текущего подключения. Квоту учитывает провайдер.",
+            "Client history covers the selected period. Session totals cover the current connection. The provider tracks its own quota.",
+        ));
+        c::secondary(
+            ui,
+            l.t(
+                "↓ Приём · ↑ Отправка · байты (1 КБ = 1024 Б)",
+                "↓ Download · ↑ Upload · bytes (1 KB = 1024 B)",
+            ),
+        );
         if a.request.is_some() {
             c::secondary(ui, l.t("Загрузка статистики…", "Loading traffic…"));
             return;
@@ -317,6 +379,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn deleted_profiles_have_localized_id_labels() {
+        assert_eq!(profile_name(42, None, Lang::Ru), "Удалённый профиль #42");
+        assert_eq!(profile_name(42, Some(" "), Lang::En), "Deleted profile #42");
+        assert_eq!(profile_name(42, Some("Work"), Lang::En), "Work");
+    }
+
+    #[test]
+    fn selected_period_crosses_calendar_boundary_in_utc() {
+        let traffic = Traffic {
+            until: 86_401,
+            days: 1,
+            ..Default::default()
+        };
+        assert_eq!(utc_datetime(traffic.from()), "1970-01-01 00:00:01");
+        assert_eq!(utc_datetime(traffic.until), "1970-01-02 00:00:01");
+    }
+
+    #[test]
     fn stale_summary_cannot_replace_new_subject() {
         let mut traffic = Traffic {
             request: Some(2),
@@ -334,7 +414,9 @@ mod tests {
             .unwrap();
         assert_eq!(traffic.request, Some(2));
         assert!(!traffic.has_more);
+        assert!(traffic.updated_at.is_none());
         traffic.accept(2, Reply::History(vec![])).unwrap();
         assert!(traffic.request.is_none());
+        assert!(traffic.updated_at.is_some());
     }
 }

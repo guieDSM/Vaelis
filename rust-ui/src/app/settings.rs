@@ -43,6 +43,39 @@ impl Draft {
     pub(super) fn changed(&self) -> bool {
         self.bypass != self.original_bypass || self.original != self.value
     }
+    fn discard_section(&mut self, tab: Section) {
+        let saved = &self.original;
+        let s = &mut self.value;
+        match tab {
+            Section::Network => {
+                s.mixed_enabled = saved.mixed_enabled;
+                s.mixed_port = saved.mixed_port;
+                s.mixed_auth.clone_from(&saved.mixed_auth);
+                s.warp = saved.warp;
+                s.adblock.clone_from(&saved.adblock);
+                self.bypass.clone_from(&self.original_bypass);
+                self.reveal = false;
+            }
+            Section::Dns => s.dns.clone_from(&saved.dns),
+            Section::Tun => s.tun.clone_from(&saved.tun),
+            Section::Security => {
+                s.mozilla_certs = saved.mozilla_certs;
+                s.tls.clone_from(&saved.tls);
+            }
+            Section::Core => {
+                s.refresh_minutes = saved.refresh_minutes;
+                s.route_refresh_minutes = saved.route_refresh_minutes;
+                s.test_url.clone_from(&saved.test_url);
+                s.test_timeout_ms = saved.test_timeout_ms;
+                s.test_concurrency = saved.test_concurrency;
+                s.ntp.clone_from(&saved.ntp);
+                s.stats = saved.stats;
+                s.retention_days = saved.retention_days;
+            }
+            _ => {}
+        }
+    }
+
     fn build(&self, system_dns: bool) -> Checked<Settings> {
         let mut value = self.value.clone();
         value.bypass = self
@@ -165,7 +198,7 @@ impl App {
                             }
                         },
                     );
-                    if c::quiet(ui, l.cancel()).clicked() {
+                    if c::quiet(ui, l.t("Отменить всё", "Discard all")).clicked() {
                         self.settings.draft = Some(Draft::new(&self.store.settings));
                         self.store.issue = None;
                     }
@@ -205,6 +238,38 @@ impl App {
             .animated(!self.settings.scroll_to_app_icon)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                let tab = self.settings.tab;
+                match tab {
+                    General => {
+                        c::caption(ui, l.t("Настройки интерфейса применяются сразу.", "Interface preferences apply immediately."));
+                    }
+                    Appearance => {
+                        c::caption(ui, l.t(
+                            "Изменения видны сразу. Чтобы оставить правки в редакторе, нажмите «Сохранить тему».",
+                            "Changes preview immediately. Click Save theme to keep your edits in the theme editor.",
+                        ));
+                    }
+                    Mcp => {
+                        c::caption(ui, l.t(
+                            "Скопировать конфигурацию можно кнопкой «Копировать JSON». Выберите режим доступа, вставьте JSON во внешний MCP-клиент и перезапустите его. Права текущего сеанса не изменятся.",
+                            "To copy configuration, select an access mode and click Copy JSON. Paste the JSON into your external MCP client and restart it. The current session keeps its permissions.",
+                        ));
+                        c::caption(ui, l.t(
+                            "Если приложение и MCP-сервер используют одну базу, блокировка owner.lock может помешать запуску второго процесса.",
+                            "If the app and MCP server share a database, owner.lock may prevent the second process from starting.",
+                        ));
+                    }
+                    _ => {
+                        c::caption(ui, l.t("Черновик ядра · «Сохранить» применит изменения во всех разделах.", "Core draft · Save applies changes across all sections."));
+                        if tab != Core {
+                            c::caption(ui, l.t("После сохранения может потребоваться переподключение.", "You may need to reconnect after saving."));
+                        }
+                        if dirty && !conflict && let Some(draft) = &mut self.settings.draft
+                            && c::quiet(ui, l.t("Отменить изменения раздела", "Discard section changes")).clicked() {
+                            draft.discard_section(tab);
+                        }
+                    }
+                }
                 match self.settings.tab {
                     General => self.general(ui),
                     Appearance => self.appearance_settings(ui),
@@ -518,7 +583,20 @@ impl App {
             return true;
         }
         ui.spacing_mut().item_spacing.y = 2.;
-        c::field_label(ui, l.t("В окне", "In the window"));
+        let id = ui.make_persistent_id("shortcut-filter");
+        let mut query = ui.data_mut(|d| d.get_temp::<String>(id).unwrap_or_default());
+        if c::input(
+            ui,
+            l.t("Поиск", "Search"),
+            &mut query,
+            l.t("Действие или сочетание", "Action or shortcut"),
+        )
+        .changed()
+        {
+            ui.data_mut(|d| d.insert_temp(id, query.clone()));
+        }
+        let query = query.trim().to_lowercase();
+        let mut rows = Vec::new();
         let modifier = if cfg!(target_os = "macos") {
             "Cmd"
         } else {
@@ -543,31 +621,77 @@ impl App {
             ("U", l.t("Обновить подписки", "Refresh subscriptions")),
             ("S", l.t("Сохранить настройки ядра", "Save core settings")),
         ] {
-            status(ui, label, &format!("{modifier}+{key}"));
+            rows.push((format!("{modifier}+{key}"), label, false));
         }
-        status(
-            ui,
+        rows.push((
+            "Enter".into(),
             l.t("Подключиться или отключиться", "Connect or disconnect"),
-            "Enter",
-        );
-        status(ui, l.t("Изменить профиль", "Edit profile"), "F2");
-        status(
-            ui,
+            false,
+        ));
+        rows.push(("F2".into(), l.t("Изменить профиль", "Edit profile"), false));
+        rows.push((
+            "Delete".into(),
             l.t("Удалить выбранные профили", "Delete selected profiles"),
-            "Delete",
-        );
+            false,
+        ));
         if cfg!(windows) {
-            c::rule(ui);
-            c::field_label(
-                ui,
-                l.t("Глобальные сочетания Windows", "Windows global shortcuts"),
-            );
             for (key, action) in platform::SHORTCUTS {
-                status(ui, action.label(l), key);
+                rows.push((key.into(), action.label(l), true));
             }
+        }
+        let mut group = None;
+        for (i, (key, label, global)) in rows.iter().enumerate() {
+            if !key.to_lowercase().contains(&query) && !label.to_lowercase().contains(&query) {
+                continue;
+            }
+            if group != Some(*global) {
+                c::field_label(
+                    ui,
+                    if *global {
+                        l.t("Глобальные сочетания Windows", "Windows global shortcuts")
+                    } else {
+                        l.t("В окне", "In the window")
+                    },
+                );
+                group = Some(*global);
+            }
+            status(ui, label, key);
+            if let Some((_, other, _)) = rows
+                .iter()
+                .enumerate()
+                .find(|(j, (k, _, _))| i != *j && shortcut_conflict(key, k))
+                .map(|(_, row)| row)
+            {
+                ui.colored_label(
+                    Palette::get(ui).warning,
+                    format!(
+                        "{} «{other}»",
+                        l.t("Конфликт с действием", "Conflicts with")
+                    ),
+                );
+            }
+        }
+        if group.is_none() {
+            c::caption(ui, l.t("Ничего не найдено", "No matches"));
         }
         false
     }
+}
+
+fn shortcut_conflict(a: &str, b: &str) -> bool {
+    fn canonical(key: &str) -> (Vec<String>, String) {
+        let mut parts = key
+            .split('+')
+            .map(|s| s.trim().to_ascii_lowercase())
+            .collect::<Vec<_>>();
+        let key = parts.pop().unwrap_or_default();
+        parts.sort_unstable();
+        (parts, key)
+    }
+    let (ma, a) = canonical(a);
+    let (mb, b) = canonical(b);
+    let in_range = |key: &str| matches!(key, "1" | "2" | "3" | "4" | "5" | "6");
+    ma == mb && (a == b || (a == "1…6" && in_range(&b)) || (b == "1…6" && in_range(&a)))
 }
 
 fn network(ui: &mut Ui, draft: &mut Draft, l: Lang, store: &Store, assets: &[dto::RuleSetInfo]) {
@@ -634,31 +758,45 @@ fn network(ui: &mut Ui, draft: &mut Draft, l: Lang, store: &Store, assets: &[dto
     ui.add_space(6.);
     c::surface(ui, |ui| {
         let s = &mut draft.value;
-        let mut choices = vec![(None, l.t("Не выбран", "None"))];
+        let mut choices = vec![(None, (l.t("Не выбран", "None").into(), String::new()))];
         choices.extend(
             store
                 .profiles
                 .iter()
                 .filter(|p| p.protocol == "wireguard")
-                .map(|p| (Some(p.id), p.name.as_str())),
+                .map(|p| {
+                    (
+                        Some(p.id),
+                        super::selector::profile_reference(l, store, p.id),
+                    )
+                }),
         );
-        select(
-            ui,
-            l.t("Профиль WARP", "WARP profile"),
-            &mut s.warp,
-            &choices,
-        );
-        if s.warp
-            .is_some_and(|id| !choices.iter().any(|(v, _)| *v == Some(id)))
+        if let Some(id) = s.warp
+            && !choices.iter().any(|(value, _)| *value == Some(id))
         {
-            c::caption(
-                ui,
-                l.t(
-                    "Выбранный профиль WireGuard недоступен.",
-                    "Selected WireGuard profile unavailable.",
-                ),
-            );
+            let reference = if store.profile(id).is_some() {
+                let (_, raw) = super::selector::profile_reference(l, store, id);
+                (
+                    format!(
+                        "{} #{id}",
+                        l.t(
+                            "Недоступный профиль WireGuard",
+                            "Unavailable WireGuard profile"
+                        )
+                    ),
+                    raw,
+                )
+            } else {
+                super::selector::profile_reference(l, store, id)
+            };
+            choices.push((Some(id), reference));
         }
+        c::line(ui, 38., |ui| {
+            ui.label(l.t("Профиль WARP", "WARP profile"));
+            c::trailing(ui, |ui| {
+                super::selector::reference_combo(ui, "warp", &mut s.warp, &choices, 225.);
+            });
+        });
         let mut filters = vec![(None, l.t("Выкл.", "Off"))];
         filters.extend(
             assets
@@ -933,6 +1071,13 @@ impl App {
         }
         header(ui, l.t("Ключи и буфер обмена", "Keys and clipboard"));
         c::surface(ui, |ui| {
+            c::caption(
+                ui,
+                l.t(
+                    "Настройка буфера применяется сразу.",
+                    "Clipboard preferences apply immediately.",
+                ),
+            );
             c::switch_line(
                 ui,
                 l.t(
@@ -1183,6 +1328,13 @@ impl App {
                     3650,
                     "",
                 );
+                c::caption(
+                    ui,
+                    l.t(
+                        "Лимит строк применяется сразу.",
+                        "The line limit applies immediately.",
+                    ),
+                );
                 let old = self.prefs.log_limit;
                 number(
                     ui,
@@ -1203,6 +1355,26 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn conflicts_include_global_keys_and_number_ranges() {
+        assert!(shortcut_conflict("Ctrl+Alt+T", "alt + ctrl + t"));
+        assert!(shortcut_conflict("Ctrl+3", "Ctrl+1…6"));
+        assert!(!shortcut_conflict("Ctrl+7", "Ctrl+1…6"));
+        assert!(!shortcut_conflict("Ctrl+S", "Ctrl+Alt+S"));
+    }
+
+    #[test]
+    fn section_discard_preserves_other_edits() {
+        let mut draft = Draft::new(&Settings::default());
+        draft.bypass = "example.org".into();
+        draft.value.dns.fake_ip = !draft.original.dns.fake_ip;
+        draft.discard_section(Section::Network);
+        assert_eq!(draft.bypass, draft.original_bypass);
+        assert!(draft.changed());
+        draft.discard_section(Section::Dns);
+        assert!(!draft.changed());
+    }
+
     #[test]
     fn draft_has_no_side_effects_before_commit() {
         let settings = Settings::default();

@@ -25,8 +25,10 @@ It lets any MCP-compatible AI agent — **BB**, **Claude Code**, **Codex**, **An
 | `--mode read-only` *(or `--read-only`)* | Allowed | **Denied** | **Denied** |
 
 ### Lazy Core Connection & Single-Owner Lock (`owner.lock`)
+- MCP access modes gate commands. A core-backed diagnostic can lazily start a normal `vaelis-core serve` process in any mode. Startup can initialize storage and attempt pending network recovery. The running core can maintain the database and automatically refresh subscriptions or routes according to its settings.
+- Run active `profile_test` probes only when the user explicitly requests them. A wait timeout leaves cancellation unconfirmed, and the job may continue and modify state. Completed jobs return the core error and any reported catalog changes alongside probe results.
 - Theme and UI appearance tools operate directly on `--ui-dir` without spawning `vaelis-core`, so agents can design and live-reload themes while the desktop app is open!
-- Core tools connect lazily to `vaelis-core` via IPC v1 (`stdin`/`stdout` pipes). If the desktop app currently holds `owner.lock` on `--data-dir`, `vaelis-mcp` returns a structured `busy` error with an actionable hint instead of crashing.
+- Core tools first try to attach to the running core using the endpoint in the data directory. If attachment fails, MCP starts `vaelis-core` over IPC v1 (`stdin`/`stdout` pipes). If another process holds `owner.lock` on `--data-dir`, `vaelis-mcp` returns a structured `busy` error with an actionable hint instead of crashing.
 - If `%LOCALAPPDATA%` is redirected via a OneDrive/corporate junction (reparse point), pass `--data-dir` pointing to a local non-reparse directory (see `XCORE-12` in `docs/security/core-security-audit.md`).
 
 ---
@@ -102,14 +104,14 @@ args = ["--mode", "full"]
 | `logs_tail` | Yes | Last `limit` (1..=500) redacted runtime log entries with optional `level` (`info`/`warn`/`error`) and `query` substring filter. |
 | `route_explain` | Yes | Explain which routing rule and outbound match `(domain, ip, port, process, network, protocol, route_id?)`. |
 | `traffic_stats` | Yes | Live telemetry counters + paginated historical traffic by `profiles` or `apps`. |
-| `profile_test` | Yes | Safe latency/reachability probe (`tcp` or `url`) for up to 32 profile IDs + optional `selector_plan` inspection. |
+| `profile_test` | Plan only | Pass `selector_profile_id` alone to inspect rankings from stored data. Supplying `ids` requires `full` mode, including when combined with a selector ID. Active TCP or URL probes accept 1–32 IDs and can persist measurements. URL probes leave unavailable profiles in the catalog. |
 | `config_validate` | Yes | Dry-run engine validation (`sing-box check` / `xray -test`) for `(profile_id, route_id?, system_proxy?, tun?, system_dns?)`. |
 
 ### Control & Routing (11)
 | Tool | Mode Required | Description |
 | --- | --- | --- |
 | `groups_list` | `read-only` | List profile groups and subscription quota metadata (URLs and HWIDs hidden). |
-| `profiles_list` | `read-only` | List profiles (filtered by `group_id`/`search`, paginated) with safe metadata only. |
+| `profiles_list` | `read-only` | List profiles by group ID, then profile position and ID. Search matches name, country, server, or protocol using Unicode lowercase. A single `offset` and `limit` apply after filtering. Responses include the endpoint (`server` and `port`) and measured `exit_ip`, which are private network metadata. |
 | `routes_list` | `read-only` | List routes; optional `include_rules: true` returns sanitized rules with `remote_url`/`origin` redacted. |
 | `exceptions_list` | `read-only` | List direct-bypass exceptions for a route or across all routes. |
 | `exception_add` | `full` | Add direct-bypass exceptions (`domain`, `suffix`, `ip`, `process_name:...`, `process_path:...`). |

@@ -31,7 +31,28 @@ impl App {
             );
             self.group_combo(&mut cols[1], &mut form.group);
         });
-        let old = form.kind;
+        if let Some(kind) = form.pending_protocol {
+            c::secondary(ui, l.t(
+                "При смене протокола адрес, параметры подключения и данные доступа будут сброшены. Имя и группа сохранятся.",
+                "Changing protocol clears the host, connection settings and credentials. The name and group are kept.",
+            ));
+            match dialog_buttons(
+                ui,
+                l,
+                l.t("Сменить протокол", "Change protocol"),
+                true,
+                true,
+            ) {
+                Decision::Submit => {
+                    form.change_protocol(kind);
+                    self.dialog_issue = None;
+                }
+                Decision::Cancel => form.pending_protocol = None,
+                _ => {}
+            }
+            return false;
+        }
+        let mut kind = form.kind;
         c::line(ui, 38., |ui| {
             ui.label(l.t("Протокол", "Protocol"));
             ui.add_enabled_ui(form.id.is_none(), |ui| {
@@ -47,11 +68,13 @@ impl App {
                         },
                     )
                 });
-                if c::combo(ui, "protocol", &mut form.kind, &choices, 158.) && old != form.kind {
-                    let mut fresh = ProfileForm::new(form.group, form.kind);
-                    fresh.name = std::mem::take(&mut form.name);
-                    fresh.server = std::mem::take(&mut form.server);
-                    *form = fresh;
+                if c::combo(ui, "protocol", &mut kind, &choices, 158.) && kind != form.kind {
+                    if form.has_protocol_draft() {
+                        form.pending_protocol = Some(kind);
+                    } else {
+                        form.change_protocol(kind);
+                    }
+                    self.dialog_issue = None;
                 }
             });
             if form.has_fields() {
@@ -71,6 +94,9 @@ impl App {
                 });
             }
         });
+        if form.pending_protocol.is_some() {
+            return false;
+        }
         if form.detailed {
             c::switch_line(
                 ui,
@@ -279,16 +305,19 @@ impl App {
             c::switch_line(
                 ui,
                 l.t(
-                    "Удалять недоступные после URL-теста",
-                    "Remove unavailable after URL test",
+                    "Удалять недоступные после URL-теста (приостановлено)",
+                    "Remove unavailable after URL test (paused)",
                 ),
                 &mut form.group.auto_clear_unavailable,
             );
             if form.group.auto_clear_unavailable {
-                c::caption(ui,l.t(
-                    "После проверки ядро удалит недоступные профили без зависимостей, если в этой группе ответил хотя бы один сервер.",
-                    "The core removes failed profiles without dependencies if at least one tested server in this group responds.",
-                ));
+                c::caption(
+                    ui,
+                    l.t(
+                        "Настройка сохраняется для совместимости, но автоудаление временно отключено до отдельного подтверждения очистки.",
+                        "This setting is preserved for compatibility, but automatic deletion is disabled until confirmed cleanup is available.",
+                    ),
+                );
             }
             let mut choices = vec![(None, l.t("Без профиля", "None"))];
             choices.extend(
@@ -408,6 +437,8 @@ impl App {
         ui: &mut Ui,
         ids: &[Id],
         kind: &mut dto::TestKind,
+        url_input: &mut String,
+        url_error: &mut Option<&'static str>,
     ) -> bool {
         use dto::TestKind::*;
         let l = self.prefs.lang;
@@ -416,6 +447,7 @@ impl App {
         }
         c::secondary(ui, l.profiles(ids.len()));
         c::field_label(ui, l.t("Тип проверки", "Test type"));
+        let prev_kind = *kind;
         c::combo(
             ui,
             "test_kind",
@@ -429,19 +461,47 @@ impl App {
             ],
             ui.available_width(),
         );
-        if matches!(kind, Download | Upload) {
+        if *kind != prev_kind {
+            *url_error = None;
+        }
+        if let Some(hint) = test_input::endpoint_hint(*kind, l) {
+            c::caption(ui, hint);
+        }
+        if *kind != Tcp {
+            let changed = c::field(
+                ui,
+                l.t("HTTPS URL проверки", "Test HTTPS URL"),
+                url_input,
+                "https://...",
+                false,
+            )
+            .changed();
+            if changed {
+                *url_error = None;
+            }
+        }
+        if let Some((down, up)) = test_input::transfer_budget(*kind, ids.len()) {
+            let bytes = if down > 0 { down } else { up };
             c::caption(
                 ui,
-                l.t(
-                    "Проверка скорости расходует трафик.",
-                    "Speed tests use data.",
+                format!(
+                    "{} {}",
+                    l.t(
+                        "Оценка трафика (без накладных расходов):",
+                        "Estimated payload (excluding overhead):"
+                    ),
+                    l.bytes(bytes),
                 ),
             );
         }
         if *kind == Url
+            && url_input.is_empty()
             && let Ok(url) = url::Url::parse(&self.store.settings.test_url)
         {
             c::caption(ui, url.host_str().unwrap_or_default());
+        }
+        if let Some(err) = *url_error {
+            ui.colored_label(Palette::get(ui).error, err);
         }
         match dialog_buttons(
             ui,
@@ -452,17 +512,30 @@ impl App {
         ) {
             Decision::Cancel => true,
             Decision::Submit => {
-                self.store.test_results.clear();
-                self.store.queue(
-                    Op::Test {
-                        ids: ids.to_vec(),
-                        kind: *kind,
-                        url: None,
-                    },
-                    Purpose::Test,
-                );
-                self.open_tests();
-                true
+                let input = if *kind == Tcp || url_input.is_empty() {
+                    None
+                } else {
+                    Some(url_input.as_str())
+                };
+                match test_input::validate_url(*kind, input, l) {
+                    Ok(url) => {
+                        *url_error = None;
+                        self.store.queue(
+                            Op::Test {
+                                ids: ids.to_vec(),
+                                kind: *kind,
+                                url,
+                            },
+                            Purpose::Test,
+                        );
+                        self.open_tests();
+                        true
+                    }
+                    Err(msg) => {
+                        *url_error = Some(msg);
+                        false
+                    }
+                }
             }
             _ => false,
         }

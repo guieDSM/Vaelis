@@ -263,7 +263,9 @@ pub fn redact_group_info(g: &GroupInfo) -> Value {
     })
 }
 
-/// Produce a safe JSON representation of `ProfileInfo`.
+/// Produces profile metadata without credentials or raw configuration.
+/// The endpoint (`server` and `port`) and measured `exit_ip` are exposed
+/// to MCP clients, including in read-only mode. Treat them as private network metadata.
 pub fn redact_profile_info(p: &ProfileInfo) -> Value {
     json!({
         "id": p.id,

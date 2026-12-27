@@ -168,6 +168,144 @@ fn core_call(client: &mut Client, cmd: CoreCmd) -> Reply {
 }
 
 #[test]
+fn profile_test_gates_ids_before_connecting() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("core-data");
+    let missing_core = dir.path().join("missing-core.exe");
+    for mode in ["read-only", "themes", "full"] {
+        let mut mcp = McpHarness::spawn(&[
+            "--mode",
+            mode,
+            "--ui-dir",
+            dir.path().to_str().unwrap(),
+            "--data-dir",
+            data.to_str().unwrap(),
+            "--core",
+            missing_core.to_str().unwrap(),
+        ]);
+        mcp.initialize();
+        let tools = mcp.request("tools/list", json!({}));
+        let tool = tools["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "profile_test")
+            .unwrap();
+        assert_eq!(tool["annotations"]["readOnlyHint"], false);
+        assert_eq!(tool["annotations"]["destructiveHint"], true);
+        let description = tool["description"].as_str().unwrap();
+        assert!(description.contains("full mode") && description.contains("persist measurements"));
+        let ids = &tool["inputSchema"]["properties"]["ids"];
+        assert_eq!(ids["minItems"], 1);
+        assert_eq!(ids["maxItems"], 32);
+        assert!(ids["description"].as_str().unwrap().contains("full mode"));
+        let prompt = mcp.request("prompts/get", json!({"name": "diagnose-connection"}));
+        let steps = prompt["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap();
+        if mode == "full" {
+            assert!(steps.contains("Only if the user explicitly requests an active probe"));
+            for (count, code) in [(32, "core_error"), (33, "invalid_arguments")] {
+                let (failed, result) = mcp.call_tool(
+                    "profile_test",
+                    json!({"ids": (0..count).collect::<Vec<_>>()}),
+                );
+                assert!(failed);
+                assert_eq!(result["error"], code, "{result}");
+            }
+        } else {
+            assert!(steps.contains("selector_profile_id alone"));
+            assert!(!steps.contains("with ids"));
+            for ids in [
+                json!([1]),
+                json!([]),
+                json!(null),
+                json!("invalid"),
+                json!([-1]),
+            ] {
+                for mut args in [json!({}), json!({"selector_profile_id": 1})] {
+                    args["ids"] = ids.clone();
+                    let (failed, result) = mcp.call_tool("profile_test", args);
+                    assert!(failed);
+                    assert_eq!(result["error"], "permission_denied", "{result}");
+                }
+            }
+        }
+        mcp.close();
+        assert!(!data.exists());
+    }
+}
+
+#[test]
+fn profile_test_wait_timeout_reports_unconfirmed_cancellation() {
+    let mut bridge = vaelis_mcp::CoreBridge::new(vaelis_mcp::CoreConfig {
+        core_exe: None,
+        data_dir: None,
+        engine_dir: None,
+    });
+    let err = bridge.wait_test_job(1, Duration::ZERO).unwrap_err();
+    assert!(err.message.contains("Timed out waiting for profile_test"));
+    assert!(
+        err.message
+            .contains("Cancellation of core work is unconfirmed")
+    );
+}
+
+#[test]
+fn profile_test_reads_selector_plan_in_restricted_modes() {
+    let exe = locate_core_exe();
+    let data = tempfile::tempdir().unwrap();
+    let ui = tempfile::tempdir().unwrap();
+    let mut client =
+        Client::connect(&exe, Some(data.path()), None, Duration::from_secs(15)).unwrap();
+    let Reply::Groups(groups) = core_call(&mut client, CoreCmd::Groups {}) else {
+        panic!("expected groups");
+    };
+    let gid = groups[0].id;
+    let Reply::Id(selector_id) = core_call(
+        &mut client,
+        CoreCmd::SaveProfile {
+            id: None,
+            group_id: gid,
+            profile: vaelis_model::Profile {
+                name: "Test selector".into(),
+                kind: vaelis_model::Protocol::Autoselector,
+                settings: json!({"gid": gid, "test_url": "https://probe.invalid/generate_204"}),
+            },
+        },
+    ) else {
+        panic!("expected selector ID");
+    };
+    client.shutdown(Duration::from_secs(5)).unwrap();
+    for mode in ["read-only", "themes"] {
+        let mut mcp = McpHarness::spawn(&[
+            "--mode",
+            mode,
+            "--ui-dir",
+            ui.path().to_str().unwrap(),
+            "--data-dir",
+            data.path().to_str().unwrap(),
+            "--core",
+            exe.to_str().unwrap(),
+        ]);
+        mcp.initialize();
+        let args = json!({"selector_profile_id": selector_id});
+        let (failed, plan) = mcp.call_tool("profile_test", args.clone());
+        assert!(!failed, "{plan}");
+        assert!(plan["selector_plan"].is_object());
+        assert!(plan.get("job_id").is_none());
+        let (failed, result) = mcp.call_tool(
+            "profile_test",
+            json!({"selector_profile_id": selector_id, "ids": [selector_id]}),
+        );
+        assert!(failed);
+        assert_eq!(result["error"], "permission_denied");
+        assert_eq!(mcp.call_tool("profile_test", args), (false, plan));
+        mcp.close();
+    }
+}
+
+#[test]
 fn mcp_protocol_themes_resources_prompts_and_security() {
     let ui_dir = tempfile::tempdir().unwrap();
     let ui_dir_str = ui_dir.path().to_str().unwrap();
@@ -939,5 +1077,160 @@ fn persisted_ui_json_and_theme_files_have_zero_unknown_fields_for_rust_ui() {
         }
     }
 
+    mcp.close();
+}
+
+#[test]
+fn profiles_list_searches_later_pages_and_paginates_across_groups() {
+    let core_exe = locate_core_exe();
+    let data_dir = tempfile::tempdir().unwrap();
+    let ui_dir = tempfile::tempdir().unwrap();
+    let mut client = Client::connect(
+        &core_exe,
+        Some(data_dir.path()),
+        None,
+        Duration::from_secs(15),
+    )
+    .unwrap();
+    let Reply::Groups(groups) = core_call(&mut client, CoreCmd::Groups {}) else {
+        panic!("expected groups");
+    };
+    let first = groups[0].id;
+    let Reply::Id(second) = core_call(
+        &mut client,
+        CoreCmd::SaveGroup {
+            id: None,
+            group: vaelis_model::Group {
+                name: "Second".into(),
+                ..Default::default()
+            },
+        },
+    ) else {
+        panic!("expected group ID");
+    };
+    core_call(
+        &mut client,
+        CoreCmd::OrderGroups {
+            ids: vec![second, first],
+        },
+    );
+
+    let late = "ГЕРМАНИЯ";
+    let mut expected: Vec<_> = (0..200).map(|i| format!("Node-{i}")).collect();
+    expected.push(late.into());
+    let second_names = ["Обход", "CAFÉ"];
+    for (group_id, names) in [
+        (first, expected.clone()),
+        (second, second_names.map(str::to_owned).to_vec()),
+    ] {
+        let links = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| format!("trojan://fixture@192.0.2.1:{}#{name}", 10000 + i))
+            .collect::<Vec<_>>()
+            .join("\n");
+        core_call(
+            &mut client,
+            CoreCmd::Import {
+                group_id,
+                data: Secret(links),
+                replace: false,
+            },
+        );
+    }
+    client.shutdown(Duration::from_secs(10)).unwrap();
+    expected.extend(second_names.map(str::to_owned));
+
+    let mut mcp = McpHarness::spawn(&[
+        "--core",
+        core_exe.to_str().unwrap(),
+        "--data-dir",
+        data_dir.path().to_str().unwrap(),
+        "--ui-dir",
+        ui_dir.path().to_str().unwrap(),
+    ]);
+    mcp.initialize();
+    for (query, name) in [
+        ("германия", late),
+        ("обход", second_names[0]),
+        ("café", second_names[1]),
+    ] {
+        let (err, result) = mcp.call_tool("profiles_list", json!({"search": query}));
+        assert!(!err, "{result}");
+        assert_eq!(result["count"], 1);
+        assert_eq!(result["profiles"][0]["name"], name);
+    }
+
+    let mut names = Vec::new();
+    let mut ids = std::collections::HashSet::new();
+    for offset in [0, 200, 202] {
+        let limit = if offset == 0 { 200 } else { 2 };
+        let (err, result) =
+            mcp.call_tool("profiles_list", json!({"offset": offset, "limit": limit}));
+        assert!(!err, "{result}");
+        for profile in result["profiles"].as_array().unwrap() {
+            assert!(ids.insert(profile["id"].as_i64().unwrap()));
+            names.push(profile["name"].as_str().unwrap().to_owned());
+        }
+    }
+    assert_eq!(names, expected);
+    let (err, result) = mcp.call_tool(
+        "profiles_list",
+        json!({"search": "node-", "offset": 199, "limit": 2}),
+    );
+    assert!(!err, "{result}");
+    assert_eq!(result["count"], 1);
+    assert_eq!(result["profiles"][0]["name"], "Node-199");
+    mcp.close();
+}
+
+#[test]
+fn ui_prefs_update_preserves_private_fields_on_disk() {
+    let ui_dir = tempfile::tempdir().unwrap();
+    let path = ui_dir.path().join("ui.json");
+    let original = json!({
+        "selected": 42,
+        "app_icon": "obsidian-veil",
+        "recent_profile_ids": [42, 7],
+        "last_group": 3,
+        "favorites": [7, 11],
+        "lang": "en",
+        "future_preferences": {
+            "subscription_url": "https://subscription.invalid/private",
+            "history": ["private-history"],
+        }
+    });
+    fs::write(&path, original.to_string()).unwrap();
+    let mut mcp = McpHarness::spawn(&[
+        "--mode",
+        "themes",
+        "--ui-dir",
+        ui_dir.path().to_str().unwrap(),
+    ]);
+    mcp.initialize();
+    for (tool, args) in [
+        ("ui_prefs_get", json!({})),
+        ("ui_prefs_update", json!({"theme_preset": "apple-dark"})),
+        ("theme_apply", json!({"theme_preset": "apple-dark"})),
+    ] {
+        let (err, result) = mcp.call_tool(tool, args);
+        assert!(!err, "{result}");
+        assert_eq!(result["ui_prefs"]["lang"], "en");
+        assert_eq!(result["ui_prefs"]["app_icon"], "obsidian-veil");
+        for key in [
+            "selected",
+            "favorites",
+            "recent_profile_ids",
+            "last_group",
+            "future_preferences",
+        ] {
+            assert!(result["ui_prefs"].get(key).is_none());
+        }
+    }
+    let disk: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(disk["theme_preset"], "apple-dark");
+    for (key, value) in original.as_object().unwrap() {
+        assert_eq!(&disk[key], value);
+    }
     mcp.close();
 }

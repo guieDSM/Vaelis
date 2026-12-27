@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) enum Dialog {
     Server(Box<Picker>),
-    Route(Picker),
+    Route(Box<Picker>),
     Confirm(Confirm),
     Fetch,
     Progress,
@@ -26,7 +26,7 @@ pub(super) enum Dialog {
     Import(Box<transfer::Import>),
     Export(Box<transfer::Export>),
     Move(Vec<Id>, Id, bool),
-    Test(Vec<Id>, dto::TestKind),
+    Test(Vec<Id>, dto::TestKind, String, Option<&'static str>),
     RouteImport(Box<route_import::RouteImport>),
     Exception(Box<exceptions::Exceptions>),
 }
@@ -50,6 +50,7 @@ pub(super) struct Picker {
     index: ProfileIndex,
     focus: bool,
     cursor: Option<usize>,
+    previous_focus: Option<egui::Id>,
 }
 
 impl Default for Picker {
@@ -59,6 +60,7 @@ impl Default for Picker {
             index: ProfileIndex::default(),
             focus: true,
             cursor: None,
+            previous_focus: None,
         }
     }
 }
@@ -99,6 +101,13 @@ impl App {
     }
 
     pub(super) fn modal(&mut self, ctx: &Context) {
+        if let Some(id) = self.catalog.restore_focus.take()
+            && self.dialog.is_none()
+        {
+            ctx.memory_mut(|m| m.request_focus(id));
+        }
+        // Merge confirmed starts even when the catalog page is closed.
+        self.sync_catalog_context();
         // Keep the previous editor and the outstanding request token intact.
         if self.quit_requested {
             let result = egui::Modal::new(egui::Id::new("quit")).show(ctx, |ui| {
@@ -115,13 +124,26 @@ impl App {
         };
         let l = self.prefs.lang;
         let key = self.dialog_id;
+        if let Dialog::Server(picker) = &mut dialog
+            && picker.focus
+        {
+            picker.previous_focus = ctx.memory(|m| m.focused());
+        }
+        let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let asking = self.pause_question.is_some();
         let width: f32 = match &dialog {
             Dialog::Confirm(_) => 394.,
             _ => 492.,
         };
         let compact = ctx.content_rect().height() < 600.;
-        let limits = ctx.content_rect().size() - vec2(104., if compact { 62. } else { 100. });
+        let vertical_margin = if compact && matches!(dialog, Dialog::Exception(_)) {
+            36.
+        } else if compact {
+            62.
+        } else {
+            100.
+        };
+        let limits = ctx.content_rect().size() - vec2(104., vertical_margin);
         let style = ctx.style();
         let rt = crate::design::themes::ThemeRuntime::get(ctx);
         let frame = egui::Frame::window(&style)
@@ -146,7 +168,7 @@ impl App {
                 ui.set_width(width);
                 ui.set_max_height(limits.y);
                 if compact {
-                    ui.spacing_mut().item_spacing.y = 4.;
+                    ui.spacing_mut().item_spacing.y = rt.item_gap[1] * 0.75;
                 }
                 let mut close = false;
                 let busy = self.waiting.is_some();
@@ -156,8 +178,17 @@ impl App {
                     .auto_shrink([false, true])
                     .max_height(
                         (ui.available_height()
-                            - if busy { 26. } else { 0. }
-                            - if self.dialog_issue.is_some() { 42. } else { 0. })
+                            - if busy {
+                                ui.spacing().interact_size.y + ui.spacing().item_spacing.y
+                            } else {
+                                0.
+                            }
+                            - if self.dialog_issue.is_some() {
+                                2. * ui.text_style_height(&egui::TextStyle::Body)
+                                    + ui.spacing().item_spacing.y
+                            } else {
+                                0.
+                            })
                         .max(80.),
                     )
                     .show(ui, |ui| {
@@ -203,6 +234,13 @@ impl App {
             && (self.waiting.is_none() || matches!(dialog, Dialog::Fetch))
             && (out.inner || out.should_close())
         {
+            if let Dialog::Server(picker) = &dialog
+                && let Some(id) = picker.previous_focus
+                && escape
+            {
+                self.catalog.restore_focus = Some(id);
+                ctx.request_repaint();
+            }
             self.dismiss();
         } else {
             self.dialog = Some(dialog);
@@ -272,7 +310,9 @@ impl App {
             Dialog::Import(form) => self.import_editor(ui, form),
             Dialog::Export(form) => self.export_editor(ui, form),
             Dialog::Move(ids, group, copy) => self.move_editor(ui, ids, group, *copy),
-            Dialog::Test(ids, kind) => self.test_editor(ui, ids, kind),
+            Dialog::Test(ids, kind, url_input, url_error) => {
+                self.test_editor(ui, ids, kind, url_input, url_error)
+            }
             Dialog::RouteImport(form) => self.route_import_editor(ui, form),
             Dialog::Exception(form) => self.exception_editor(ui, form),
         }
@@ -299,25 +339,15 @@ impl App {
                 routing::rule_text(l, rule).0,
                 l.delete(),
             ),
-            Confirm::Restart(plan) => {
-                let name = self
-                    .store
-                    .profile(plan.profile_id)
-                    .map(|p| p.name.as_str())
-                    .unwrap_or(l.server());
-                (
-                    l.t("Переподключиться?", "Reconnect?"),
-                    format!(
-                        "{} «{}».",
-                        l.t(
-                            "Текущее соединение прервётся. Для нового подключения выбран сервер",
-                            "The current connection will stop. The selected server is"
-                        ),
-                        name
-                    ),
-                    l.t("Переподключить", "Reconnect"),
+            Confirm::Restart(_) => (
+                l.t("Переподключиться?", "Reconnect?"),
+                l.t(
+                    "Текущее соединение прервётся.",
+                    "The current connection will stop.",
                 )
-            }
+                .into(),
+                l.t("Переподключить", "Reconnect"),
+            ),
             Confirm::Quit => (
                 l.t("Выйти из Vaelis?", "Quit Vaelis?"),
                 {
@@ -420,6 +450,17 @@ impl App {
         };
         c::section(ui, title);
         c::secondary(ui, body);
+        if let Confirm::Restart(plan) = action
+            && let Some(profile) = self.store.profile(plan.profile_id)
+        {
+            c::server_identity(
+                ui,
+                &profile.label(l),
+                l,
+                self.store.group(profile.group).map(|g| g.name.as_str()),
+                c::server_high_contrast(&self.prefs.theme_preset),
+            );
+        }
         match dialog_buttons(
             ui,
             l,
@@ -473,6 +514,29 @@ impl App {
             _ => false,
         }
     }
+    pub(super) fn quick_server(&mut self, ctx: &Context, id: Id, connect: bool) {
+        if !self.store.link.ready()
+            || !self
+                .store
+                .profile(id)
+                .is_some_and(|p| self.store.group(p.group).is_some_and(|g| !g.archived))
+        {
+            return;
+        }
+        let plan = Start {
+            profile_id: id,
+            ..self.current_plan()
+        };
+        if !connect {
+            self.store.link.selected = Some(id);
+            self.store.link.desired.profile_id = id;
+        } else if !self.store.link.running() {
+            self.request_start(plan);
+        } else if self.store.link.runtime.profile_id != Some(id) {
+            self.set_plan(ctx, plan);
+        }
+    }
+
     fn picker(&mut self, ui: &mut Ui, picker: &mut Picker, server: bool) -> bool {
         let l = self.prefs.lang;
         let p = Palette::get(ui);
@@ -483,6 +547,7 @@ impl App {
         };
         let mut close = dialog_header(ui, l, label);
         let width = ui.available_width();
+
         let search = c::search(
             ui,
             l,
@@ -498,8 +563,38 @@ impl App {
         if search.changed() {
             picker.cursor = None;
         }
+        self.catalog.refresh_groups(&self.store);
+        let groups = &self.catalog.groups;
+        let hc = c::server_high_contrast(&self.prefs.theme_preset);
+        let rt = crate::design::themes::ThemeRuntime::get(ui.ctx());
+        let row_height = if server {
+            rt.server_height(hc)
+        } else {
+            rt.pair_height()
+        };
         let route_indices = if server {
-            picker.index.update(&self.store.profiles, &picker.filter);
+            if picker.index.update(
+                &self.store.profiles,
+                &picker.filter,
+                groups,
+                &self.catalog.archived_groups,
+            ) {
+                let context = self.catalog.filter.group.or(self.prefs.last_subscription);
+                let recent = &self.store.recent_profile_ids;
+                picker.index.rows.sort_by_key(|&i| {
+                    let p = &self.store.profiles[i];
+                    if p.favorite {
+                        0
+                    } else if recent.contains(&p.id) {
+                        1
+                    } else if Some(p.group) == context {
+                        2
+                    } else {
+                        3
+                    }
+                });
+                picker.cursor = None;
+            }
             Vec::new()
         } else {
             let q = picker.filter.text.to_lowercase();
@@ -521,6 +616,8 @@ impl App {
         } else {
             self.store.link.desired.route_id
         };
+        let mut inspect = None;
+        let mut connect = false;
         let mut choose = None;
         if rows.is_empty() {
             c::empty(
@@ -552,9 +649,9 @@ impl App {
                 && (search.has_focus() || search.lost_focus());
             let mut scroll = ScrollArea::vertical()
                 .id_salt("quick")
-                .max_height((ui.ctx().content_rect().height() - 238.).clamp(150., 306.))
+                .max_height(ui.available_height().clamp(row_height, 306.))
                 .auto_shrink([false, true]);
-            let stride = 46. + ui.spacing().item_spacing.y;
+            let stride = row_height + ui.spacing().item_spacing.y;
             if step != 0 {
                 scroll = scroll.vertical_scroll_offset(
                     picker.cursor.unwrap_or_default().saturating_sub(2) as f32 * stride,
@@ -564,6 +661,7 @@ impl App {
                 scroll = scroll.vertical_scroll_offset(0.);
             }
             if enter {
+                connect = server;
                 let i = rows[picker.cursor.unwrap_or_default().min(rows.len() - 1)];
                 choose = Some(if server {
                     self.store.profiles[i].id
@@ -571,22 +669,55 @@ impl App {
                     self.store.routes[i].id
                 });
             }
-            scroll.show_rows(ui, 46., rows.len(), |ui, range| {
+            scroll.show_rows(ui, row_height, rows.len(), |ui, range| {
                 for n in range {
                     let i = rows[n];
-                    let (id, name, description, value) = if server {
+                    if server {
                         let profile = &self.store.profiles[i];
-                        (
-                            profile.id,
-                            profile.name.as_str(),
-                            format!(
-                                "{}   ·   {}",
-                                profile.protocol.to_uppercase(),
-                                profile.endpoint()
-                            ),
-                            l.latency(profile.latency, profile.unavailable),
-                        )
-                    } else {
+                        let label = profile.label(l);
+                        let group = groups.get(&profile.group).map(String::as_str);
+                        let ping = l.latency(profile.latency, profile.unavailable);
+                        let (rect, r) = ui.allocate_exact_size(
+                            vec2(ui.available_width(), row_height),
+                            Sense::click(),
+                        );
+                        let selected = current == Some(profile.id);
+                        r.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::WidgetType::SelectableLabel,
+                                true,
+                                selected,
+                                format!(
+                                    "{} {} {ping}",
+                                    label.short_label,
+                                    group.unwrap_or_default()
+                                ),
+                            )
+                        });
+                        c::row_background(ui, &r, picker.cursor.unwrap_or_default() == n);
+                        let area = c::column(rect, 8., (rect.width() - 90.).max(40.));
+                        let mut identity = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(area)
+                                .layout(egui::Layout::top_down(Align::Min)),
+                        );
+                        identity.set_clip_rect(ui.clip_rect().intersect(area));
+                        c::server_identity(&mut identity, &label, l, group, hc);
+                        c::clipped(
+                            ui,
+                            c::column(rect, rect.width() - 78., 72.),
+                            &ping,
+                            body(rt.body_size),
+                            p.subtle,
+                            Align::RIGHT,
+                        );
+                        if r.clicked() {
+                            inspect = Some((profile.id, profile.group));
+                        }
+
+                        continue;
+                    }
+                    let (id, name, description, value) = {
                         let route = &self.store.routes[i];
                         (
                             route.id,
@@ -599,8 +730,10 @@ impl App {
                             },
                         )
                     };
-                    let (rect, r) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 46.), Sense::click());
+                    let (rect, r) = ui.allocate_exact_size(
+                        vec2(ui.available_width(), row_height),
+                        Sense::click(),
+                    );
                     r.widget_info(|| {
                         egui::WidgetInfo::selected(
                             egui::WidgetType::SelectableLabel,
@@ -620,29 +753,16 @@ impl App {
                         );
                     }
                     let mut text = rect.shrink2(vec2(33., 0.));
-                    text.max.x -= 82.;
+                    let value_width = (100. * rt.scale).min(rect.width() * 0.4);
+                    text.max.x = rect.right() - value_width - 16.;
+                    c::pair(ui, text, name, &description, false);
                     c::clipped(
                         ui,
-                        text.translate(vec2(0., -9.)),
-                        name,
-                        medium(size::LABEL),
-                        p.text,
-                        Align::LEFT,
-                    );
-                    c::clipped(
-                        ui,
-                        text.translate(vec2(0., 10.)),
-                        &description,
-                        body(size::CAPTION),
+                        c::column(rect, rect.width() - value_width - 12., value_width),
+                        &value,
+                        body(rt.body_size),
                         p.subtle,
-                        Align::LEFT,
-                    );
-                    ui.painter().text(
-                        pos2(rect.right() - 12., rect.center().y),
-                        Align2::RIGHT_CENTER,
-                        value,
-                        body(size::BODY),
-                        p.subtle,
+                        Align::RIGHT,
                     );
                     if r.clicked() {
                         choose = Some(id);
@@ -650,7 +770,25 @@ impl App {
                 }
             });
         }
+        if let Some((id, group)) = inspect {
+            self.reveal_server(id, group);
+            return true;
+        }
         c::rule(ui);
+        if server && let Some(&i) = rows.get(picker.cursor.unwrap_or_default()) {
+            let id = self.store.profiles[i].id;
+            ui.horizontal_wrapped(|ui| {
+                ui.add_enabled_ui(self.store.link.ready(), |ui| {
+                    if c::primary(ui, l.connect(), icon::POWER).clicked() {
+                        choose = Some(id);
+                        connect = true;
+                    }
+                    if c::quiet(ui, l.t("Только выбрать", "Select only")).clicked() {
+                        choose = Some(id);
+                    }
+                });
+            });
+        }
         if c::quiet(
             ui,
             if server {
@@ -661,17 +799,19 @@ impl App {
         )
         .clicked()
         {
+            if server {
+                self.catalog.filter = Filter::default();
+                self.catalog.selection.clear();
+            }
             self.go(if server { Page::Profiles } else { Page::Routes });
             close = true;
         }
         if let Some(id) = choose {
-            if Some(id) != current {
+            if server {
+                self.quick_server(ui.ctx(), id, connect);
+            } else if Some(id) != current {
                 let mut plan = self.current_plan();
-                if server {
-                    plan.profile_id = id;
-                } else {
-                    plan.route_id = Some(id);
-                }
+                plan.route_id = Some(id);
                 self.set_plan(ui.ctx(), plan);
             }
             close = true;

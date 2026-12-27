@@ -533,7 +533,7 @@ pub const BUILTIN_THEMES: [BuiltinTheme; 14] = [
             primary: rgb(0x3b6ea5),
             on_primary: rgb(0xfefeff),
             hovered: rgb(0x475063),
-            pressed: rgb(0x505b70),
+            pressed: rgb(0x4a556a),
             selected: rgb(0x30495e),
             positive: rgb(0xa3d99b),
             positive_bg: rgb(0x2c4738),
@@ -542,7 +542,7 @@ pub const BUILTIN_THEMES: [BuiltinTheme; 14] = [
             danger: rgb(0xa83b46),
             up: rgb(0x8fbcbb),
             down: rgb(0x88c0d0),
-            track: rgb(0x6d788f),
+            track: rgb(0x828da4),
             knob: rgb(0xfefefe),
             shadow: Color32::from_black_alpha(84),
         },
@@ -599,7 +599,7 @@ pub const BUILTIN_THEMES: [BuiltinTheme; 14] = [
             primary: rgb(0x3366cc),
             on_primary: rgb(0xfefeff),
             hovered: rgb(0x404258),
-            pressed: rgb(0x4c4f69),
+            pressed: rgb(0x4b4e68),
             selected: rgb(0x273558),
             positive: rgb(0xa6e3a1),
             positive_bg: rgb(0x213d2e),
@@ -608,7 +608,7 @@ pub const BUILTIN_THEMES: [BuiltinTheme; 14] = [
             danger: rgb(0xb82e52),
             up: rgb(0x94e2d5),
             down: rgb(0x89b4fa),
-            track: rgb(0x6c7086),
+            track: rgb(0x777b91),
             knob: rgb(0xf5f7ff),
             shadow: Color32::from_black_alpha(96),
         },
@@ -698,7 +698,7 @@ pub const BUILTIN_THEMES: [BuiltinTheme; 14] = [
             primary: rgb(0x1b6399),
             on_primary: rgb(0xfffdf7),
             hovered: rgb(0xe6dec9),
-            pressed: rgb(0xd9cfb6),
+            pressed: rgb(0xe1d7be),
             selected: rgb(0xd7e4ea),
             positive: rgb(0x3d6600),
             positive_bg: rgb(0xe1ecc9),
@@ -731,7 +731,7 @@ pub const BUILTIN_THEMES: [BuiltinTheme; 14] = [
             primary: rgb(0x003d99),
             on_primary: rgb(0xffffff),
             hovered: rgb(0xe5e7eb),
-            pressed: rgb(0xd1d5db),
+            pressed: rgb(0xd6dae0),
             selected: rgb(0xdbeafe),
             positive: rgb(0x0a4f2d),
             positive_bg: rgb(0xdcfce7),
@@ -806,7 +806,7 @@ pub const BUILTIN_THEMES: [BuiltinTheme; 14] = [
             danger: rgb(0xb92c38),
             up: rgb(0xd4d4d8),
             down: rgb(0xa1a1aa),
-            track: rgb(0x52525b),
+            track: rgb(0x606069),
             knob: rgb(0xf4f4f5),
             shadow: Color32::from_black_alpha(112),
         },
@@ -1425,6 +1425,18 @@ mod tests {
                             theme.id
                         ));
                     }
+                }
+            }
+            for (pair, fg, bg, minimum) in [
+                ("subtle/selected", p.subtle, p.selected, threshold),
+                ("subtle/pressed", p.subtle, p.pressed, threshold),
+                ("tint/pressed", p.tint, p.pressed, threshold),
+                ("track/panel", p.track, p.panel, 3.0),
+                ("knob/track", p.knob, p.track, 3.0),
+            ] {
+                let ratio = contrast(fg, bg);
+                if ratio < minimum {
+                    failures.push(format!("{}: {pair} = {ratio:.2} < {minimum}", theme.id));
                 }
             }
             let primary_ratio = contrast(p.on_primary, p.primary);

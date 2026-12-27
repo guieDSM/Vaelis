@@ -23,7 +23,7 @@ impl View {
 pub(in crate::app) struct Inspector {
     id: Id,
     view: View,
-    rows: Vec<(Id, String, String)>,
+    rows: Vec<(Id, String)>,
     selection: Option<dto::Selection>,
     pin: Option<Id>,
     built: usize,
@@ -50,12 +50,6 @@ impl App {
             return;
         };
         form.rows.clear();
-        let name = |id| {
-            self.store
-                .profile(id)
-                .map(|p| p.name.clone())
-                .unwrap_or_else(|| format!("#{id}"))
-        };
         match reply {
             Reply::SelectorPlan(plan) => {
                 let times = plan
@@ -76,8 +70,7 @@ impl App {
                     } else {
                         l.t("В резерве", "Reserve")
                     };
-                    form.rows
-                        .push((id, name(id), format!("{state}   ·   {latency}")));
+                    form.rows.push((id, format!("{state}   ·   {latency}")));
                 }
                 for rejected in plan.rejected {
                     use dto::SkipReason::*;
@@ -89,7 +82,10 @@ impl App {
                         Unavailable => l.t("Нет ответа", "No reply"),
                         PoolLimit => l.t("Превышен лимит кандидатов", "Candidate limit reached"),
                     };
-                    form.rows.push((rejected.id, name(rejected.id), why.into()));
+                    form.rows.push((
+                        rejected.id,
+                        format!("{} · {why}", l.t("Исключён", "Excluded")),
+                    ));
                 }
             }
             Reply::SelectorHistory(mut entries) => {
@@ -103,7 +99,7 @@ impl App {
                         e.fails,
                         backups::date(e.last)
                     );
-                    form.rows.push((e.id, e.name, stats));
+                    form.rows.push((e.id, stats));
                 }
             }
             Reply::Selection(s) => {
@@ -122,7 +118,7 @@ impl App {
                         if s.active_id == Some(id) {
                             status.push_str(l.t("   ·   Используется", "   ·   Active"));
                         }
-                        form.rows.push((id, name(id), status));
+                        form.rows.push((id, status));
                     }
                 }
                 form.selection = Some(s);
@@ -137,7 +133,8 @@ impl App {
         if dialog_header(ui, l, l.t("Автовыбор сервера", "Server selection")) {
             return true;
         }
-        c::caption(ui, self.server_name(f.id));
+        let (name, raw) = profile_reference(l, &self.store, f.id);
+        c::caption(ui, name).on_hover_text(raw);
         let running = self.store.link.phase == Phase::Online
             && self.store.link.runtime.profile_id == Some(f.id);
         let old = f.view;
@@ -181,14 +178,32 @@ impl App {
             );
         }
         if let Some(s) = &f.selection {
-            let mut choices = vec![(None, l.t("Автоматически", "Automatic"))];
+            for (id, label) in [
+                (s.active_id, l.t("Фактический участник", "Active member")),
+                (s.pinned_id, l.t("Закреплённый участник", "Pinned member")),
+            ] {
+                if let Some(id) = id {
+                    let (name, raw) = profile_reference(l, &self.store, id);
+                    c::caption(ui, format!("{label} · {name}")).on_hover_text(raw);
+                }
+            }
+            c::field_label(ui, l.t("Закрепить участника", "Pin member"));
+            let mut choices = vec![(
+                None,
+                (l.t("Автоматически", "Automatic").into(), String::new()),
+            )];
             choices.extend(
                 f.rows
                     .iter()
-                    .map(|(id, name, _)| (Some(*id), name.as_str())),
+                    .map(|(id, _)| (Some(*id), profile_reference(l, &self.store, *id))),
             );
+            if let Some(id) = f.pin
+                && !choices.iter().any(|(value, _)| *value == Some(id))
+            {
+                choices.push((Some(id), profile_reference(l, &self.store, id)));
+            }
             c::line(ui, 38., |ui| {
-                c::combo(
+                reference_combo(
                     ui,
                     "pinned",
                     &mut f.pin,
@@ -224,15 +239,16 @@ impl App {
                 .max_height((ui.available_height() - 58.).clamp(124., 350.))
                 .show_rows(ui, 42., f.rows.len(), |ui, range| {
                     for i in range {
-                        let (id, name, details) = &f.rows[i];
+                        let (id, details) = &f.rows[i];
+                        let (name, raw) = profile_reference(l, &self.store, *id);
                         let selected = f
                             .selection
                             .as_ref()
                             .is_some_and(|s| s.active_id == Some(*id));
                         let (area, r) =
                             ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::hover());
-                        c::pair(ui, area, name, details, selected);
-                        r.on_hover_text(format!("{name}  #{id}\n{details}"));
+                        c::pair(ui, area, &name, details, selected);
+                        r.on_hover_text(format!("{name}  #{id}\n{raw}\n{details}"));
                     }
                 });
         }

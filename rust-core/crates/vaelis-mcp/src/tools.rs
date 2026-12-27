@@ -169,23 +169,25 @@ pub fn list_tools() -> Value {
         ),
         tool_def(
             "profile_test",
-            "Run a safe latency/reachability probe ('tcp' or 'url') for up to 32 profile IDs and optionally inspect an AutoSelector plan.",
+            "Inspect an AutoSelector plan by passing selector_profile_id alone. Pass ids in full mode to run active TCP or URL probes. Probes can persist measurements. URL tests leave unavailable profiles in the catalog.",
             json!({
                 "type": "object",
                 "properties": {
                     "ids": {
                         "type": "array",
                         "items": { "type": "integer", "minimum": 0 },
-                        "maxItems": 32
+                        "minItems": 1,
+                        "maxItems": 32,
+                        "description": "Active probe targets. Supplying this field requires full mode."
                     },
                     "kind": { "type": "string", "enum": ["tcp", "url"], "default": "tcp" },
-                    "selector_profile_id": { "type": "integer", "minimum": 0 },
-                    "timeout_secs": { "type": "integer", "minimum": 2, "maximum": 45, "default": 15 }
+                    "selector_profile_id": { "type": "integer", "minimum": 0, "description": "AutoSelector profile whose stored ranking plan is inspected." },
+                    "timeout_secs": { "type": "integer", "minimum": 2, "maximum": 45, "default": 15, "description": "Maximum wait for job completion. A timeout does not confirm cancellation." }
                 },
                 "additionalProperties": false
             }),
-            true,
-            false
+            false,
+            true
         ),
         tool_def(
             "config_validate",
@@ -615,7 +617,12 @@ pub fn execute_tool(
         "logs_tail" => handle_logs_tail(&args, core),
         "route_explain" => handle_route_explain(&args, core),
         "traffic_stats" => handle_traffic_stats(&args, core),
-        "profile_test" => handle_profile_test(&args, core),
+        "profile_test" => {
+            if args.contains_key("ids") {
+                require_core_write(mode, name)?;
+            }
+            handle_profile_test(&args, core)
+        }
         "config_validate" => handle_config_validate(&args, core),
 
         // Control
@@ -728,7 +735,7 @@ pub fn build_diagnostics_snapshot(
     themes: &ThemeStore,
     mode: AccessMode,
 ) -> Value {
-    let ui_prefs = themes.read_ui_prefs().ok();
+    let ui_prefs = themes.read_public_ui_prefs().ok();
     let custom_theme_count = themes.list_custom().map(|v| v.len()).unwrap_or(0);
     let mut snapshot = json!({
         "mcp_version": env!("CARGO_PKG_VERSION"),
@@ -958,18 +965,10 @@ fn handle_profile_test(
     args: &Map<String, Value>,
     core: &mut CoreBridge,
 ) -> Result<Value, ToolError> {
-    let mut out = Map::new();
-    if let Some(sel_id) = args.get("selector_profile_id").and_then(Value::as_i64) {
-        let Reply::SelectorPlan(plan) = core
-            .call(Command::SelectorPlan { profile_id: sel_id })
-            .map_err(ToolError::from_bridge)?
-        else {
-            return Err(ToolError::invalid("unexpected reply to selector_plan"));
-        };
-        out.insert("selector_plan".into(), json!(plan));
-    }
-
-    if let Some(ids_val) = args.get("ids").and_then(Value::as_array) {
+    let probe = if let Some(value) = args.get("ids") {
+        let ids_val = value
+            .as_array()
+            .ok_or_else(|| ToolError::invalid("ids must be an array"))?;
         if ids_val.is_empty() || ids_val.len() > 32 {
             return Err(ToolError::invalid(
                 "ids must contain between 1 and 32 profile IDs",
@@ -997,6 +996,23 @@ fn handle_profile_test(
             .unwrap_or(15)
             .clamp(2, 45);
 
+        Some((ids, kind, timeout_secs))
+    } else {
+        None
+    };
+
+    let mut out = Map::new();
+    if let Some(sel_id) = args.get("selector_profile_id").and_then(Value::as_i64) {
+        let Reply::SelectorPlan(plan) = core
+            .call(Command::SelectorPlan { profile_id: sel_id })
+            .map_err(ToolError::from_bridge)?
+        else {
+            return Err(ToolError::invalid("unexpected reply to selector_plan"));
+        };
+        out.insert("selector_plan".into(), json!(plan));
+    }
+
+    if let Some((ids, kind, timeout_secs)) = probe {
         let Reply::Job(job_id) = core
             .call(Command::Test {
                 ids,
@@ -1007,13 +1023,16 @@ fn handle_profile_test(
         else {
             return Err(ToolError::invalid("unexpected reply to test"));
         };
-        let (results, error) = core
+        let (results, error, changes) = core
             .wait_test_job(job_id, Duration::from_secs(timeout_secs))
             .map_err(ToolError::from_bridge)?;
         out.insert("job_id".into(), json!(job_id));
         out.insert("kind".into(), json!(kind));
         out.insert("results".into(), json!(results));
         out.insert("error".into(), json!(error));
+        if let Some(changes) = changes {
+            out.insert("changes".into(), json!(changes));
+        }
     } else if !out.contains_key("selector_plan") {
         return Err(ToolError::invalid(
             "provide either 'ids' (profile IDs to test) or 'selector_profile_id'",
@@ -1084,15 +1103,15 @@ fn handle_profiles_list(
     let search = args
         .get("search")
         .and_then(Value::as_str)
-        .map(str::to_ascii_lowercase);
-    let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as u32;
+        .map(str::to_lowercase);
+    let mut remaining_offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0);
     let limit = args
         .get("limit")
         .and_then(Value::as_u64)
         .unwrap_or(50)
         .clamp(1, 200) as u16;
 
-    let group_ids: Vec<i64> = if let Some(gid) = args.get("group_id").and_then(Value::as_i64) {
+    let mut group_ids: Vec<i64> = if let Some(gid) = args.get("group_id").and_then(Value::as_i64) {
         vec![gid]
     } else {
         let Reply::Groups(groups) = core
@@ -1104,46 +1123,59 @@ fn handle_profiles_list(
         groups.into_iter().map(|g| g.id).collect()
     };
 
-    let mut all = Vec::new();
-    for gid in group_ids {
-        let Reply::Profiles(profiles) = core
-            .call(Command::Profiles {
-                group_id: gid,
-                offset: if search.is_some() { 0 } else { offset },
-                limit: if search.is_some() { 200 } else { limit },
-            })
-            .map_err(ToolError::from_bridge)?
-        else {
-            return Err(ToolError::invalid("unexpected reply to profiles"));
-        };
-        for p in profiles {
-            if let Some(ref q) = search {
-                let name_match = p.name.to_ascii_lowercase().contains(q);
-                let host_match = p
-                    .server
-                    .as_deref()
-                    .is_some_and(|s| s.to_ascii_lowercase().contains(q));
-                let kind_match = p.kind.as_str().contains(q);
-                if !name_match && !host_match && !kind_match {
+    group_ids.sort_unstable();
+    const PAGE_SIZE: u16 = 200;
+    let mut items = Vec::with_capacity(usize::from(limit));
+    'groups: for gid in group_ids {
+        let mut group_offset = 0u32;
+        loop {
+            let Reply::Profiles(profiles) = core
+                .call(Command::Profiles {
+                    group_id: gid,
+                    offset: group_offset,
+                    limit: PAGE_SIZE,
+                })
+                .map_err(ToolError::from_bridge)?
+            else {
+                return Err(ToolError::invalid("unexpected reply to profiles"));
+            };
+            let last_page = profiles.len() < usize::from(PAGE_SIZE);
+            for p in profiles {
+                if let Some(q) = &search
+                    && !p.name.to_lowercase().contains(q)
+                    && !p
+                        .server
+                        .as_deref()
+                        .is_some_and(|s| s.to_lowercase().contains(q))
+                    && !p
+                        .country
+                        .as_deref()
+                        .is_some_and(|s| s.to_lowercase().contains(q))
+                    && !p.kind.as_str().contains(q)
+                {
                     continue;
                 }
+                if remaining_offset > 0 {
+                    remaining_offset -= 1;
+                    continue;
+                }
+                items.push(redact_profile_info(&p));
+                if items.len() == usize::from(limit) {
+                    break 'groups;
+                }
             }
-            all.push(redact_profile_info(&p));
+            if last_page {
+                break;
+            }
+            group_offset = group_offset
+                .checked_add(u32::from(PAGE_SIZE))
+                .ok_or_else(|| ToolError::invalid("profile group offset exceeds IPC range"))?;
         }
     }
 
-    let sliced: Vec<Value> = if search.is_some() {
-        all.into_iter()
-            .skip(offset as usize)
-            .take(limit as usize)
-            .collect()
-    } else {
-        all.into_iter().take(limit as usize).collect()
-    };
-
     Ok(json!({
-        "count": sliced.len(),
-        "profiles": sliced,
+        "count": items.len(),
+        "profiles": items,
     }))
 }
 
@@ -1608,7 +1640,7 @@ pub fn build_themes_list(themes: &ThemeStore) -> Result<Value, ToolError> {
         .list_custom()
         .map_err(|e| ToolError::from_model(e, "list custom themes"))?;
     let prefs = themes
-        .read_ui_prefs()
+        .read_public_ui_prefs()
         .map_err(|e| ToolError::from_model(e, "read ui.json"))?;
     Ok(json!({
         "ui_dir": themes.ui_dir().display().to_string(),
@@ -1809,7 +1841,7 @@ fn handle_theme_apply(args: &Map<String, Value>, themes: &ThemeStore) -> Result<
 
 fn handle_ui_prefs_get(themes: &ThemeStore) -> Result<Value, ToolError> {
     let prefs = themes
-        .read_ui_prefs()
+        .read_public_ui_prefs()
         .map_err(|e| ToolError::from_model(e, "read ui.json"))?;
     Ok(json!({
         "file": themes.prefs_path().display().to_string(),

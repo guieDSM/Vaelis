@@ -226,20 +226,34 @@ impl Inspector {
 impl App {
     fn target_combo(&self, ui: &mut Ui, value: &mut dto::Target, label: &str) {
         let l = self.prefs.lang;
-        let mut options = vec![
-            (dto::Target::PROXY, l.outbound("proxy")),
-            (dto::Target::DIRECT, l.outbound("direct")),
-            (dto::Target::BLOCK, l.outbound("block")),
-            (dto::Target::WARP, "WARP"),
-        ];
-        options.extend(
+        let mut options = [
+            dto::Target::PROXY,
+            dto::Target::DIRECT,
+            dto::Target::BLOCK,
+            dto::Target::WARP,
+        ]
+        .into_iter()
+        .chain(
             self.store
                 .profiles
                 .iter()
-                .map(|p| (dto::Target::Profile(p.id), p.name.as_str())),
-        );
+                .map(|p| dto::Target::Profile(p.id)),
+        )
+        .map(|target| {
+            (
+                target,
+                super::routing::target_reference(l, &self.store, target),
+            )
+        })
+        .collect::<Vec<_>>();
+        if !options.iter().any(|(target, _)| target == value) {
+            options.push((
+                *value,
+                super::routing::target_reference(l, &self.store, *value),
+            ));
+        }
         c::field_label(ui, label);
-        c::combo(ui, "outbound", value, &options, ui.available_width());
+        super::selector::reference_combo(ui, "outbound", value, &options, ui.available_width());
     }
 
     pub(super) fn route_editor(&mut self, ui: &mut Ui, form: &mut RouteForm) -> bool {
@@ -700,8 +714,16 @@ impl App {
         if let Some(result) = &form.result {
             ui.add_space(6.);
             c::rule(ui);
-            let label = outcome(l, &self.store, result.action, result.target);
-            c::section(ui, &label);
+            if !result.conditional.is_empty() {
+                ui.label(l.t(
+                    "Предварительная оценка (локально)",
+                    "Preliminary estimate (local)",
+                ));
+            }
+            let (label, raw) = outcome(l, &self.store, result.action, result.target);
+            ui.scope(|ui| c::section(ui, &label))
+                .response
+                .on_hover_text(raw);
             if let Some(n) = result.index {
                 let name = self
                     .route_view
@@ -711,7 +733,14 @@ impl App {
                     .unwrap_or_default();
                 c::secondary(
                     ui,
-                    format!("{} {}   ·   {name}", l.t("Правило", "Rule"), n + 1),
+                    format!(
+                        "{} {}   ·   {name}",
+                        l.t(
+                            "Первое совпадение по введённым данным · правило",
+                            "First match for the supplied data · rule"
+                        ),
+                        n + 1
+                    ),
                 );
             } else if result.target.is_some() {
                 c::secondary(ui, l.t("Выход по умолчанию", "Default outbound"));
@@ -728,21 +757,17 @@ impl App {
                     format!(
                         "{}  {indexes}",
                         l.t(
-                            "Не хватает данных для проверки правил",
-                            "Missing context for rules"
+                            "Могут сработать раньше при наличии дополнительных данных:",
+                            "Could match earlier with additional context:"
                         )
                     ),
                 );
             }
-        } else {
-            c::caption(
-                ui,
-                l.t(
-                    "Ядро проверит условия без подключения к сайту.",
-                    "The core checks the rules without visiting the site.",
-                ),
-            );
         }
+        c::caption(ui, l.t(
+            "Локальная проверка использует введённые данные. DNS-запросы и подключения не выполняются.",
+            "The local check uses the supplied data. It makes no DNS queries or connections.",
+        ));
         false
     }
 }

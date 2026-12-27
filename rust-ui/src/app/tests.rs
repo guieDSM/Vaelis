@@ -246,12 +246,13 @@ fn custom_icon_file_reloads_on_show_without_changing_preferences() {
 
     w.app.hidden.set(false);
     let output = w.frame(vec![]);
-    let expected = eframe::icon_data::from_png_bytes(replacement).unwrap();
+    let expected =
+        platform::logo_rgba(active_logo_variant(&w.ctx, &w.app.prefs), replacement).into_raw();
     assert!(
         output.viewport_output[&egui::ViewportId::ROOT]
             .commands
             .iter()
-            .any(|cmd| matches!(cmd, Window::Icon(Some(icon)) if icon.rgba == expected.rgba))
+            .any(|cmd| matches!(cmd, Window::Icon(Some(icon)) if icon.rgba == expected))
     );
     assert_eq!(w.app.custom_icon.as_deref(), Some(replacement));
     assert_eq!(w.app.custom_icon_thumb.as_ref().unwrap().size(), [96, 96]);
@@ -265,12 +266,16 @@ fn custom_icon_file_reloads_on_show_without_changing_preferences() {
     app_icon::delete_custom_icon(dir.path()).unwrap();
     w.viewport_focused = Some(true);
     let output = w.frame(vec![]);
-    let default = eframe::icon_data::from_png_bytes(app_icon::DEFAULT_PNG).unwrap();
+    let default = platform::logo_rgba(
+        active_logo_variant(&w.ctx, &w.app.prefs),
+        app_icon::DEFAULT_PNG,
+    )
+    .into_raw();
     assert!(
         output.viewport_output[&egui::ViewportId::ROOT]
             .commands
             .iter()
-            .any(|cmd| matches!(cmd, Window::Icon(Some(icon)) if icon.rgba == default.rgba))
+            .any(|cmd| matches!(cmd, Window::Icon(Some(icon)) if icon.rgba == default))
     );
     assert!(w.app.custom_icon.is_none());
     assert!(w.app.custom_icon_thumb.is_none());
@@ -350,19 +355,30 @@ fn keyboard_navigation_and_picker_use_current_snapshot() {
     let mut w = WindowTest::new("--mock");
     w.key(Key::Num2, Modifiers::COMMAND);
     assert!(w.app.page == Page::Profiles);
+    w.app.catalog.filter = Filter::default();
     w.key(Key::F, Modifiers::COMMAND);
-    w.frame(vec![Input::Text("Riga".into())]);
+    w.frame(vec![Input::Text("London".into())]);
     assert_eq!(w.app.catalog.index.rows.len(), 1);
     w.key(Key::Num1, Modifiers::COMMAND);
     w.key(Key::K, Modifiers::COMMAND);
     assert!(matches!(w.app.dialog, Some(Dialog::Server(_))));
-    w.frame(vec![Input::Text("Helsinki".into())]);
+    w.frame(vec![Input::Text("Stockholm".into())]);
+    w.text("No matches");
     w.key(Key::Enter, Modifiers::NONE);
+    assert!(matches!(w.app.dialog, Some(Dialog::Server(_))));
+    w.key(Key::Escape, Modifiers::NONE);
+    w.key(Key::K, Modifiers::COMMAND);
+    w.frame(vec![Input::Text("London".into())]);
+    w.click("Select only");
     assert!(w.app.dialog.is_none());
-    assert_eq!(w.app.store.current().unwrap().name, "Helsinki");
+    assert_eq!(w.app.store.current().unwrap().name, "London");
     assert_eq!(w.app.store.link.phase, Phase::Idle);
-    w.click("Connect");
+    assert!(w.app.store.recent_profile_ids.is_empty());
+    w.key(Key::K, Modifiers::COMMAND);
+    w.frame(vec![Input::Text("London".into())]);
+    w.key(Key::Enter, Modifiers::NONE);
     w.until(|a| a.store.link.phase == Phase::Online);
+    assert_eq!(w.app.store.recent_profile_ids, [7]);
     w.text("Connected");
     w.key(Key::E, Modifiers::COMMAND);
     assert!(matches!(w.app.dialog, Some(Dialog::Exception(_))));
@@ -388,14 +404,14 @@ fn compact_exception_keeps_confirmation_visible_and_can_cancel_restart() {
     // frame can click the disabled button while the reply is still in flight.
     w.frame(vec![]);
     w.until(|a| !a.store.pending(Purpose::Coverage(1)));
-    w.click("Добавить");
+    w.click(Lang::Ru.add());
     assert!(w.app.pause_question.is_some());
     w.click("Отмена");
     assert!(w.app.pause_question.is_none());
     assert!(matches!(w.app.dialog, Some(Dialog::Exception(_))));
     assert_eq!(w.app.store.link.phase, Phase::Online);
     assert!(!w.app.store.pending(Purpose::Pause));
-    w.click("Добавить");
+    w.click(Lang::Ru.add());
     w.click("Сохранить и переподключиться");
     w.until(|a| a.dialog.is_none() && a.store.link.phase == Phase::Online && !a.store.loading());
     assert!(w.app.store.issue.is_none());
@@ -450,6 +466,8 @@ fn selecting_all_after_catalog_shrinks_does_not_reuse_indexes() {
     let mut w = WindowTest::new("--mock");
     w.app.go(Page::Profiles);
     w.frame(vec![]);
+    w.app.catalog.filter = Filter::default();
+    w.frame(vec![]);
     assert!(w.app.catalog.index.rows.len() > 5);
     w.app.store.profiles = Default::default();
     w.key(Key::A, Modifiers::COMMAND);
@@ -460,14 +478,24 @@ fn selecting_all_after_catalog_shrinks_does_not_reuse_indexes() {
 fn group_menu_uses_the_selected_id() {
     let mut w = WindowTest::new("--mock");
     w.app.go(Page::Profiles);
-    let group_menu = w.text("All groups");
-    w.click_at(group_menu);
-    w.click("Baltic");
+    w.size = vec2(1280., 820.);
+    let _ = w.frame(vec![]);
+    let output = w.frame(vec![]);
+    let title = output
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text().contains("monkvpn · 9") => {
+                Some(t.galley.text().to_owned())
+            }
+            _ => None,
+        })
+        .unwrap();
+    w.click(&title);
     assert_eq!(w.app.catalog.filter.group, Some(3));
-    assert_eq!(w.app.catalog.index.rows.len(), 3);
-    w.click_at(group_menu);
-    w.click("All groups");
-    assert_eq!(w.app.catalog.index.rows.len(), 12);
+    assert_eq!(w.app.catalog.index.rows.len(), 9);
+    w.click("All");
+    assert_eq!(w.app.catalog.index.rows.len(), 25);
 }
 
 #[test]
@@ -475,6 +503,9 @@ fn automatic_choice_and_pinned_server_round_trip() {
     let mut w = WindowTest::new("--mock");
     let mut profile = crate::forms::ProfileForm::new(2, dto::Protocol::Autoselector);
     profile.name = "Automatic north".into();
+    if let Some(crate::forms::Composite::Selector(options)) = &mut profile.composite {
+        options.name_filter = "^(Auto |Auto 2 |🇪🇺 🤖 AI)".into();
+    }
     w.app.fetch(
         Op::SaveProfile {
             id: None,
@@ -483,43 +514,45 @@ fn automatic_choice_and_pinned_server_round_trip() {
         },
         Purpose::SaveProfile,
     );
-    w.until(|a| a.dialog.is_none() && a.store.profiles.len() == 13);
+    w.until(|a| a.dialog.is_none() && a.store.profiles.len() == 27);
     let id = w
         .app
         .store
         .profiles
         .iter()
-        .find(|p| p.protocol == "autoselector")
+        .find(|p| p.name == "Automatic north")
         .unwrap()
         .id;
+    let first = selector::profile_reference(Lang::En, &w.app.store, 1).0;
+    let pinned = selector::profile_reference(Lang::En, &w.app.store, 2).0;
     w.app.store.link.selected = Some(id);
-    w.click("Server selection");
+    w.click("Auto · members");
     w.until(|a| a.waiting.is_none());
-    w.text("Helsinki");
-    w.text("No reply");
+    w.text(&first);
     w.key(Key::Escape, Modifiers::NONE);
     w.click("Connect");
     w.until(|a| a.store.link.phase == Phase::Online);
-    w.click("Server selection");
+    w.click("Auto · members");
     w.until(|a| a.waiting.is_none());
     let pin_menu = w.text("Automatic");
     w.click_at(pin_menu);
-    w.click("Stockholm");
+    w.click(&pinned);
     w.click("Apply");
     w.until(|a| a.waiting.is_none());
     assert!(w.app.dialog_issue.is_none());
     w.key(Key::Escape, Modifiers::NONE);
-    w.click("Server selection");
+    w.click("Auto · members");
     w.until(|a| a.waiting.is_none());
-    w.text("38 ms   ·   Active");
+    w.text("33 ms   ·   Active");
     w.click("History");
     w.until(|a| a.waiting.is_none());
-    w.text("Helsinki");
+    w.text(&first);
     w.click("Live");
     w.until(|a| a.waiting.is_none());
     w.frame(vec![]);
     w.frame(vec![]);
-    w.click_at(pin_menu);
+    let apply = w.text("Apply");
+    w.click_at(apply - egui::vec2(230., 0.));
     w.click("Automatic");
     w.click("Apply");
     w.until(|a| a.waiting.is_none());
@@ -572,4 +605,165 @@ fn exception_dialog_allows_selected_candidates_with_empty_input() {
     w.click("Add");
     assert!(w.app.dialog_issue.is_none());
     w.until(|a| a.dialog.is_none() && !a.store.loading());
+}
+
+#[test]
+fn catalog_tests_exact_shown_and_selected_snapshots() {
+    let mut w = WindowTest::new("--mock");
+    w.app.go(Page::Profiles);
+    w.frame(vec![]);
+    let archived = w
+        .app
+        .store
+        .profiles
+        .iter()
+        .find(|p| p.group == 4)
+        .unwrap()
+        .id;
+    assert!(w.app.catalog.index.position(archived).is_none());
+    w.app.catalog.filter = Filter::default();
+    w.app.catalog.filter.text = "London".into();
+    w.click("Test shown (1)");
+    assert!(matches!(&w.app.dialog, Some(Dialog::Test(ids, ..)) if ids == &[7]));
+    w.app.dismiss();
+    w.app.catalog.filter.text.clear();
+    w.frame(vec![]);
+    w.app.catalog.selection.extend([7, 9]);
+    w.click("Test selected (2)");
+    assert!(matches!(&w.app.dialog, Some(Dialog::Test(ids, ..)) if ids == &[7, 9]));
+    w.app.dismiss();
+    w.app.catalog.filter.group = Some(4);
+    w.frame(vec![]);
+    assert!(w.app.catalog.index.position(archived).is_some());
+    w.click("Test shown (0)");
+    assert!(w.app.dialog.is_none());
+    w.app.catalog.selection.insert(archived);
+    w.click("Test selected (0)");
+    assert!(w.app.dialog.is_none());
+
+    w.app.request_start(Start {
+        profile_id: archived,
+        ..w.app.current_plan()
+    });
+    w.until(|a| a.store.link.phase == Phase::Online);
+    w.app.go(Page::Home);
+    assert_eq!(w.app.store.link.current(), Some(archived));
+    w.click("Disconnect");
+    w.until(|a| a.store.link.phase == Phase::Idle);
+    assert_ne!(w.app.store.link.current(), Some(archived));
+}
+
+#[test]
+fn manual_import_defaults_to_local_group_from_subscription_view() {
+    let mut w = WindowTest::new("--mock");
+    w.app.catalog.filter.group = Some(2);
+    w.app.import_profiles(None);
+    assert!(matches!(&w.app.dialog, Some(Dialog::Import(form)) if form.group == Some(1)));
+}
+
+#[test]
+fn repeated_enter_on_connected_catalog_row_keeps_network_online() {
+    let mut w = WindowTest::new("--mock");
+    w.app.toggle(&w.ctx);
+    w.until(|a| a.store.link.phase == Phase::Online);
+    let id = w.app.store.link.runtime.profile_id.unwrap();
+    w.app.go(Page::Profiles);
+    w.frame(vec![]);
+    w.app.catalog.selection.insert(id);
+    for _ in 0..2 {
+        w.key(Key::Enter, Modifiers::NONE);
+        assert_eq!(w.app.store.link.runtime.profile_id, Some(id));
+        assert_eq!(w.app.store.link.phase, Phase::Online);
+        assert!(!w.app.store.pending(Purpose::Pause));
+    }
+}
+
+#[test]
+fn reset_retains_feed_and_picker_confirmation_is_explicit() {
+    let mut w = WindowTest::new("--mock");
+    let mut f = Filter {
+        group: Some(2),
+        text: "fr".into(),
+        favorites: true,
+        hide_failed: true,
+        ..Default::default()
+    };
+    f.clear_filters();
+    assert_eq!(f.group, Some(2));
+    assert!(f.text.is_empty() && !f.favorites && !f.hide_failed);
+    w.app.quick_server(&w.ctx, 7, true);
+    w.until(|a| a.store.link.phase == Phase::Online);
+    w.app.quick_server(&w.ctx, 5, false);
+    assert_eq!(w.app.store.link.runtime.profile_id, Some(7));
+    assert_eq!(w.app.store.link.selected, Some(5));
+    assert!(w.app.dialog.is_none());
+    w.app.quick_server(&w.ctx, 5, true);
+    assert!(
+        matches!(&w.app.dialog,Some(Dialog::Confirm(Confirm::Restart(plan))) if plan.profile_id==5)
+    );
+    assert_eq!(w.app.store.link.runtime.profile_id, Some(7));
+    assert_eq!(w.app.store.recent_profile_ids, [7]);
+}
+
+#[test]
+fn narrow_catalog_and_escape_keep_search_context() {
+    let mut w = WindowTest::new("--mock");
+    w.app.go(Page::Profiles);
+    w.app.catalog.filter = Filter {
+        group: Some(2),
+        ..Default::default()
+    };
+    w.size = vec2(1280., 800.);
+    w.frame(vec![]);
+    w.key(Key::F, Modifiers::COMMAND);
+    w.frame(vec![Input::Text("fr".into())]);
+    let focus = w.ctx.memory(|m| m.focused()).unwrap();
+    w.size = vec2(710., 730.);
+    w.frame(vec![]);
+    w.frame(vec![]);
+    assert_eq!(w.app.catalog.filter.group, Some(2));
+    assert_eq!(w.app.catalog.filter.text, "fr");
+    assert_eq!(w.ctx.memory(|m| m.focused()), Some(focus));
+    w.key(Key::K, Modifiers::COMMAND);
+    w.frame(vec![]);
+    w.key(Key::Escape, Modifiers::NONE);
+    w.frame(vec![]);
+    assert!(w.app.dialog.is_none());
+    assert_eq!(w.ctx.memory(|m| m.focused()), Some(focus));
+}
+
+#[test]
+fn subscription_probe_recommends_without_starting() {
+    let mut w = WindowTest::new("--mock");
+    w.size = vec2(1280., 820.);
+    w.app.catalog.filter = Filter {
+        group: Some(2),
+        ..Default::default()
+    };
+    w.app.go(Page::Profiles);
+    let selected = w.app.store.link.selected;
+    let expected = w
+        .app
+        .store
+        .profiles
+        .iter()
+        .filter(|p| p.group == 2 && p.protocol != "autoselector")
+        .map(|p| p.id)
+        .collect::<Vec<_>>();
+    assert_eq!(w.app.store.best_now(2, dto::now()), None);
+    w.click(&format!("Test {} servers", expected.len()));
+    assert!(matches!(&w.app.dialog,Some(Dialog::Test(ids,..)) if *ids==expected));
+    w.click("Run test");
+    w.until(|a| a.store.series.as_ref().is_some_and(|s| s.finished) && !a.store.loading());
+    assert_eq!(w.app.store.test_results.len(), expected.len());
+    let (id, ms) = w.app.store.best_now(2, dto::now()).unwrap();
+    let p = w.app.store.profile(id).unwrap();
+    assert!(p.latency_at > 0);
+    let title = format!("Best now · {} · {} ms", p.label(Lang::En).short_label, ms);
+    w.app.go(Page::Profiles);
+    w.click("Best now");
+    w.click(&title);
+    assert_eq!(w.app.catalog.inspected, Some(id));
+    assert_eq!(w.app.store.link.selected, selected);
+    assert_eq!(w.app.store.link.phase, Phase::Idle);
 }

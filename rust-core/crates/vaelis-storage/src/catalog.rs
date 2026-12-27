@@ -354,8 +354,11 @@ impl Store {
             Ok(result)
         })
     }
-    /// Automatic URL-test cleanup only considers this completed batch. A
-    /// group-wide outage or a missing program cannot empty the catalogue.
+    /// Apply cleanup to a completed URL-test batch after explicit user confirmation.
+    ///
+    /// The caller must obtain confirmation before calling this method. Background
+    /// diagnostics must never call it. The legacy group flag remains an eligibility
+    /// filter, and at least one profile in the group must have succeeded.
     pub fn prune_tested(&self, results: &[(Id, bool)], active: &HashSet<Id>) -> Result<Changes> {
         if results.len() > MAX_PROFILES {
             return Err(Error::LimitExceeded);

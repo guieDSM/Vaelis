@@ -6,7 +6,10 @@ pub(super) fn controls(ui: &mut Ui, l: Lang, tls: &mut dto::TlsDefaults) {
     egui::CollapsingHeader::new(title)
         .icon(c::caret_icon)
         .show(ui, |ui| {
-        c::caption(ui,l.t("Действуют для профилей sing-box с TLS. Настройки самого профиля имеют приоритет.","Applies to sing-box profiles using TLS. Explicit profile settings take precedence."));
+        c::caption(ui, l.t(
+            "Только для TLS в sing-box. Явные параметры профиля имеют приоритет. На Xray эти настройки не влияют.",
+            "Only applies to TLS in sing-box. Explicit profile settings take precedence. Xray is unaffected.",
+        ));
         let mut enabled=tls.fingerprint.is_some();
         if c::switch_line(ui,l.t("Задать профиль uTLS","Set uTLS fingerprint"),&mut enabled){
             tls.fingerprint=enabled.then(String::new);

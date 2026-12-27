@@ -10,6 +10,7 @@ pub struct Records {
     pub profiles: BTreeMap<Id, (Id, Profile)>,
     pub routes: BTreeMap<Id, Route>,
     pub updated: BTreeMap<Id, i64>,
+    pub latency_at: BTreeMap<Id, i64>,
     pub latency: BTreeMap<Id, i32>,
     pub traffic: BTreeMap<Id, u64>,
 }
@@ -41,7 +42,7 @@ impl Records {
             groups: BTreeMap::from([(
                 1,
                 Group {
-                    name: "Local".into(),
+                    name: "Локальные".into(),
                     ..Group::default()
                 },
             )]),
@@ -54,39 +55,120 @@ impl Records {
                 },
             )]),
             updated: BTreeMap::new(),
+            latency_at: BTreeMap::new(),
             latency: BTreeMap::new(),
             traffic: BTreeMap::new(),
         };
         if empty {
             return data;
         }
+        let sampled_at = now();
         for (id, name, host) in [
-            (2, "North Sea", "north.example.org"),
-            (3, "Baltic", "baltic.example.org"),
+            (2, "Durev", "durev.example.test"),
+            (3, "monkvpn", "monk.example.test"),
         ] {
             data.groups.insert(
                 id,
                 Group {
                     name: name.into(),
+                    auto_clear_unavailable: id == 2,
                     subscription: Some(Secret(format!("https://{host}/list"))),
                     ..Group::default()
                 },
             );
-            data.updated.insert(id, now() - id * 569);
+            data.updated.insert(id, sampled_at - id * 569);
         }
+        data.groups.insert(
+            4,
+            Group {
+                name: "Архив (тест)".into(),
+                archived: true,
+                ..Group::default()
+            },
+        );
         for (id, (group, name, region, kind, port, latency)) in [
-            (2, "Helsinki", "fi", Protocol::Vless, 443, 26),
-            (2, "Stockholm", "se", Protocol::Trojan, 443, 38),
-            (3, "Riga", "lv", Protocol::Shadowsocks, 8443, 34),
-            (2, "Amsterdam", "nl", Protocol::Vmess, 443, 53),
-            (2, "Frankfurt", "de", Protocol::Vless, 443, 45),
-            (3, "Tallinn", "ee", Protocol::Hysteria2, 8443, 39),
-            (1, "London", "gb", Protocol::Socks, 1080, 76),
-            (3, "Vilnius", "lt", Protocol::Vless, 443, 21),
-            (1, "Zürich", "ch", Protocol::Http, 8080, 58),
-            (2, "Copenhagen", "dk", Protocol::Tuic, 443, -1),
-            (1, "Montréal", "ca", Protocol::Vless, 443, 126),
-            (1, "Osaka", "jp", Protocol::Trojan, 443, 207),
+            (
+                2,
+                "Auto 🇪🇺 → [🚀 Оптимальная]",
+                "eu",
+                Protocol::Vless,
+                443,
+                26,
+            ),
+            (
+                2,
+                "Auto 2 🇪🇺 → [🚀 Оптимальная]",
+                "eu",
+                Protocol::Trojan,
+                443,
+                33,
+            ),
+            (3, "🌐 Авто", "eu", Protocol::Autoselector, 443, 40),
+            (
+                2,
+                "Auto 4 🇩🇪 → [🚀 Оптимальная]",
+                "de",
+                Protocol::Hysteria2,
+                443,
+                47,
+            ),
+            (2, "France 🇫🇷", "fr", Protocol::Vless, 443, 54),
+            (
+                3,
+                "🏳️ Обход белых списков №1",
+                "nl",
+                Protocol::Trojan,
+                443,
+                61,
+            ),
+            (1, "London", "gb", Protocol::Socks, 1080, 68),
+            (
+                3,
+                "🎮 Игровой [Supercell №1]",
+                "pl",
+                Protocol::Hysteria2,
+                443,
+                75,
+            ),
+            (1, "Direct", "ch", Protocol::Direct, 443, 82),
+            (2, "🇪🇺 🤖 AI", "eu", Protocol::Trojan, 443, -1),
+            (2, "Germany 🇩🇪", "de", Protocol::Shadowsocks, 443, 96),
+            (2, "Poland 🇵🇱", "pl", Protocol::Hysteria2, 443, 103),
+            (2, "United Kingdom 🇬🇧", "gb", Protocol::Vless, 443, 110),
+            (
+                2,
+                "Albania 🇦🇱 → [📺 YouTube без рекламы]",
+                "al",
+                Protocol::Trojan,
+                443,
+                117,
+            ),
+            (2, "🇩🇪 ⚡ ULTRA", "de", Protocol::Shadowsocks, 443, 124),
+            (2, "🇫🇷 ⚡ ULTRA → [2]", "fr", Protocol::Hysteria2, 443, 131),
+            (2, "Nigeria 🇳🇬", "ng", Protocol::Vless, 443, 138),
+            (2, "🇫🇷 Paris 02 VIP ×2", "fr", Protocol::Trojan, 443, 32),
+            (
+                2,
+                "🇫🇷 Paris 02 VIP ×2",
+                "fr",
+                Protocol::Shadowsocks,
+                443,
+                39,
+            ),
+            (
+                3,
+                "📺 Youtube 4K без рекламы",
+                "nl",
+                Protocol::Hysteria2,
+                443,
+                46,
+            ),
+            (3, "🇷🇺 Россия", "ru", Protocol::Vless, 443, 53),
+            (3, "🇩🇪 Германия", "de", Protocol::Trojan, 443, 60),
+            (3, "🇪🇸 Испания", "es", Protocol::Shadowsocks, 443, 67),
+            (3, "🇨🇭 Швейцария", "ch", Protocol::Hysteria2, 443, 74),
+            (3, "France 🇫🇷", "fr", Protocol::Vless, 443, 81),
+            (4, "Stockholm 01", "se", Protocol::Trojan, 443, 88),
         ]
         .into_iter()
         .enumerate()
@@ -99,27 +181,36 @@ impl Records {
                     Profile {
                         name: name.into(),
                         kind,
-                        settings: sample_settings(kind, region, port),
+                        settings: match kind {
+                            Protocol::Direct => json!({"type": "direct"}),
+                            Protocol::Autoselector => json!(super::dto::Selector {
+                                gid: 2,
+                                ..Default::default()
+                            }),
+                            _ => sample_settings(kind, id, region, port),
+                        },
                     },
                 ),
             );
             data.latency.insert(id, latency);
-            data.traffic.insert(id, (15 - id as u64) * 87_349_921);
+            data.latency_at.insert(id, sampled_at - 15 - id);
+            data.traffic.insert(id, (30 - id as u64) * 87_349_921);
         }
         let direct = |v| {
             Selector::site(v)
                 .ok()
                 .map(|s| s.for_rule(Target::DIRECT, true))
         };
-        let mut rules: Vec<Rule> = ["example.org", "192.168.0.0/16", "10.0.0.0/8"]
+        let mut rules: Vec<Rule> = ["198.51.100.0/25", "203.0.113.0/25"]
             .into_iter()
             .filter_map(direct)
             .collect();
         rules.extend([
+            Selector::Suffix("demo.example.test".into()).for_rule(Target::DIRECT, true),
             Selector::App(r"C:\Apps\Player\player.exe".into()).for_rule(Target::DIRECT, true),
             Rule {
-                name: "ads.example.net".into(),
-                domain_suffix: vec!["ads.example.net".into()],
+                name: "ads.demo.example.test".into(),
+                domain_suffix: vec!["ads.demo.example.test".into()],
                 action: Action::Reject,
                 kind: "custom".into(),
                 ..Rule::default()
@@ -137,7 +228,7 @@ impl Records {
             2,
             Route {
                 name: "Work".into(),
-                rules: direct("172.16.0.0/12").into_iter().collect(),
+                rules: direct("203.0.113.128/25").into_iter().collect(),
                 ..Route::default()
             },
         );
@@ -148,7 +239,8 @@ impl Records {
         let server = profile.settings["server"].as_str().map(str::to_owned);
         let country = server
             .as_deref()
-            .and_then(|s| s.strip_suffix(".example.org"))
+            .and_then(|s| s.strip_suffix(".demo.example.test"))
+            .and_then(|s| s.split_once('-').map(|(region, _)| region))
             .filter(|s| s.len() == 2)
             .map(str::to_uppercase);
         ProfileInfo {
@@ -161,7 +253,7 @@ impl Records {
                 .and_then(|n| n.try_into().ok()),
             server,
             latency_ms: self.latency.get(&id).copied(),
-            latency_at: 0,
+            latency_at: self.latency_at.get(&id).copied().unwrap_or_default(),
             upload: 0,
             download: self.traffic.get(&id).copied().unwrap_or_default(),
             country,
@@ -172,9 +264,8 @@ impl Records {
     }
 }
 
-fn sample_settings(kind: Protocol, region: &str, port: u16) -> Value {
-    let mut data =
-        json!({"type":kind.as_str(),"server":format!("{region}.example.org"),"server_port":port});
+fn sample_settings(kind: Protocol, id: Id, region: &str, port: u16) -> Value {
+    let mut data = json!({"type":kind.as_str(),"server":format!("{region}-{id:02}.demo.example.test"),"server_port":port});
     if matches!(kind, Protocol::Vless | Protocol::Vmess | Protocol::Tuic) {
         data["uuid"] = json!("00000000-0000-0000-0000-000000000001");
     }
@@ -281,10 +372,10 @@ fn parse_uri(raw: &str) -> Result<Profile> {
 
 pub fn connections() -> Vec<Connection> {
     [
-        ("browser.exe", "cdn.example.org", "direct", "tcp"),
-        ("reader.exe", "books.example.net", "proxy", "tcp"),
-        ("browser.exe", "video.example.com", "proxy", "udp"),
-        ("sync.exe", "files.example.net", "proxy", "tcp"),
+        ("browser.exe", "cdn.demo.example.test", "direct", "tcp"),
+        ("reader.exe", "books.demo.example.test", "proxy", "tcp"),
+        ("browser.exe", "video.demo.example.test", "proxy", "udp"),
+        ("sync.exe", "files.demo.example.test", "proxy", "tcp"),
     ]
     .into_iter()
     .enumerate()
@@ -292,7 +383,7 @@ pub fn connections() -> Vec<Connection> {
         closed_at: (i == 3).then(|| now() - 15),
         id: i.to_string(),
         network: net.into(),
-        destination: format!("192.0.2.{}:443", i + 1),
+        destination: format!("198.51.100.{}:443", i + 1),
         domain: dest.into(),
         process: process.into(),
         chain: vec![out.into()],
@@ -348,15 +439,42 @@ pub fn sources(link: &str) -> Result<Vec<super::Source>> {
 mod tests {
     use super::*;
     #[test]
+    fn seeded_catalog_has_distinct_sources_and_timestamped_results() {
+        let data = Records::new(false);
+        for (group, count) in [(1, 2), (2, 14), (3, 9), (4, 1)] {
+            assert_eq!(
+                data.profiles
+                    .values()
+                    .filter(|(id, _)| *id == group)
+                    .count(),
+                count
+            );
+        }
+        let france: Vec<_> = data
+            .profiles
+            .iter()
+            .filter(|(_, (_, profile))| profile.name == "France 🇫🇷")
+            .map(|(&id, (group, profile))| data.info(id, *group, profile))
+            .collect();
+        assert_eq!(france.len(), 2);
+        assert_ne!(france[0].group_id, france[1].group_id);
+        assert_ne!(france[0].server, france[1].server);
+        assert_eq!(data.latency.get(&10), Some(&-1));
+        assert!(data.latency_at.get(&10).is_some_and(|at| *at > 0));
+        assert!(data.groups[&2].auto_clear_unavailable);
+        assert!(data.groups[&4].archived);
+    }
+
+    #[test]
     fn remote_sources_are_checked_before_any_mutation() {
         let link = |text: &str| format!("throne://remoteroute/{}", encode64(text.as_bytes()));
         let items = sources(&link(
-            "https://example.org/a#Work%20VPN\nhttps://example.com/b",
+            "https://demo.example.test/a#Work%20VPN\nhttps://other.example.test/b",
         ))
         .unwrap();
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].name, "Work VPN");
-        assert_eq!(items[0].url.0, "https://example.org/a");
-        assert!(sources(&link("https://example.com\nhttp://example.org")).is_err());
+        assert_eq!(items[0].url.0, "https://demo.example.test/a");
+        assert!(sources(&link("https://demo.example.test\nhttp://demo.example.test")).is_err());
     }
 }

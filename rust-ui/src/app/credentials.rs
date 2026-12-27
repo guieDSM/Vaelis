@@ -135,6 +135,12 @@ impl App {
                 ),
             );
         }
+        if entries.iter().any(|entry| entry.kind == OtpKind::Hotp) {
+            c::secondary(ui, l.t(
+                "HOTP: «Следующий код» увеличивает счётчик. Копирование показанного кода счётчик не меняет.",
+                "HOTP: Next code advances the counter. Copying the displayed code leaves it unchanged.",
+            ));
+        }
         if entries.is_empty() {
             c::empty(
                 ui,
@@ -254,16 +260,17 @@ impl App {
                 format!(
                     "{} {} {}",
                     if code.timed {
-                        l.t("Действует ещё", "Expires in")
+                        l.t("Код TOTP истечёт через", "Expires in")
                     } else {
                         l.t("Скроется через", "Hidden in")
                     },
-                    remaining.as_secs() + 1,
+                    remaining.as_secs() + u64::from(remaining.subsec_nanos() != 0),
                     l.t("с", "s")
                 ),
             );
             ui.add_space(8.);
-            if c::primary(ui, l.t("Скопировать", "Copy"), icon::COPY).clicked() {
+            if c::primary(ui, l.t("Копировать код", "Copy code"), icon::COPY).clicked()
+            {
                 self.copy(&code.value.0, true);
             }
         });
@@ -322,6 +329,12 @@ impl App {
                 "Base32",
                 !form.reveal,
             );
+            ui.add_enabled_ui(!entry.secret.0.trim().is_empty(), |ui| {
+                if c::plain(ui, l.t("Копировать секрет", "Copy secret"), icon::COPY).clicked()
+                {
+                    self.copy(entry.secret.0.trim(), true);
+                }
+            });
             c::line(ui, 36., |ui| {
                 c::choice(ui, &mut entry.kind, OtpKind::Totp, "TOTP");
                 c::choice(ui, &mut entry.kind, OtpKind::Hotp, "HOTP");

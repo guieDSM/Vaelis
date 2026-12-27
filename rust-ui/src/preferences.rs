@@ -20,6 +20,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    All,
+    Favorites,
+    Recent,
+    Group(Id),
+}
+pub const MAX_RECENT: usize = 24;
+
 fn default_theme_preset() -> String {
     themes::SYSTEM_PRESET.into()
 }
@@ -64,6 +74,9 @@ pub struct Preferences {
     pub skipped_update: Option<String>,
     pub selected: Option<Id>,
     pub route: Option<Id>,
+    pub last_scope: Option<Scope>,
+    pub last_subscription: Option<Id>,
+    pub recent_profile_ids: Vec<Id>,
     pub favorites: BTreeSet<Id>,
     pub log_limit: usize,
 }
@@ -91,6 +104,9 @@ impl Default for Preferences {
             skipped_update: None,
             selected: None,
             route: None,
+            last_scope: None,
+            last_subscription: None,
+            recent_profile_ids: Vec::new(),
             favorites: BTreeSet::new(),
             log_limit: 2000,
         }
@@ -247,6 +263,19 @@ impl Options {
     }
 
     pub fn file(&self) -> Option<PathBuf> {
+        if let Backend::Process {
+            data_dir: Some(dir),
+            ..
+        } = &self.backend
+        {
+            use std::hash::{Hash, Hasher};
+            let mut key = std::collections::hash_map::DefaultHasher::new();
+            dir.hash(&mut key);
+            return Some(
+                self.config_dir()?
+                    .join(format!("ui-{:016x}.json", key.finish())),
+            );
+        }
         Some(self.config_dir()?.join(if self.backend.demo() {
             "demo.json"
         } else {
@@ -256,7 +285,7 @@ impl Options {
 }
 
 const MAX_PREFS_BYTES: u64 = 512 * 1024;
-const MAX_FAVORITES: usize = 10_000;
+pub const MAX_FAVORITES: usize = 10_000;
 
 fn discover_core_beside(dir: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
     let name = if cfg!(windows) {
@@ -327,12 +356,15 @@ impl Preferences {
         {
             return Err(Issue::Storage);
         }
-        if prefs.favorites.len() > MAX_FAVORITES {
+        if prefs.favorites.len() > MAX_FAVORITES || prefs.recent_profile_ids.len() > MAX_RECENT {
             return Err(Issue::Storage);
         }
         prefs.font_scale = prefs.font_scale.clamp(85, 130);
         prefs.log_limit = prefs.log_limit.clamp(200, 10000);
         if !prefs.remember_selection {
+            prefs.last_scope = None;
+            prefs.last_subscription = None;
+            prefs.recent_profile_ids.clear();
             prefs.selected = None;
             prefs.route = None;
         }
@@ -340,6 +372,9 @@ impl Preferences {
     }
 
     pub fn save(&self, file: &Path) -> Checked<()> {
+        if self.favorites.len() > MAX_FAVORITES || self.recent_profile_ids.len() > MAX_RECENT {
+            return Err(Issue::TooLarge);
+        }
         let dir = file.parent().ok_or(Issue::File)?;
         #[cfg(unix)]
         {
@@ -350,7 +385,19 @@ impl Preferences {
         }
         #[cfg(not(unix))]
         fs::create_dir_all(dir).map_err(|_| Issue::Storage)?;
-        let data = serde_json::to_vec_pretty(self).map_err(|_| Issue::Storage)?;
+        let mut sanitized;
+        let prefs = if self.remember_selection {
+            self
+        } else {
+            sanitized = self.clone();
+            sanitized.selected = None;
+            sanitized.route = None;
+            sanitized.last_scope = None;
+            sanitized.last_subscription = None;
+            sanitized.recent_profile_ids.clear();
+            &sanitized
+        };
+        let data = serde_json::to_vec_pretty(prefs).map_err(|_| Issue::Storage)?;
         if data.len() as u64 > MAX_PREFS_BYTES {
             return Err(Issue::TooLarge);
         }
@@ -403,19 +450,23 @@ mod tests {
     }
 
     #[test]
-    fn legacy_ui_json_loads_with_theme_defaults() {
+    fn legacy_preferences_loads_with_theme_defaults() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("ui.json");
-        fs::write(&file, r#"{"lang":"en","theme":"dark","log_limit":500}"#).unwrap();
-        let loaded = Preferences::load(Some(&file)).unwrap();
-        assert_eq!(loaded.theme, Appearance::Dark);
-        assert_eq!(loaded.theme_preset, "apple-dark");
-        assert_eq!(loaded.density, Density::Standard);
-        assert_eq!(loaded.corner_style, CornerStyle::Apple);
-        assert_eq!(loaded.font_scale, 100);
-        assert!(loaded.show_speed_graph);
-        assert!(!loaded.compact_sidebar);
-        assert!(loaded.accent_override.is_none());
+        for name in ["ui.json", "demo.json"] {
+            let file = dir.path().join(name);
+            fs::write(&file, r#"{"lang":"en","theme":"dark","log_limit":500}"#).unwrap();
+            let loaded = Preferences::load(Some(&file)).unwrap();
+            assert_eq!(loaded.last_scope, None);
+            assert!(loaded.recent_profile_ids.is_empty());
+            assert_eq!(loaded.theme, Appearance::Dark);
+            assert_eq!(loaded.theme_preset, "apple-dark");
+            assert_eq!(loaded.density, Density::Standard);
+            assert_eq!(loaded.corner_style, CornerStyle::Apple);
+            assert_eq!(loaded.font_scale, 100);
+            assert!(loaded.show_speed_graph);
+            assert!(!loaded.compact_sidebar);
+            assert!(loaded.accent_override.is_none());
+        }
     }
 
     #[test]
@@ -438,6 +489,37 @@ mod tests {
         }
     }
 
+    #[test]
+    fn data_directories_do_not_share_profile_ids() {
+        let file = |dir: &str| {
+            Options::parse(["--core", "C:/core.exe", "--data-dir", dir].map(Into::into))
+                .unwrap()
+                .file()
+        };
+        if cfg!(windows) {
+            assert_ne!(file("C:/first"), file("C:/second"));
+        }
+    }
+    #[test]
+    fn favorite_limit_roundtrip() {
+        let mut store = crate::state::Store::default();
+        for i in 0..MAX_FAVORITES as Id {
+            assert_eq!(store.toggle_favorite(i), Ok(true));
+        }
+        assert_eq!(store.toggle_favorite(Id::MAX), Err(Issue::TooLarge));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("demo.json");
+        let mut p = Preferences {
+            favorites: store.favorites,
+            last_scope: Some(Scope::Recent),
+            recent_profile_ids: vec![3, 2],
+            ..Default::default()
+        };
+        p.save(&path).unwrap();
+        assert_eq!(Preferences::load(Some(&path)).unwrap(), p);
+        p.favorites.insert(Id::MAX);
+        assert_eq!(p.save(&path), Err(Issue::TooLarge));
+    }
     #[test]
     fn persists_only_local_state_and_honors_forget() {
         let dir = tempfile::tempdir().unwrap();

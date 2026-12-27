@@ -177,7 +177,7 @@ impl App {
         );
         ui.painter().image(
             self.logo.id(),
-            Rect::from_center_size(logo, vec2(30., 30.)),
+            Rect::from_center_size(logo, vec2(32., 32.)),
             Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
             Color32::WHITE,
         );
@@ -202,28 +202,29 @@ impl App {
             if self.backend.demo() {
                 let (rect, r) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::hover());
-                let x = if compact {
-                    rect.center().x
-                } else {
-                    rect.left() + 20.
-                };
-                ui.painter().text(
-                    pos2(x, rect.center().y),
-                    Align2::CENTER_CENTER,
-                    icon::FLASK,
-                    icon_font(17.),
-                    p.subtle,
+                let badge = Rect::from_center_size(
+                    pos2(
+                        if compact {
+                            rect.center().x
+                        } else {
+                            rect.left() + 30.
+                        },
+                        rect.center().y,
+                    ),
+                    vec2(48., 22.),
                 );
-                if !compact {
-                    ui.painter().text(
-                        pos2(x + 20., rect.center().y),
-                        Align2::LEFT_CENTER,
-                        l.demo(),
-                        body(size::BODY),
-                        p.subtle,
-                    );
-                }
-                r.on_hover_text(l.demo_detail());
+                ui.painter().rect_filled(badge, 6., p.field);
+                ui.painter().text(
+                    badge.center(),
+                    Align2::CENTER_CENTER,
+                    l.t("Демо", "Demo"),
+                    medium(12.),
+                    p.text,
+                );
+                r.on_hover_text(l.t(
+                    "Демо-режим · сеть не меняется",
+                    "Demo mode · Network settings are unchanged",
+                ));
             } else if self.store.link.phase != Phase::Loading {
                 let online = self.store.link.phase == Phase::Online;
                 let (rect, r) =

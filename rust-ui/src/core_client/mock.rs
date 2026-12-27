@@ -9,7 +9,10 @@ use crate::{
     routes::{Decision as PreviewDecision, Document, Target as Selector},
     validation::Issue,
 };
-use std::{collections::BTreeMap, thread};
+use std::{
+    collections::{BTreeMap, HashSet},
+    thread,
+};
 
 mod otp;
 mod selector;
@@ -73,7 +76,7 @@ impl Peer {
                     1,
                     Otp {
                         name: "Demo".into(),
-                        issuer: "example.org".into(),
+                        issuer: "demo.example.test".into(),
                         secret: Secret("JBSWY3DPEHPK3PXP".into()),
                         ..Default::default()
                     },
@@ -220,6 +223,7 @@ impl Peer {
             self.data.profiles = source.data.profiles;
             self.data.updated = source.data.updated;
             self.data.latency = source.data.latency;
+            self.data.latency_at = source.data.latency_at;
             self.profile_order = source.profile_order;
             self.group_order = source.group_order;
         }
@@ -243,6 +247,7 @@ impl Peer {
     fn forget_profile(&mut self, id: Id) {
         self.data.profiles.remove(&id);
         self.data.latency.remove(&id);
+        self.data.latency_at.remove(&id);
         self.data.traffic.remove(&id);
         self.profile_order.remove(&id);
     }
@@ -470,10 +475,14 @@ impl Peer {
                                     .count() as u32,
                                 quota: if subscribed && id <= 3 {
                                     Quota {
-                                        download: Some(id as u64 * 7930545121),
+                                        download: Some(
+                                            if id == 2 { 42 } else { 96 } * 1_073_741_824,
+                                        ),
                                         upload: Some(834592784),
                                         total: Some(107374182400),
-                                        expires_at: None,
+                                        expires_at: self.data.updated.get(&id).map(|updated| {
+                                            updated + if id == 2 { 23 * 86_400 } else { 6 * 3600 }
+                                        }),
                                     }
                                 } else {
                                     Quota::default()
@@ -845,10 +854,10 @@ impl Peer {
                     self.events.push(Event::Capture(super::dto::Capture {
                         site,
                         events: vec![CaptureIssue {
-                            host: "stream.example.net".into(),
+                            host: "stream.demo.example.test".into(),
                             reason: Reason::NetworkError,
                         }],
-                        observed: vec!["cdn.example.com".into()],
+                        observed: vec!["cdn.demo.example.test".into()],
                         blocked: 1,
                     }));
                 }
@@ -919,15 +928,34 @@ impl Peer {
                 from,
                 until,
             } => Reply::History(self.data.history(&subject, from, until)),
-            Test { ids, kind, .. } => {
+            Test { ids, kind, url } => {
+                if ids.is_empty() || ids.len() > MAX_PROFILES {
+                    return Err(Error::LimitExceeded);
+                }
+                let mut seen = HashSet::with_capacity(ids.len());
+                if ids.iter().any(|&id| id < 0 || !seen.insert(id)) {
+                    return Err(Error::InvalidInput);
+                }
+                match (kind, url.as_ref()) {
+                    (TestKind::Tcp | TestKind::Url, None) => {}
+                    (TestKind::Tcp, Some(_)) => return Err(Error::InvalidInput),
+                    (_, Some(url)) => {
+                        remote_url(&url.0)?;
+                    }
+                    (_, None) => return Err(Error::InvalidUrl),
+                }
                 for id in ids {
-                    let ms = 18 + (id as u32 * 13) % 97;
-                    self.data.latency.insert(id, ms as i32);
+                    let latency_ms = matches!(kind, TestKind::Tcp | TestKind::Url).then(|| {
+                        let ms = 18 + (id as u32 % 97) * 13 % 97;
+                        self.data.latency.insert(id, ms as i32);
+                        self.data.latency_at.insert(id, now());
+                        ms
+                    });
                     self.events.push(Event::Test {
                         job_id: self.job + 1,
                         result: TestResult {
                             profile_id: id,
-                            latency_ms: Some(ms),
+                            latency_ms,
                             elapsed_ms: 1000,
                             bytes: Bytes {
                                 down: if kind == TestKind::Download {
@@ -935,9 +963,13 @@ impl Peer {
                                 } else {
                                     0
                                 },
-                                up: if kind == TestKind::Upload { 853_274 } else { 0 },
+                                up: if kind == TestKind::Upload {
+                                    1024 * 1024
+                                } else {
+                                    0
+                                },
                             },
-                            exit_ip: (kind == TestKind::ExitIp).then(|| "192.0.2.35".into()),
+                            exit_ip: (kind == TestKind::ExitIp).then(|| "203.0.113.35".into()),
                             ..TestResult::default()
                         },
                     });
@@ -1095,6 +1127,62 @@ mod tests {
     use crate::core_client::{Backend, CoreClient, Request};
 
     #[test]
+    fn test_requests_preserve_previous_results_on_validation_failure() {
+        let mut peer = Peer::new(false);
+        let run = |peer: &mut Peer, kind, url: Option<&str>| {
+            peer.execute(Command::Test {
+                ids: vec![1],
+                kind,
+                url: url.map(|url| Secret(url.to_owned())),
+            })
+        };
+        let url = Some("https://probe.example.test/");
+        assert!(run(&mut peer, TestKind::Tcp, None).is_ok());
+        assert!(run(&mut peer, TestKind::Url, None).is_ok());
+        assert!(run(&mut peer, TestKind::Url, url).is_ok());
+        let previous_latency = peer.data.latency.clone();
+        let event_count = peer.events.len();
+        let job = peer.job;
+        assert!(matches!(
+            run(&mut peer, TestKind::Tcp, url),
+            Err(Error::InvalidInput)
+        ));
+        for kind in [TestKind::ExitIp, TestKind::Download, TestKind::Upload] {
+            assert!(matches!(run(&mut peer, kind, None), Err(Error::InvalidUrl)));
+        }
+        for kind in [
+            TestKind::Url,
+            TestKind::ExitIp,
+            TestKind::Download,
+            TestKind::Upload,
+        ] {
+            assert!(matches!(
+                run(&mut peer, kind, Some("http://probe.example.test/")),
+                Err(Error::InvalidUrl)
+            ));
+        }
+        assert_eq!(peer.events.len(), event_count);
+        assert_eq!(peer.job, job);
+        assert_eq!(peer.data.latency, previous_latency);
+
+        for kind in [TestKind::ExitIp, TestKind::Download, TestKind::Upload] {
+            let start = peer.events.len();
+            assert!(run(&mut peer, kind, url).is_ok());
+            let result = peer
+                .events
+                .iter()
+                .skip(start)
+                .find_map(|event| match event {
+                    Event::Test { result, .. } => Some(result),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(result.latency_ms, None);
+            assert_eq!(peer.data.latency, previous_latency);
+        }
+    }
+
+    #[test]
     fn asynchronous_mock_obeys_v1_and_marks_active() {
         let mut client = Backend::Mock { empty: false }.open(|| {}).unwrap();
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -1180,7 +1268,7 @@ mod tests {
     #[test]
     fn mutations_do_not_partially_apply() {
         let mut peer = Peer::new(false);
-        let lines = ["domain_suffix:example.com".into()];
+        let lines = ["domain_suffix:exception.example.test".into()];
         let before = peer.data.routes.clone();
         assert!(peer.exceptions(vec![1, 64], &lines, false).is_err());
         assert_eq!(peer.data.routes, before);
@@ -1284,7 +1372,10 @@ mod tests {
         let Reply::Changes(c1) = peer
             .execute(Command::Import {
                 group_id: g,
-                data: Secret("socks5://a.example.org:1080#A\nsocks5://b.example.org:1080#B".into()),
+                data: Secret(
+                    "socks5://a.demo.example.test:1080#A\nsocks5://b.demo.example.test:1080#B"
+                        .into(),
+                ),
                 replace: false,
             })
             .unwrap()
@@ -1296,7 +1387,7 @@ mod tests {
             .execute(Command::Import {
                 group_id: g,
                 data: Secret(
-                    "socks5://a.example.org:1080#A-Renamed\nsocks5://c.example.org:1080#C".into(),
+                    "socks5://a.demo.example.test:1080#A-Renamed\nsocks5://c.demo.example.test:1080#C".into(),
                 ),
                 replace: true,
             })

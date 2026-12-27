@@ -5,7 +5,7 @@ use crate::design::themes::{
     self, ACCENT_SWATCHES, BUILTIN_THEMES, BaseMode, CUSTOM_PREFIX, CornerStyle, CustomThemeFile,
     Density, SYSTEM_PRESET, ThemeColors, ThemeRuntime,
 };
-use std::path::Path;
+use std::{io::Read, path::Path};
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub(in crate::app) enum McpAccessMode {
@@ -53,6 +53,7 @@ impl McpAccessMode {
 #[derive(Default)]
 pub(in crate::app) struct ThemeEditor {
     pub theme: Option<CustomThemeFile>,
+    pub(in crate::app) previous_runtime: Option<(tokens::Appearance, ThemeRuntime, bool)>,
     pub editing_existing: bool,
     pub accent_input: String,
     pub mcp_mode: McpAccessMode,
@@ -405,6 +406,34 @@ fn open_directory(path: &Path) -> bool {
     status.is_ok()
 }
 
+// Capture the file that will actually be replaced, which can differ from the
+// in-memory theme between watcher polls.
+fn theme_file_backup(dir: &Path, path: &Path) -> Checked<Option<Vec<u8>>> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) if meta.is_dir() && !files::is_reparse(&meta) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        _ => return Err(Issue::Storage),
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() && !files::is_reparse(&meta) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        _ => return Err(Issue::Storage),
+    }
+    let file = files::open_regular_nofollow(path).map_err(|_| Issue::Storage)?;
+    let meta = file.metadata().map_err(|_| Issue::Storage)?;
+    if !meta.is_file() || files::is_reparse(&meta) || meta.len() > themes::MAX_THEME_BYTES {
+        return Err(Issue::Storage);
+    }
+    let mut bytes = Vec::new();
+    file.take(themes::MAX_THEME_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Issue::Storage)?;
+    if bytes.len() as u64 > themes::MAX_THEME_BYTES {
+        return Err(Issue::Storage);
+    }
+    Ok(Some(bytes))
+}
+
 impl App {
     fn app_icon_settings(&mut self, ui: &mut Ui) {
         let l = self.prefs.lang;
@@ -509,7 +538,11 @@ impl App {
         cards.push((
             SYSTEM_PRESET.into(),
             l.t("Системная", "System").into(),
-            Some(if is_dark { "DARK" } else { "LIGHT" }),
+            Some(if is_dark {
+                l.t("ТЁМНАЯ", "DARK")
+            } else {
+                l.t("СВЕТЛАЯ", "LIGHT")
+            }),
             system_palette,
         ));
         for t in &BUILTIN_THEMES {
@@ -539,10 +572,10 @@ impl App {
             });
         }
         if let Some(preset) = selected_preset {
+            let previous = self.prefs.clone();
             self.prefs.theme_preset = preset;
             themes::sync_appearance_base(&mut self.prefs, &self.custom_themes);
-            self.apply_theme_now(ui.ctx());
-            self.persist();
+            self.save_appearance(ui.ctx(), previous);
         }
 
         ui.spacing_mut().item_spacing = vec2(rt.item_gap[0], rt.item_gap[1]);
@@ -556,10 +589,11 @@ impl App {
                     if self.prefs.accent_override.is_some()
                         && c::quiet(ui, l.t("Сброс", "Reset")).clicked()
                     {
+                        let previous = self.prefs.clone();
                         self.prefs.accent_override = None;
-                        self.settings.theme_editor.accent_input.clear();
-                        self.apply_theme_now(ui.ctx());
-                        self.persist();
+                        if self.save_appearance(ui.ctx(), previous) {
+                            self.settings.theme_editor.accent_input.clear();
+                        }
                     }
                     let apply_hex = c::plain(ui, "OK", "").clicked();
                     let resp = ui.add(
@@ -574,10 +608,10 @@ impl App {
                     {
                         let raw = self.settings.theme_editor.accent_input.trim();
                         if themes::parse_hex_color(raw).is_some() {
+                            let previous = self.prefs.clone();
                             self.prefs.accent_override = Some(raw.to_ascii_lowercase());
                             self.settings.theme_editor.error = None;
-                            self.apply_theme_now(ui.ctx());
-                            self.persist();
+                            self.save_appearance(ui.ctx(), previous);
                         } else {
                             self.settings.theme_editor.error = Some(
                                 l.t("Введите цвет в формате #RRGGBB.", "Use #RRGGBB format.")
@@ -614,11 +648,11 @@ impl App {
                         );
                     }
                     if r.on_hover_text(l.t(ru, en)).clicked() {
+                        let previous = self.prefs.clone();
                         self.prefs.accent_override = Some(hex.into());
                         self.settings.theme_editor.accent_input = hex.into();
                         self.settings.theme_editor.error = None;
-                        self.apply_theme_now(ui.ctx());
-                        self.persist();
+                        self.save_appearance(ui.ctx(), previous);
                     }
                 }
             });
@@ -638,9 +672,9 @@ impl App {
                 ],
             );
             if density != self.prefs.density {
+                let previous = self.prefs.clone();
                 self.prefs.density = density;
-                self.apply_theme_now(ui.ctx());
-                self.persist();
+                self.save_appearance(ui.ctx(), previous);
             }
             c::rule(ui);
             let mut scale = self.prefs.font_scale;
@@ -654,8 +688,9 @@ impl App {
                 });
             });
             if scale != self.prefs.font_scale {
+                let previous = self.prefs.clone();
                 self.prefs.font_scale = scale;
-                self.apply_theme_now(ui.ctx());
+                self.save_appearance(ui.ctx(), previous);
             }
             c::rule(ui);
             let mut corners = self.prefs.corner_style;
@@ -670,33 +705,42 @@ impl App {
                 ],
             );
             if corners != self.prefs.corner_style {
+                let previous = self.prefs.clone();
                 self.prefs.corner_style = corners;
-                self.apply_theme_now(ui.ctx());
-                self.persist();
+                self.save_appearance(ui.ctx(), previous);
             }
             c::rule(ui);
+            let mut compact_sidebar = self.prefs.compact_sidebar;
             if c::switch_line(
                 ui,
                 l.t("Узкая боковая панель", "Compact sidebar"),
-                &mut self.prefs.compact_sidebar,
+                &mut compact_sidebar,
             ) {
-                self.persist();
+                let previous = self.prefs.clone();
+                self.prefs.compact_sidebar = compact_sidebar;
+                self.save_appearance(ui.ctx(), previous);
             }
             c::rule(ui);
+            let mut show_speed_graph = self.prefs.show_speed_graph;
             if c::switch_line(
                 ui,
                 l.t("График скорости на главной", "Show speed graph on Home"),
-                &mut self.prefs.show_speed_graph,
+                &mut show_speed_graph,
             ) {
-                self.persist();
+                let previous = self.prefs.clone();
+                self.prefs.show_speed_graph = show_speed_graph;
+                self.save_appearance(ui.ctx(), previous);
             }
             c::rule(ui);
+            let mut reduce_motion = self.prefs.reduce_motion;
             if c::switch_line(
                 ui,
-                l.t("Уменьшить анимацию", "Reduce motion"),
-                &mut self.prefs.reduce_motion,
+                l.t("Уменьшить движение", "Reduce motion"),
+                &mut reduce_motion,
             ) {
-                self.persist();
+                let previous = self.prefs.clone();
+                self.prefs.reduce_motion = reduce_motion;
+                self.save_appearance(ui.ctx(), previous);
             }
         });
 
@@ -716,7 +760,9 @@ impl App {
                 )
                 .clicked()
                 {
-                    let active_pal = Palette::get(ui);
+                    self.cancel_theme_editor(ui.ctx());
+                    let is_dark = ui.ctx().style().visuals.dark_mode;
+                    let active_pal = ThemeRuntime::get(ui.ctx()).active_palette(is_dark);
                     let base = if is_dark {
                         BaseMode::Dark
                     } else {
@@ -735,6 +781,7 @@ impl App {
                 }
                 if let Some(ct) = active_custom.clone() {
                     if c::plain(ui, l.edit(), icon::PENCIL_SIMPLE).clicked() {
+                        self.cancel_theme_editor(ui.ctx());
                         self.settings.theme_editor.open_from(ct.clone(), true);
                     }
                     if c::plain(
@@ -754,19 +801,7 @@ impl App {
                         );
                     }
                     if c::button(ui, l.delete(), icon::TRASH, c::Kind::Destructive).clicked() {
-                        if let Some(dir) = self.themes_dir() {
-                            if let Err(issue) = themes::delete_custom_theme(&dir, &ct.id) {
-                                self.report(issue);
-                            } else {
-                                self.theme_watcher.record_themes_saved(&dir);
-                            }
-                        }
-                        self.custom_themes.retain(|t| t.id != ct.id);
-                        self.prefs.theme_preset = ct.base.appearance().preset_id().into();
-                        themes::sync_appearance_base(&mut self.prefs, &self.custom_themes);
-                        self.settings.theme_editor.theme = None;
-                        self.apply_theme_now(ui.ctx());
-                        self.persist();
+                        self.delete_theme(ui.ctx(), &ct);
                     }
                 }
                 if c::plain(ui, l.t("Импорт JSON", "Import JSON"), icon::FILE_PLUS).clicked()
@@ -932,79 +967,186 @@ impl App {
             });
         });
 
-        if live_changed {
-            let preview_p = draft.palette();
-            let runtime = ThemeRuntime::from_parts(
-                preview_p,
-                preview_p,
-                Some(draft.base.is_dark()),
-                draft.density.unwrap_or(self.prefs.density),
-                draft.corner_style.unwrap_or(self.prefs.corner_style),
-                draft.font_scale.unwrap_or(self.prefs.font_scale),
-            );
-            tokens::install_runtime(
-                ui.ctx(),
-                draft.base.appearance(),
-                runtime,
-                self.prefs.reduce_motion,
-            );
-        }
-
-        if save_clicked {
-            match draft.validate() {
-                Ok(()) => {
-                    if let Some(dir) = self.themes_dir() {
-                        if let Err(e) = themes::save_custom_theme(&dir, &draft) {
-                            self.report(e);
-                        } else {
-                            self.theme_watcher.record_themes_saved(&dir);
-                        }
-                    }
-                    if let Some(existing) = self.custom_themes.iter_mut().find(|t| t.id == draft.id)
-                    {
-                        *existing = draft.clone();
-                    } else {
-                        self.custom_themes.push(draft.clone());
-                    }
-                    self.prefs.theme_preset = draft.preset_key();
-                    themes::sync_appearance_base(&mut self.prefs, &self.custom_themes);
-                    self.apply_theme_now(ui.ctx());
-                    self.persist();
-                    self.flash(l.t("Тема сохранена", "Theme saved"));
-                    keep_open = false;
-                }
-                Err(e) => self.report(e),
+        if !keep_open {
+            self.cancel_theme_editor(ui.ctx());
+        } else {
+            if live_changed && !save_clicked {
+                self.preview_theme(ui.ctx(), &draft);
+            }
+            self.settings.theme_editor.theme = Some(draft);
+            if save_clicked {
+                self.save_theme_draft(ui.ctx());
             }
         }
+    }
 
-        if keep_open {
-            self.settings.theme_editor.theme = Some(draft);
+    fn preview_theme(&mut self, ctx: &Context, draft: &CustomThemeFile) {
+        let snapshot = (
+            self.prefs.theme,
+            ThemeRuntime::get(ctx),
+            self.prefs.reduce_motion,
+        );
+        self.settings
+            .theme_editor
+            .previous_runtime
+            .get_or_insert(snapshot);
+        let palette = draft.palette();
+        let runtime = ThemeRuntime::from_parts(
+            palette,
+            palette,
+            Some(draft.base.is_dark()),
+            draft.density.unwrap_or(self.prefs.density),
+            draft.corner_style.unwrap_or(self.prefs.corner_style),
+            draft.font_scale.unwrap_or(self.prefs.font_scale),
+        );
+        tokens::install_runtime(
+            ctx,
+            draft.base.appearance(),
+            runtime,
+            self.prefs.reduce_motion,
+        );
+    }
+
+    fn rollback_theme_preview(&mut self, ctx: &Context) {
+        if let Some((appearance, runtime, reduce_motion)) =
+            self.settings.theme_editor.previous_runtime.take()
+        {
+            tokens::install_runtime(ctx, appearance, runtime, reduce_motion);
         }
+    }
+
+    pub(in crate::app) fn cancel_theme_editor(&mut self, ctx: &Context) {
+        self.rollback_theme_preview(ctx);
+        self.settings.theme_editor.theme = None;
+    }
+
+    fn theme_status(&mut self, saved: &str) {
+        self.flash(if self.prefs_path.is_some() {
+            saved
+        } else {
+            self.prefs.lang.t("Только до выхода", "Until exit only")
+        });
+    }
+
+    fn save_appearance(&mut self, ctx: &Context, previous: Preferences) -> bool {
+        if let Err(issue) = self.try_persist() {
+            self.prefs = previous;
+            self.rollback_theme_preview(ctx);
+            self.report(issue);
+            return false;
+        }
+        self.apply_theme_now(ctx);
+        if self.prefs_path.is_none() {
+            self.theme_status("");
+        }
+        true
+    }
+
+    fn save_theme_draft(&mut self, ctx: &Context) {
+        let Some(draft) = self.settings.theme_editor.theme.take() else {
+            return;
+        };
+        match self.save_theme(ctx, &draft) {
+            Ok(()) => self.theme_status(self.prefs.lang.t("Тема сохранена", "Theme saved")),
+            Err(issue) => {
+                self.settings.theme_editor.theme = Some(draft);
+                self.rollback_theme_preview(ctx);
+                self.report(issue);
+            }
+        }
+    }
+
+    fn delete_theme(&mut self, ctx: &Context, theme: &CustomThemeFile) {
+        let removed = self
+            .themes_dir()
+            .map(|dir| {
+                let path = dir.join(format!("{}.json", theme.id));
+                let backup = theme_file_backup(&dir, &path)?.ok_or(Issue::Missing)?;
+                themes::delete_custom_theme(&dir, &theme.id)?;
+                Ok((dir, path, backup))
+            })
+            .transpose();
+        let removed = match removed {
+            Ok(removed) => removed,
+            Err(issue) => {
+                self.rollback_theme_preview(ctx);
+                self.report(issue);
+                return;
+            }
+        };
+        let previous = self.prefs.clone();
+        self.prefs.theme_preset = theme.base.appearance().preset_id().into();
+        themes::sync_appearance_base(&mut self.prefs, &self.custom_themes);
+        if !self.save_appearance(ctx, previous) {
+            if let Some((dir, path, backup)) = removed {
+                if let Err(issue) = crate::preferences::atomic_write(&path, &backup) {
+                    self.report(issue);
+                }
+                self.theme_watcher.record_themes_saved(&dir);
+            }
+            return;
+        }
+        self.custom_themes.retain(|t| t.id != theme.id);
+        self.settings.theme_editor.theme = None;
+        if let Some((dir, _, _)) = removed {
+            self.theme_watcher.record_themes_saved(&dir);
+        }
+    }
+
+    fn save_theme(&mut self, ctx: &Context, theme: &CustomThemeFile) -> Checked<()> {
+        theme.validate()?;
+        let _ = theme.to_json_pretty()?;
+        let existing = self.custom_themes.iter().position(|t| t.id == theme.id);
+        if existing.is_none() && self.custom_themes.len() >= themes::MAX_CUSTOM_THEMES {
+            return Err(Issue::Storage);
+        }
+        let written = if let Some(dir) = self.themes_dir() {
+            let path = dir.join(format!("{}.json", theme.id));
+            let backup = theme_file_backup(&dir, &path)?;
+            themes::save_custom_theme(&dir, theme)?;
+            Some((dir, path, backup))
+        } else {
+            None
+        };
+
+        let previous = self.prefs.clone();
+        self.prefs.theme_preset = theme.preset_key();
+        self.prefs.theme = theme.base.appearance();
+        if let Err(issue) = self.try_persist() {
+            self.prefs = previous;
+            if let Some((dir, path, backup)) = &written {
+                let restored = match backup {
+                    Some(bytes) => crate::preferences::atomic_write(path, bytes),
+                    None => themes::delete_custom_theme(dir, &theme.id),
+                };
+                self.theme_watcher.record_themes_saved(dir);
+                restored?;
+            }
+            return Err(issue);
+        }
+
+        if let Some(index) = existing {
+            self.custom_themes[index] = theme.clone();
+        } else {
+            self.custom_themes.push(theme.clone());
+        }
+        if let Some((dir, _, _)) = &written {
+            self.theme_watcher.record_themes_saved(dir);
+        }
+        self.apply_theme_now(ctx);
+        Ok(())
     }
 
     pub(in crate::app) fn import_theme_json(&mut self, ctx: &Context, data: dto::Secret) {
         let l = self.prefs.lang;
-        match CustomThemeFile::parse_json(data.0.as_bytes()) {
-            Ok(theme) => {
-                if let Some(dir) = self.themes_dir() {
-                    if let Err(e) = themes::save_custom_theme(&dir, &theme) {
-                        self.report(e);
-                        return;
-                    }
-                    self.theme_watcher.record_themes_saved(&dir);
-                }
-                if let Some(slot) = self.custom_themes.iter_mut().find(|t| t.id == theme.id) {
-                    *slot = theme.clone();
-                } else {
-                    self.custom_themes.push(theme.clone());
-                }
-                self.prefs.theme_preset = theme.preset_key();
-                themes::sync_appearance_base(&mut self.prefs, &self.custom_themes);
-                self.apply_theme_now(ctx);
-                self.persist();
-                self.flash(l.t("Тема импортирована", "Theme imported"));
+        match CustomThemeFile::parse_json(data.0.as_bytes())
+            .and_then(|theme| self.save_theme(ctx, &theme))
+        {
+            Ok(()) => self.theme_status(l.t("Тема импортирована", "Theme imported")),
+            Err(issue) => {
+                self.rollback_theme_preview(ctx);
+                self.report(issue);
             }
-            Err(e) => self.report(e),
         }
     }
 
@@ -1169,9 +1311,13 @@ impl App {
             c::line(ui, 32., |ui| {
                 ui.label(l.t("Конфиг JSON для ИИ-клиента", "JSON config for AI client"));
                 c::trailing(ui, |ui| {
-                    if c::primary(ui, l.t("Копировать JSON", "Copy JSON"), icon::COPY)
-                        .on_hover_text(l.t("Копировать MCP-конфиг JSON", "Copy MCP config JSON"))
-                        .clicked()
+                    if c::primary(
+                        ui,
+                        l.t("Скопировать конфигурацию", "Copy configuration"),
+                        icon::COPY,
+                    )
+                    .on_hover_text(l.t("Копировать MCP-конфиг JSON", "Copy MCP config JSON"))
+                    .clicked()
                     {
                         self.copy(&json, false);
                     }
@@ -1198,5 +1344,139 @@ impl App {
                 ),
             );
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn editor() -> (Context, App, Color32) {
+        let ctx = Context::default();
+        let options =
+            Options::parse(["--empty", "--no-save", "--no-tray", "--lang", "en"].map(Into::into))
+                .unwrap();
+        let mut app = App::new(&ctx, options, Rc::new(Cell::new(false)));
+        app.page = Page::Settings;
+        app.settings.tab = Section::Appearance;
+        let before = ThemeRuntime::get(&ctx).light.canvas;
+        let mut palette = Palette::DARK;
+        palette.canvas = Color32::from_rgb(12, 34, 56);
+        let draft = CustomThemeFile::from_palette(
+            "test-preview".into(),
+            "Test preview".into(),
+            None,
+            BaseMode::Dark,
+            palette,
+            &app.prefs,
+        );
+        app.preview_theme(&ctx, &draft);
+        app.settings.theme_editor.open_from(draft, false);
+        assert_ne!(ThemeRuntime::get(&ctx).light.canvas, before);
+        (ctx, app, before)
+    }
+
+    fn assert_rolled_back(ctx: &Context, app: &App, before: Color32) {
+        assert_eq!(ThemeRuntime::get(ctx).light.canvas, before);
+        assert!(app.settings.theme_editor.previous_runtime.is_none());
+    }
+
+    #[test]
+    fn appearance_write_failure_keeps_draft_for_retry() {
+        for (block_theme_file, existing_file) in [(true, false), (false, false), (false, true)] {
+            let (ctx, mut app, before) = editor();
+            let temp = tempfile::tempdir().unwrap();
+            let prefs_path = temp.path().join("ui.json");
+            let theme_path = temp.path().join("themes/test-preview.json");
+            let blocker = if block_theme_file {
+                &theme_path
+            } else {
+                &prefs_path
+            };
+            std::fs::create_dir_all(blocker).unwrap();
+            let original_file = b"previous file contents";
+            if existing_file {
+                std::fs::create_dir(temp.path().join("themes")).unwrap();
+                std::fs::write(&theme_path, original_file).unwrap();
+            }
+            app.prefs_path = Some(prefs_path.clone());
+            let previous = app.prefs.clone();
+            app.save_theme_draft(&ctx);
+            assert_eq!(app.store.issue, Some(Issue::Storage));
+            assert!(app.notice.is_none());
+            assert_eq!(app.prefs, previous);
+            assert!(app.custom_themes.is_empty());
+            assert_eq!(
+                app.settings.theme_editor.theme.as_ref().unwrap().id,
+                "test-preview"
+            );
+            assert_rolled_back(&ctx, &app, before);
+            if existing_file {
+                assert_eq!(
+                    std::fs::read(&theme_path).unwrap(),
+                    original_file.as_slice()
+                );
+            } else if !block_theme_file {
+                assert!(!theme_path.exists());
+            }
+            std::fs::remove_dir(blocker).unwrap();
+            app.save_theme_draft(&ctx);
+            assert!(prefs_path.is_file());
+            assert!(theme_path.is_file());
+            assert!(app.settings.theme_editor.theme.is_none());
+        }
+    }
+
+    #[test]
+    fn appearance_cancel_restores_preview() {
+        let (ctx, mut app, before) = editor();
+        app.cancel_theme_editor(&ctx);
+        assert_rolled_back(&ctx, &app, before);
+        assert!(app.settings.theme_editor.theme.is_none());
+    }
+
+    #[test]
+    fn appearance_exit_paths_restore_preview() {
+        for action in ["navigation", "esc", "window"] {
+            let (ctx, mut app, before) = editor();
+            let mut input = egui::RawInput::default();
+            match action {
+                "esc" => input.events.push(egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }),
+                "window" => input
+                    .viewports
+                    .entry(egui::ViewportId::ROOT)
+                    .or_default()
+                    .events
+                    .push(egui::ViewportEvent::Close),
+                _ => app.page = Page::Home,
+            }
+            let _ = ctx.run(input, |ctx| app.frame(ctx));
+            assert_rolled_back(&ctx, &app, before);
+            assert!(app.settings.theme_editor.theme.is_none());
+        }
+    }
+
+    #[test]
+    fn appearance_no_save_reports_temporary_status() {
+        for (lang, status) in [
+            (Lang::En, "Until exit only"),
+            (Lang::Ru, "Только до выхода"),
+        ] {
+            let (ctx, mut app, before) = editor();
+            app.prefs.lang = lang;
+            app.save_theme_draft(&ctx);
+            assert_eq!(
+                app.notice.as_ref().map(|(text, _)| text.as_str()),
+                Some(status)
+            );
+            assert_ne!(ThemeRuntime::get(&ctx).light.canvas, before);
+            assert!(app.settings.theme_editor.theme.is_none());
+        }
     }
 }

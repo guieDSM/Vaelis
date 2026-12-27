@@ -228,6 +228,22 @@ pub fn install_style(ctx: &egui::Context, theme: Appearance, reduce_motion: bool
     );
 }
 
+impl super::themes::ThemeRuntime {
+    pub(crate) fn server_height(self, high_contrast: bool) -> f32 {
+        // Horizontal identity header, group and tags, optional separate flag.
+        (self.control
+            + 2. * (self.caption_size * 1.3).ceil()
+            + self.item_gap[1]
+            + if high_contrast { self.control } else { 0. })
+        .ceil()
+    }
+
+    pub(crate) fn pair_height(self) -> f32 {
+        self.row
+            .max(((self.label_size + self.caption_size) * 1.35 + self.item_gap[1]).ceil())
+    }
+}
+
 pub fn install_runtime(
     ctx: &egui::Context,
     theme: Appearance,
@@ -347,6 +363,35 @@ mod tests {
             }
             assert!(contrast(p.tint, p.selected) >= 4.5);
             assert!(contrast(p.positive, p.positive_bg) >= 4.5);
+        }
+    }
+}
+
+#[test]
+fn row_metrics_are_monotone() {
+    use super::themes::{CornerStyle, Density, ThemeRuntime};
+    let mut previous = [[0.; 3]; 3];
+    for density in [Density::Compact, Density::Standard, Density::Comfortable] {
+        let mut smaller = [0.; 3];
+        for (i, scale) in [85, 100, 130].into_iter().enumerate() {
+            let rt = ThemeRuntime::from_parts(
+                Palette::LIGHT,
+                Palette::DARK,
+                None,
+                density,
+                CornerStyle::Apple,
+                scale,
+            );
+            let heights = [
+                rt.pair_height(),
+                rt.server_height(false),
+                rt.server_height(true),
+            ];
+            for j in 0..3 {
+                assert!(heights[j] >= previous[i][j] && heights[j] >= smaller[j]);
+            }
+            previous[i] = heights;
+            smaller = heights;
         }
     }
 }

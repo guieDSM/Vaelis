@@ -127,6 +127,33 @@ impl Lang {
         }
         format!("{} {}", v, units[i])
     }
+    pub fn gib(self, bytes: u64) -> String {
+        let amount = bytes as f64 / (1_u64 << 30) as f64;
+        let number = if bytes > 0 && amount < 0.01 {
+            "< 0.01".to_owned()
+        } else {
+            format!("{amount:.2}")
+        };
+        let number = match self {
+            Self::Ru => number.replace('.', ","),
+            Self::En => number,
+        };
+        format!("{number} {}", self.t("ГиБ", "GiB"))
+    }
+
+    pub fn days_left(self, days: i64) -> String {
+        match self {
+            Self::Ru => match (days % 100, days % 10) {
+                (11..=14, _) => format!("Осталось {days} дней"),
+                (_, 1) => format!("Остался {days} день"),
+                (_, 2..=4) => format!("Осталось {days} дня"),
+                _ => format!("Осталось {days} дней"),
+            },
+            Self::En if days == 1 => "1 day left".into(),
+            Self::En => format!("{days} days left"),
+        }
+    }
+
     pub fn speed(self, value: u64) -> String {
         format!("{}{}", self.bytes(value), self.t("/с", "/s"))
     }

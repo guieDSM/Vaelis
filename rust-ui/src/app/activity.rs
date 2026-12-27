@@ -24,6 +24,13 @@ pub(super) struct Activity {
     results: Vec<Id>,
 }
 
+fn pause_label(l: Lang, count: u64) -> String {
+    match l {
+        Lang::Ru => format!("Пауза · +{count} новых"),
+        Lang::En => format!("Paused · +{count} new"),
+    }
+}
+
 impl Activity {
     pub fn live_connections(&self) -> bool {
         self.tab == Tab::Connections && !self.paused
@@ -153,14 +160,36 @@ impl App {
             c::trailing(ui, |ui| {
                 let log = self.activity.frozen.as_ref().unwrap_or(&self.log);
                 c::caption(ui, format!("{} / {}   ·   UTC", log.len(), log.total()));
-                if active {
-                    ui.colored_label(p.warning, l.t("Пауза", "Paused"));
+                if let Some(snapshot) = &self.activity.frozen {
+                    ui.colored_label(p.warning, pause_label(l, self.log.received_since(snapshot)));
                 }
             });
         });
         if clear {
             self.log.clear();
             self.activity.frozen = None;
+        }
+        let visible_log = self.activity.frozen.as_ref().unwrap_or(&self.log);
+        if let Some(error) = visible_log.latest_error() {
+            ui.horizontal(|ui| {
+                if ui.button(l.t("Только ошибки", "Errors only")).clicked() {
+                    *filter = LogFilter {
+                        level: Some(Level::Error),
+                        ..Default::default()
+                    };
+                    changed = true;
+                }
+                ui.add(
+                    egui::Label::new(format!(
+                        "{} · {} UTC · {}",
+                        l.t("Последняя ошибка", "Latest error"),
+                        traffic::utc_datetime(error.time),
+                        error.message
+                    ))
+                    .truncate(),
+                )
+                .on_hover_text(&error.message);
+            });
         }
         if changed {
             self.log.filter(filter);
@@ -567,5 +596,16 @@ impl App {
         if let Some(text) = copy {
             self.copy(&text, false);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pause_count_is_localized() {
+        assert_eq!(pause_label(Lang::Ru, 12), "Пауза · +12 новых");
+        assert_eq!(pause_label(Lang::En, 0), "Paused · +0 new");
     }
 }

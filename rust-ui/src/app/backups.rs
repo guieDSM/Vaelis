@@ -6,6 +6,7 @@ use dto::{BackupInfo, BackupPart};
 
 pub(super) struct Restore {
     at: i64,
+    bytes: u64,
     parts: Vec<BackupPart>,
 }
 
@@ -100,6 +101,7 @@ impl App {
                         if c::action_row(ui, icon::ARCHIVE, &date(info.at), &size).clicked() {
                             self.show(Dialog::Restore(Restore {
                                 at: info.at,
+                                bytes: info.bytes,
                                 parts: vec![],
                             }));
                         }
@@ -115,7 +117,21 @@ impl App {
         {
             return true;
         }
-        c::secondary(ui, date(form.at));
+        c::secondary(
+            ui,
+            format!("{} ? {}", l.t("Дата копии", "Backup date"), date(form.at)),
+        );
+        if !self.backend.demo() {
+            c::secondary(
+                ui,
+                format!(
+                    "{} ? {}",
+                    l.t("Размер всей копии", "Total backup size"),
+                    l.bytes(form.bytes)
+                ),
+            );
+        }
+        let mut selected_names = Vec::new();
         ui.add_space(6.);
         for (part, name) in [
             (
@@ -137,11 +153,34 @@ impl App {
                     form.parts.push(part);
                 }
             }
+            if selected {
+                selected_names.push(name);
+            }
         }
         ui.add_space(6.);
+        if selected_names.is_empty() {
+            c::secondary(
+                ui,
+                l.t(
+                    "Выберите разделы для замены.",
+                    "Select sections to replace.",
+                ),
+            );
+        } else {
+            c::secondary(
+                ui,
+                format!(
+                    "{} ({}/{}) ? {}",
+                    l.t("Будут заменены целиком", "Will be replaced in full"),
+                    selected_names.len(),
+                    BackupPart::ALL.len(),
+                    selected_names.join(", "),
+                ),
+            );
+        }
         c::secondary(ui, l.t(
-            "Ядро заменит данные в отмеченных разделах. Перед заменой оно сохранит текущую версию в отдельной копии.",
-            "The core will replace the selected data. It will save a separate backup of the current version first.",
+            "Перед восстановлением ядро автоматически создаст резервную копию текущих данных для отката.",
+            "Before restoring, the core automatically backs up the current data for rollback.",
         ));
         let ready = self.storage_ready(ui);
         match dialog_buttons(

@@ -4,6 +4,63 @@ use super::*;
 pub(super) use inspector::Inspector;
 use settings::number;
 
+pub(super) fn profile_reference(l: Lang, store: &Store, id: Id) -> (String, String) {
+    let Some(profile) = store.profile(id) else {
+        return (
+            format!("{} #{id}", l.t("Удалённый профиль", "Deleted profile")),
+            String::new(),
+        );
+    };
+    format_reference(
+        l,
+        profile.label(l),
+        store.group(profile.group).map(|group| group.name.as_str()),
+    )
+}
+
+fn format_reference(
+    l: Lang,
+    label: crate::server_label::ServerLabel,
+    group: Option<&str>,
+) -> (String, String) {
+    let mut parts = Vec::new();
+    if let Some(place) = label
+        .declared_country
+        .or(label.declared_region)
+        .or(label.measured_country)
+    {
+        parts.push(place.name(l));
+    } else if let Some(city) = label.city.as_deref() {
+        parts.push(city);
+    } else if let Some(category) = label.category_icon {
+        parts.push(category.name(l));
+    }
+    parts.push(&label.short_label);
+    parts.extend(group);
+    parts.extend(label.tags.iter().map(|tag| tag.text.as_str()));
+    parts.extend(label.multiplier_text.as_deref());
+    (parts.join(" · "), label.raw_safe)
+}
+
+pub(super) fn reference_combo<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    key: impl std::hash::Hash,
+    value: &mut T,
+    entries: &[(T, (String, String))],
+    width: f32,
+) {
+    let labels = entries
+        .iter()
+        .map(|(id, (text, _))| (*id, text.as_str()))
+        .collect::<Vec<_>>();
+    let response = ui
+        .scope(|ui| c::combo(ui, key, value, &labels, width))
+        .response;
+    if let Some((_, (text, raw))) = entries.iter().find(|(id, _)| id == value) {
+        response.on_hover_text(format!("{text}\n{raw}"));
+    }
+}
+
 impl App {
     pub(super) fn chain_editor(&self, ui: &mut Ui, id: Option<Id>, ids: &mut Vec<Id>) {
         let l = self.prefs.lang;
@@ -17,7 +74,7 @@ impl App {
         let mut remove = None;
         let mut swap = None;
         for (i, &hop) in ids.iter().enumerate() {
-            let name = self.server_name(hop);
+            let (name, raw) = profile_reference(l, &self.store, hop);
             c::line(ui, 36., |ui| {
                 let p = Palette::get(ui);
                 let (idx_rect, _) = ui.allocate_exact_size(vec2(22., 28.), Sense::hover());
@@ -32,10 +89,8 @@ impl App {
                 let name_width = (ui.available_width() - 122.).max(60.);
                 let (name_rect, name_resp) =
                     ui.allocate_exact_size(vec2(name_width, 28.), Sense::hover());
-                let cut = c::clipped(ui, name_rect, &name, body(size::BODY), p.text, Align::LEFT);
-                if cut {
-                    name_resp.on_hover_text(&name);
-                }
+                c::clipped(ui, name_rect, &name, body(size::BODY), p.text, Align::LEFT);
+                name_resp.on_hover_text(format!("{name}\n{raw}"));
                 c::trailing(ui, |ui| {
                     if c::tool(
                         ui,
@@ -75,7 +130,10 @@ impl App {
         }
         if ids.len() < 16 {
             let mut selected = None;
-            let mut choices = vec![(None, l.t("Добавить сервер", "Add server"))];
+            let mut choices = vec![(
+                None,
+                (l.t("Добавить сервер", "Add server").into(), String::new()),
+            )];
             choices.extend(
                 self.store
                     .profiles
@@ -85,10 +143,10 @@ impl App {
                             && !ids.contains(&p.id)
                             && !matches!(p.protocol.as_str(), "chain" | "autoselector")
                     })
-                    .map(|p| (Some(p.id), p.name.as_str())),
+                    .map(|p| (Some(p.id), profile_reference(l, &self.store, p.id))),
             );
             if choices.len() > 1 {
-                c::combo(ui, "hop", &mut selected, &choices, ui.available_width());
+                reference_combo(ui, "hop", &mut selected, &choices, ui.available_width());
                 if let Some(hop) = selected {
                     ids.push(hop);
                 }
@@ -102,13 +160,6 @@ impl App {
                 );
             }
         }
-    }
-
-    fn server_name(&self, id: Id) -> String {
-        self.store
-            .profile(id)
-            .map(|p| p.name.clone())
-            .unwrap_or_else(|| format!("{} #{id}", self.prefs.lang.server()))
     }
 
     pub(super) fn selector_editor(&self, ui: &mut Ui, s: &mut dto::Selector, reveal: &mut bool) {
@@ -326,5 +377,53 @@ impl App {
             }
             c::checkbox(ui, reveal, l.t("Показать адреса", "Show URLs"));
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::routing::{outcome, target_name};
+    use crate::server_label::parse_server_label;
+
+    #[test]
+    fn deleted_selector_reference_keeps_id() {
+        let store = Store::default();
+        for (lang, expected) in [
+            (Lang::En, "Deleted profile #42"),
+            (Lang::Ru, "Удалённый профиль #42"),
+        ] {
+            assert_eq!(profile_reference(lang, &store, 42).0, expected);
+            assert_eq!(
+                target_name(lang, &store, dto::Target::Profile(42)),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn renamed_selector_reference_uses_current_name_and_group() {
+        for (name, prefix) in [("Old relay", "Old"), ("New relay", "New")] {
+            let (text, raw) = format_reference(
+                Lang::En,
+                parse_server_label(name, Lang::En),
+                Some("Subscription"),
+            );
+            assert_eq!(text, format!("{prefix} · Subscription · relay"));
+            assert_eq!(raw, name);
+        }
+    }
+
+    #[test]
+    fn selector_reference_special_outcomes_are_localized() {
+        let store = Store::default();
+        for (lang, direct, block, default) in [
+            (Lang::En, "Direct", "Block", "Default"),
+            (Lang::Ru, "Напрямую", "Блокировать", "По умолчанию"),
+        ] {
+            assert_eq!(target_name(lang, &store, dto::Target::DIRECT), direct);
+            assert_eq!(target_name(lang, &store, dto::Target::BLOCK), block);
+            assert_eq!(outcome(lang, &store, dto::Action::Route, None).0, default);
+        }
     }
 }

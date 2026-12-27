@@ -427,6 +427,20 @@ impl Target {
         })
     }
 
+    pub fn site_scope(text: &str) -> Option<(String, String)> {
+        let Self::Suffix(suffix) = Self::site(text).ok()? else {
+            return None;
+        };
+        let text = text.trim();
+        let url = if text.contains("://") {
+            validation::web_url(text).ok()?
+        } else {
+            validation::web_url(&format!("https://{text}")).ok()?
+        };
+        let host = validation::host(url.host_str()?).ok()?;
+        Some((host, suffix))
+    }
+
     pub fn inspect(text: &str) -> Checked<Self> {
         let text = text.trim();
         if text.starts_with('/')
@@ -588,6 +602,16 @@ fn matches_target(rule: &Value, target: &Target) -> Match {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn site_scope_shows_normalized_host_and_registrable_suffix() {
+        assert_eq!(
+            Target::site_scope("https://Video.Example.co.uk/path?token=hidden"),
+            Some(("video.example.co.uk".into(), "example.co.uk".into()))
+        );
+        assert_eq!(Target::site_scope("192.0.2.1"), None);
+        assert_eq!(Target::site_scope("co.uk"), None);
+    }
 
     #[test]
     fn qt_v1_and_legacy_round_trip() {

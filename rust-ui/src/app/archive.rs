@@ -103,7 +103,7 @@ impl App {
 
     pub(super) fn archive(&mut self, ui: &mut Ui, a: &mut Archive) -> bool {
         let l = self.prefs.lang;
-        if dialog_header(ui, l, l.t("Архив переноса", "Migration archive")) {
+        if dialog_header(ui, l, l.t("Архив миграции", "Migration archive")) {
             return true;
         }
         if self.waiting.is_some() {
@@ -132,8 +132,8 @@ impl App {
         c::caption(
             ui,
             l.t(
-                "Откройте запись для сохранения исходного JSON.",
-                "Choose a record to save its original JSON.",
+                "Здесь хранятся исходные записи миграции. Архив подписок находится отдельно. Откройте запись, чтобы сохранить её JSON.",
+                "This archive holds original migration records. The subscription archive is separate. Choose a record to save its original JSON.",
             ),
         );
         if a.rows.is_empty() {

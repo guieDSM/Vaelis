@@ -216,7 +216,7 @@ impl McpServer {
             }
             "vaelis://theme/schema" => theme_schema_json(),
             "vaelis://theme/current" => {
-                let prefs = self.themes.read_ui_prefs().unwrap_or_default();
+                let prefs = self.themes.read_public_ui_prefs().unwrap_or_default();
                 let preset = prefs
                     .get("theme_preset")
                     .and_then(Value::as_str)
@@ -284,25 +284,32 @@ impl McpServer {
             .unwrap_or_default();
 
         match name {
-            "diagnose-connection" => jsonrpc_ok(
-                id,
-                json!({
-                    "description": "Step-by-step VPN, DNS, and routing diagnostics workflow.",
-                    "messages": [{
-                        "role": "user",
-                        "content": {
-                            "type": "text",
-                            "text": "Diagnose the user's Vaelis VPN connection step by step:\n\
-                1. Call `diagnostics_snapshot` and `status_get` to inspect runtime phase, recovery_pending, capabilities, and settings.\n\
-                2. Call `logs_tail` (limit=50) to check recent warnings/errors.\n\
-                3. If a specific website or app fails, call `route_explain` with its domain/IP/process to verify which rule and outbound matched.\n\
-                4. Call `profile_test` (kind='tcp' or 'url') on the active or candidate profiles to check reachability and latency.\n\
-                5. If config validation is in doubt, call `config_validate` before suggesting changes.\n\
-                6. Summarize root cause and actionable next steps clearly; never request or print raw credentials."
-                        }
-                    }]
-                }),
-            ),
+            "diagnose-connection" => {
+                let probe_step = if self.mode == AccessMode::Full {
+                    "4. Only if the user explicitly requests an active probe, call `profile_test` with ids and kind='tcp' or 'url'. Probes can persist measurements. URL tests leave unavailable profiles in the catalog."
+                } else {
+                    "4. For AutoSelector inspection, call `profile_test` with selector_profile_id alone. Active probes require full mode."
+                };
+                jsonrpc_ok(
+                    id,
+                    json!({
+                        "description": "Step-by-step VPN, DNS, and routing diagnostics workflow.",
+                        "messages": [{
+                            "role": "user",
+                            "content": {
+                                "type": "text",
+                                "text": format!("Diagnose the user's Vaelis VPN connection step by step:\n\
+                    1. Call `diagnostics_snapshot` and `status_get` to inspect runtime phase, recovery_pending, capabilities, and settings.\n\
+                    2. Call `logs_tail` (limit=50) to check recent warnings/errors.\n\
+                    3. If a specific website or app fails, call `route_explain` with its domain/IP/process to verify which rule and outbound matched.\n\
+                    {probe_step}\n\
+                    5. If config validation is in doubt, call `config_validate` before suggesting changes.\n\
+                    6. Summarize root cause and actionable next steps clearly; never request or print raw credentials.")
+                            }
+                        }]
+                    }),
+                )
+            }
             "create-custom-theme" => {
                 let mood = args
                     .get("mood")

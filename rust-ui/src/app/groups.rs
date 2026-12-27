@@ -48,32 +48,53 @@ impl App {
             self.new_group(None);
         }
         if key(egui::Key::U) {
-            self.refresh_subscriptions();
+            self.refresh_subscriptions(ctx);
         }
     }
-    fn refresh_subscriptions(&mut self) {
-        let ids = self
+    fn refresh_subscriptions(&mut self, ctx: &Context) {
+        let key = egui::Id::new("subscription_refresh_queue");
+        if !self.store.link.ready()
+            || !self.store.jobs.is_empty()
+            || self.store.pending(Purpose::Refresh)
+            || ctx
+                .data(|data| data.get_temp::<std::collections::VecDeque<dto::Id>>(key))
+                .is_some_and(|queue| !queue.is_empty())
+        {
+            return;
+        }
+        let queue: std::collections::VecDeque<_> = self
             .store
             .groups
             .iter()
             .filter(|g| g.subscribed && !g.archived)
             .map(|g| g.id)
-            .collect::<Vec<_>>();
-        if !self.store.link.ready()
-            || !self.store.jobs.is_empty()
-            || self.store.pending(Purpose::Refresh)
-        {
-            return;
-        }
-        for group_id in ids {
-            self.store.queue(Op::Refresh { group_id }, Purpose::Refresh);
-        }
+            .collect();
+        ctx.data_mut(|data| data.insert_temp(key, queue));
     }
+
     pub(super) fn groups(&mut self, ui: &mut Ui) {
         let p = Palette::get(ui);
         let l = self.prefs.lang;
         let ready = self.store.link.ready();
+        let key = egui::Id::new("subscription_refresh_queue");
+        let mut queue = ui.ctx().data_mut(|data| {
+            data.get_temp::<std::collections::VecDeque<dto::Id>>(key)
+                .unwrap_or_default()
+        });
+        if ready && self.store.jobs.is_empty() && !self.store.pending(Purpose::Refresh) {
+            queue.retain(|id| {
+                self.store
+                    .group(*id)
+                    .is_some_and(|g| g.subscribed && !g.archived)
+            });
+            if let Some(group_id) = queue.pop_front() {
+                self.store.queue(Op::Refresh { group_id }, Purpose::Refresh);
+            }
+        }
+        let queued = queue.len();
+        ui.ctx().data_mut(|data| data.insert_temp(key, queue));
         let can_refresh = ready
+            && queued == 0
             && self.store.jobs.is_empty()
             && !self.store.pending(Purpose::Refresh)
             && self
@@ -101,11 +122,31 @@ impl App {
                     )
                     .clicked()
                     {
-                        self.refresh_subscriptions();
+                        self.refresh_subscriptions(ui.ctx());
                     }
                 });
             });
         });
+        if queued > 0 {
+            ui.label(format!(
+                "{} {queued}",
+                l.t("В очереди на обновление", "Queued for refresh")
+            ));
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
+        }
+        if self.store.pending(Purpose::Refresh) {
+            ui.label(l.t(
+                "Запросы обновления в очереди или ожидают ответа",
+                "Refresh requests queued or awaiting a reply",
+            ));
+        }
+        if !self.store.jobs.is_empty() {
+            ui.label(format!(
+                "{} {}",
+                l.t("Активных фоновых задач", "Active background jobs"),
+                self.store.jobs.len()
+            ));
+        }
         ui.add_space(9.);
         c::line(ui, 36., |ui| {
             let width = ui.available_width();
@@ -169,9 +210,10 @@ impl App {
                     let g = groups[n];
                     ui.push_id(g.id, |ui| {
                         c::line(ui, 72., |ui| {
-                            let w = ui.available_width() - 124.;
+                            let w = (ui.available_width() - 124.).max(40.);
                             let (rect, r) = ui.allocate_exact_size(vec2(w, 72.), Sense::click());
-                            c::row_background(ui, &r, false);
+                            let selected = self.catalog.filter.group == Some(g.id);
+                            c::row_background(ui, &r, selected);
                             r.widget_info(|| {
                                 egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &g.name)
                             });
@@ -187,69 +229,58 @@ impl App {
                                 icon_font(21.),
                                 if g.subscribed { p.tint } else { p.subtle },
                             );
-                            let mut sub = l.profiles(g.count as usize);
-                            if g.subscribed {
-                                sub.push_str("   ·   ");
-                                sub.push_str(&age(now, g.last_update, l));
-                            } else {
-                                sub.push_str(l.t("   ·   Локальная группа", "   ·   Local group"));
+                            let (quota, expiry) = quota_summary(g, now, l);
+                            let mut heading = g.name.clone();
+                            if let Some(expiry) = expiry {
+                                heading = format!("{expiry} · {heading}");
                             }
-                            let extra = if g.quota.total.is_some() { 174. } else { 0. };
-                            let mut cut = c::pair(
-                                ui,
-                                c::column(rect, 40., w - 48. - extra),
-                                &g.name,
-                                &sub,
-                                false,
-                            );
-                            let mut title = format!("{}\n{}", g.name, sub);
-                            if let Some(total) = g.quota.total {
-                                let used = g
-                                    .quota
-                                    .download
-                                    .unwrap_or_default()
-                                    .saturating_add(g.quota.upload.unwrap_or_default());
-                                let text = format!("{} / {}", l.bytes(used), l.bytes(total));
-                                let bar = c::column(rect, w - 165., 156.);
+                            let details = if g.subscribed {
+                                format!(
+                                    "{} · {}",
+                                    l.profiles(g.count as usize),
+                                    age(now, g.last_update, l)
+                                )
+                            } else {
+                                l.t(
+                                    "Локальная группа · не перезаписывается при обновлении",
+                                    "Local group · preserved during refresh",
+                                )
+                                .into()
+                            };
+                            let column = c::column(rect, 40., (w - 48.).max(0.));
+                            let pair = if quota.is_some() {
+                                column.translate(vec2(0., -10.))
+                            } else {
+                                column
+                            };
+                            let mut cut = c::pair(ui, pair, &heading, &details, selected);
+                            let mut tooltip = format!("{heading}\n{details}");
+                            if let Some(quota) = quota {
                                 cut |= c::clipped(
                                     ui,
-                                    bar.translate(vec2(0., -9.)),
-                                    &text,
+                                    column.translate(vec2(0., 20.)),
+                                    &quota,
                                     body(size::CAPTION),
                                     p.subtle,
                                     Align::LEFT,
                                 );
-                                let bar = Rect::from_min_size(
-                                    pos2(bar.left(), bar.center().y + 8.),
-                                    vec2(bar.width(), 4.),
-                                );
-                                let ratio = (used as f64 / total.max(1) as f64).min(1.) as f32;
-                                ui.painter().rect_filled(bar, 2, p.line);
-                                ui.painter().rect_filled(
-                                    Rect::from_min_size(bar.min, vec2(bar.width() * ratio, 4.)),
-                                    2,
-                                    if ratio >= 0.95 { p.warning } else { p.tint },
-                                );
-                                title.push_str(&format!("\n{text}"));
-                            }
-                            if let Some(expires) = g.quota.expires_at {
-                                let days = expires.saturating_sub(now).div_euclid(86400);
-                                title.push('\n');
-                                title.push_str(&if days < 0 {
-                                    l.t("Срок истёк", "Expired").into()
-                                } else {
-                                    format!("{} {days}", l.t("Осталось дней", "Days left"))
-                                });
+                                tooltip.push_str(&format!("\n{quota}"));
                             }
                             if r.clicked() {
                                 command = Some((g.id, GroupAction::Open));
                             }
-                            if cut || g.quota.expires_at.is_some() {
-                                r.on_hover_text(title);
+                            if cut {
+                                r.on_hover_text(tooltip);
                             }
                             if g.subscribed {
                                 ui.add_enabled_ui(can_refresh && !g.archived, |ui| {
-                                    if c::tool(ui, icon::ARROWS_CLOCKWISE, l.refresh()).clicked() {
+                                    if c::tool(
+                                        ui,
+                                        icon::ARROWS_CLOCKWISE,
+                                        l.t("Обновить эту подписку", "Refresh this subscription"),
+                                    )
+                                    .clicked()
+                                    {
                                         command = Some((g.id, GroupAction::Refresh));
                                     }
                                 });
@@ -262,7 +293,7 @@ impl App {
                             let more = c::tool(ui, icon::DOTS_THREE, l.t("Действия", "Actions"));
                             egui::Popup::menu(&more).show(|ui| {
                                 for (a, label) in [
-                                    (GroupAction::Open, l.t("Показать профили", "Show profiles")),
+                                    (GroupAction::Open, l.t("Открыть", "Open")),
                                     (GroupAction::Up, l.t("Переместить выше", "Move up")),
                                     (GroupAction::Down, l.t("Переместить ниже", "Move down")),
                                     (
@@ -341,6 +372,57 @@ impl App {
     }
 }
 
+fn quota_summary(g: &dto::GroupInfo, now: i64, l: Lang) -> (Option<String>, Option<String>) {
+    if !g.subscribed {
+        return (None, None);
+    }
+    let quota = &g.quota;
+    let limit = quota.total.filter(|&total| total > 0);
+    let used = match (quota.upload, quota.download) {
+        (Some(upload), Some(download)) => Some(upload.saturating_add(download)),
+        _ => None,
+    };
+    let usage = match (used, limit) {
+        (Some(used), Some(total)) if used > total => {
+            let excess = l.gib(used.saturating_sub(total));
+            match l {
+                Lang::Ru => format!("Перерасход {excess}"),
+                Lang::En => format!("Over quota by {excess}"),
+            }
+        }
+        (Some(used), Some(total)) => {
+            let remaining = l.gib(total.saturating_sub(used));
+            let total = l.gib(total);
+            match l {
+                Lang::Ru => format!("Осталось {remaining} из {total}"),
+                Lang::En => format!("{remaining} of {total} remaining"),
+            }
+        }
+        (Some(used), None) => format!("{} {}", l.t("Расход", "Used"), l.gib(used)),
+        (None, _) => match quota.upload.or(quota.download) {
+            Some(partial) => format!("{} ≥ {}", l.t("Расход", "Used"), l.gib(partial)),
+            None => l.t("Расход не передан", "Usage unavailable").into(),
+        },
+    };
+    let limit_note = match (used, limit) {
+        (_, None) => l.t("Лимит не передан", "Limit unavailable").into(),
+        (None, Some(total)) => format!("{} {}", l.t("Лимит", "Limit"), l.gib(total)),
+        _ => String::new(),
+    };
+    let usage = if limit_note.is_empty() {
+        usage
+    } else {
+        format!("{usage} · {limit_note}")
+    };
+    let expiry = match quota.expires_at.map(|at| at.saturating_sub(now)) {
+        None => l.t("Срок не передан", "Expiry unavailable").into(),
+        Some(..=0) => l.t("Срок истёк", "Expired").into(),
+        Some(1..86400) => l.t("Менее суток", "Less than a day").into(),
+        Some(seconds) => l.days_left(seconds / 86400),
+    };
+    (Some(usage), Some(expiry))
+}
+
 fn age(now: i64, updated: i64, l: Lang) -> String {
     if updated <= 0 {
         return l.t("Ещё не обновлялась", "Never updated").into();
@@ -353,4 +435,87 @@ fn age(now: i64, updated: i64, l: Lang) -> String {
         _ => (elapsed / 86400, l.t("дн.", "d")),
     };
     format!("{n} {unit} {}", l.t("назад", "ago"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GIB: u64 = 1 << 30;
+
+    fn group(quota: dto::Quota) -> dto::GroupInfo {
+        dto::GroupInfo {
+            id: 1,
+            name: "Test".into(),
+            archived: false,
+            subscribed: true,
+            last_update: 0,
+            count: 0,
+            quota,
+        }
+    }
+
+    #[test]
+    fn quota_summary_usage() {
+        let mut g = group(dto::Quota {
+            upload: Some(GIB),
+            download: Some(2 * GIB),
+            total: Some(5 * GIB),
+            expires_at: None,
+        });
+        assert_eq!(
+            quota_summary(&g, 0, Lang::Ru).0.as_deref(),
+            Some("Осталось 2,00 ГиБ из 5,00 ГиБ")
+        );
+        g.quota.total = Some(2 * GIB);
+        assert_eq!(
+            quota_summary(&g, 0, Lang::En).0.as_deref(),
+            Some("Over quota by 1.00 GiB")
+        );
+        g.quota.upload = None;
+        assert_eq!(
+            quota_summary(&g, 0, Lang::Ru).0.as_deref(),
+            Some("Расход ≥ 2,00 ГиБ · Лимит 2,00 ГиБ")
+        );
+        g.quota.total = Some(0);
+        assert_eq!(
+            quota_summary(&g, 0, Lang::En).0.as_deref(),
+            Some("Used ≥ 2.00 GiB · Limit unavailable")
+        );
+        g.quota.total = None;
+        g.quota.download = None;
+        assert_eq!(
+            quota_summary(&g, 0, Lang::En).0.as_deref(),
+            Some("Usage unavailable · Limit unavailable")
+        );
+        g.quota.upload = Some(u64::MAX);
+        g.quota.download = Some(1);
+        g.quota.total = Some(u64::MAX);
+        assert!(
+            quota_summary(&g, 0, Lang::En)
+                .0
+                .is_some_and(|s| s.starts_with("0.00 GiB"))
+        );
+    }
+
+    #[test]
+    fn quota_summary_expiry_and_local_group() {
+        let mut g = group(dto::Quota::default());
+        let now = 100;
+        for (expiry, ru, en) in [
+            (None, "Срок не передан", "Expiry unavailable"),
+            (Some(now - 1), "Срок истёк", "Expired"),
+            (Some(now), "Срок истёк", "Expired"),
+            (Some(now + 6 * 3600), "Менее суток", "Less than a day"),
+            (Some(now + 86400), "Остался 1 день", "1 day left"),
+            (Some(now + 11 * 86400), "Осталось 11 дней", "11 days left"),
+            (Some(now + 23 * 86400), "Осталось 23 дня", "23 days left"),
+        ] {
+            g.quota.expires_at = expiry;
+            assert_eq!(quota_summary(&g, now, Lang::Ru).1.as_deref(), Some(ru));
+            assert_eq!(quota_summary(&g, now, Lang::En).1.as_deref(), Some(en));
+        }
+        g.subscribed = false;
+        assert_eq!(quota_summary(&g, now, Lang::Ru), (None, None));
+    }
 }

@@ -220,12 +220,16 @@ pub fn resolve_png(
 }
 
 pub fn tray_rgba(png_bytes: &[u8], connected: bool) -> Option<Vec<u8>> {
-    use image::{Pixel, Rgba, imageops::FilterType};
+    use image::imageops::FilterType;
 
-    let mut pixels = image::load_from_memory(png_bytes)
+    let pixels = image::load_from_memory(png_bytes)
         .ok()?
         .resize_exact(TRAY_ICON_SIDE, TRAY_ICON_SIDE, FilterType::Lanczos3)
         .into_rgba8();
+    Some(tray_pixels(pixels, connected))
+}
+pub(crate) fn tray_pixels(mut pixels: image::RgbaImage, connected: bool) -> Vec<u8> {
+    use image::{Pixel, Rgba};
     if connected {
         for (x, y, pixel) in pixels.enumerate_pixels_mut() {
             let distance = (x as f32 - 25.5).hypot(y as f32 - 25.5);
@@ -236,7 +240,7 @@ pub fn tray_rgba(png_bytes: &[u8], connected: bool) -> Option<Vec<u8>> {
             }
         }
     }
-    Some(pixels.into_raw())
+    pixels.into_raw()
 }
 
 pub fn color_image(png_bytes: &[u8], side: u32) -> eframe::egui::ColorImage {
