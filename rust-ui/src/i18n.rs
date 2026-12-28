@@ -340,8 +340,12 @@ impl Lang {
                 "This core build does not support the operation.",
             ),
             Issue::Timeout => self.t(
-                "Время ожидания истекло. Проверьте состояние ядра.",
-                "Request timed out. Check core status.",
+                "Время ожидания ответа от ядра истекло. Проверьте состояние ядра.",
+                "Core IPC request timed out. Check core status.",
+            ),
+            Issue::OperationTimeout => self.t(
+                "Операция не успела завершиться за отведённое время. Повторите попытку.",
+                "The operation timed out. Please try again.",
             ),
             Issue::CoreExit=>self.t("Ядро завершилось с ошибкой. После повторного запуска проверьте состояние сети.","The core exited with an error. Reconnect and check the network state."),
             Issue::Offline => self.t(

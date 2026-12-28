@@ -539,7 +539,6 @@ impl App {
                             },
                             Purpose::Test,
                         );
-                        self.open_tests();
                         true
                     }
                     Err(msg) => {

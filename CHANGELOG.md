@@ -2,6 +2,16 @@
 
 All notable changes to **Vaelis** are documented in this file.
 
+## [0.3.4] — 2026-12-28
+
+### Fixed
+- **Production Xray Outbound Binding Under `TUN`:** extracted `bind_xray_outbounds()` from probe setup and applied it in production `vaelis-engine` when `TUN` is active so bridged Xray / `XrayConfig` WAN dials bind directly to the physical adapter instead of looping back into sing-box `TUN`.
+- **Timeout Attribution, Silent Refresh & Stale Telemetry:** reserved the core-health IPC timeout message (`Issue::Timeout`) for actual IPC deadline expiration, separated non-IPC command/job timeouts (`Issue::OperationTimeout`), stopped promoting unknown automatic background subscription-refresh failures to the global banner, rescheduled core monitoring relative to completion with bounded backoff (`1–8 s`), and marked stale traffic rates in **Home**.
+- **Speedtest Resilience & Error Placement:** switched `ProbePlan::speed()` to independent per-metric budgets (`warm-up 2 s`, `latency 5 s`, `download 9 s`, `upload 12 s`), fixed wrapped `ureq::Error::Timeout` classification via `io::Error::downcast`, added one fresh-agent `1,000,000`-byte retry for eligible early/empty built-in download failures (never retrying `403`, `429`, TLS, auth, cancel, or custom URLs) plus a `1 MiB` built-in upload timeout fallback, and moved the phase warning box below all three metrics listing missing measurements.
+- **Persistent Connection Modes:** added backwards-compatible `tun`, `system_proxy`, and `system_dns` fields to `ui.json`, saved immediately on disconnected toggles and confirmed connected starts without overwriting saved intent when elevation is declined, cleared them when **Remember server, route, and connection modes** is disabled, and guarded unattended auto-connect if saved `TUN`/`DNS` requirements are unavailable.
+- **System Tray Popup Lifecycle:** switched the popup to `Closed → MeasuringHidden → Visible → Closed` with constant `with_active(false)` so Windows never flashes or recreates the viewport during measurement, ignored duplicate clicks inside the `200 ms` debounce window, and stopped right-clicking the tray icon from revealing the hidden main window when a dialog is open.
+- **Inline Advanced Tests:** removed automatic navigation to **Diagnostics** when submitting tests from `…` / profile context menus so results appear inline on **Profiles**.
+
 ## [0.3.3] — 2026-12-28
 
 ### Fixed

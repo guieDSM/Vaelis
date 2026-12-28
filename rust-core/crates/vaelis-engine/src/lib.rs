@@ -59,7 +59,12 @@ impl Prepared {
         route: &Route,
     ) -> Result<Self> {
         let mut reservations = Reservations::default();
-        let plan = vaelis_config::compile(catalog, &mut reservations, settings, start, route)?;
+        let mut plan = vaelis_config::compile(catalog, &mut reservations, settings, start, route)?;
+        // Validate the same bindings we start. Privilege alone also covers DNS-only plans.
+        if start.tun && !plan.xray.is_empty() {
+            let iface = vaelis_sys::ProbeInterface::current()?;
+            probe::bind_xray_outbounds(&mut plan, iface.name());
+        }
         // Aggregate counters include connections that start and finish between
         // snapshots. Only attribute them when all bytes belong to one profile.
         let aggregate = (route.default_outbound == Target::PROXY

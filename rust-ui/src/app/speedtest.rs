@@ -106,7 +106,35 @@ fn metrics(ui: &mut Ui, l: Lang, sample: &Sample, peer: &Sample, color: Color32)
         }
     }
     if let Some(error) = sample.error {
-        ui.colored_label(p.error, l.error(error));
+        let mut missing = Vec::new();
+        if sample.download_bps.is_none() {
+            missing.push(l.t("Скачивание", "Download"));
+        }
+        if sample.upload_bps.is_none() {
+            missing.push(l.t("Отдача", "Upload"));
+        }
+        if sample.latency_ms.is_none() {
+            missing.push(l.t("Пинг", "Ping"));
+        }
+        ui.add_space(6.);
+        egui::Frame::new()
+            .fill(p.error.linear_multiply(0.10))
+            .stroke(Stroke::new(1_f32, p.error.linear_multiply(0.35)))
+            .corner_radius(6)
+            .inner_margin(egui::Margin::symmetric(8, 6))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let text = if missing.is_empty() {
+                    l.error(error).to_owned()
+                } else {
+                    format!("{} · {}", missing.join(", "), l.error(error))
+                };
+                ui.label(
+                    RichText::new(text)
+                        .size(ThemeRuntime::get(ui.ctx()).caption_size - 0.5)
+                        .color(p.error),
+                );
+            });
     }
 }
 

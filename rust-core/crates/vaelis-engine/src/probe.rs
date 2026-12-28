@@ -84,12 +84,7 @@ pub fn prepare_probe(
         timeout: Duration::from_millis(settings.test_timeout_ms.into()),
     })
 }
-fn bind_config(plan: &mut vaelis_config::Plan, name: &str) {
-    let route = &mut plan.sing["route"];
-    if let Some(fields) = route.as_object_mut() {
-        fields.remove("auto_detect_interface");
-    }
-    route["default_interface"] = name.into();
+pub(crate) fn bind_xray_outbounds(plan: &mut vaelis_config::Plan, name: &str) {
     for config in &mut plan.xray {
         for node in config["outbounds"].as_array_mut().into_iter().flatten() {
             // Loopback return bridges and chained hops do not dial the WAN.
@@ -105,6 +100,15 @@ fn bind_config(plan: &mut vaelis_config::Plan, name: &str) {
             }
         }
     }
+}
+
+fn bind_config(plan: &mut vaelis_config::Plan, name: &str) {
+    let route = &mut plan.sing["route"];
+    if let Some(fields) = route.as_object_mut() {
+        fields.remove("auto_detect_interface");
+    }
+    route["default_interface"] = name.into();
+    bind_xray_outbounds(plan, name);
 }
 
 /// Shared by the TCP workers of one batch on one physical interface.
@@ -236,7 +240,7 @@ impl ProbePlan {
         cancel: &AtomicBool,
     ) -> SpeedSample {
         let start = Instant::now();
-        let deadline = start + Duration::from_secs(20);
+        let startup_deadline = start + Duration::from_secs(15);
         let phase = if vpn.is_some() {
             SpeedPhase::Vpn
         } else {
@@ -248,7 +252,7 @@ impl ProbePlan {
             ..Default::default()
         };
         let result = (|| -> Result<()> {
-            remaining(deadline, cancel)?;
+            remaining(startup_deadline, cancel)?;
             let (prepared, auth) = match vpn {
                 None => direct_speed(direct)?,
                 Some(plan) => {
@@ -260,13 +264,14 @@ impl ProbePlan {
                     (*p, auth)
                 }
             };
-            let proxy = engines.start_until(prepared, cancel, Some(deadline))?;
+            let proxy = engines.start_until(prepared, cancel, Some(startup_deadline))?;
             let port = proxy.port().ok_or(Error::Internal)?;
-            let agent = vaelis_net::proxy_agent(port, &auth, remaining(deadline, cancel)?)?;
+            let agent = vaelis_net::proxy_agent(port, &auth, Duration::from_secs(12))?;
             // Warm DNS + TCP + TLS on the shared keep-alive socket once so RTT
-            // and the 4 MiB upload are not penalized by cold handshake latency.
+            // and transfer speeds are not penalized by cold handshake latency.
             if custom.is_none() {
-                let warm_timeout = remaining(deadline, cancel)?.min(Duration::from_secs(6));
+                let warm_deadline = Instant::now() + Duration::from_secs(2);
+                let warm_timeout = remaining(warm_deadline, cancel)?;
                 let warm_agent = agent.clone();
                 let _ = interruptible(cancel, warm_timeout, move |flag| {
                     vaelis_net::probe_with_agent(
@@ -279,24 +284,111 @@ impl ProbePlan {
                     )
                 });
             }
-            for (kind, default) in [
-                (TestKind::Url, vaelis_net::SPEED_LATENCY),
-                (TestKind::Download, vaelis_net::SPEED_DOWNLOAD),
-                (TestKind::Upload, vaelis_net::SPEED_UPLOAD),
-            ] {
-                let timeout = remaining(deadline, cancel)?;
-                let phase_agent = agent.clone();
-                let url = custom.map_or(default, |s| s.0.as_str()).to_owned();
 
-                let measured = interruptible(cancel, timeout, move |flag| {
-                    vaelis_net::probe_with_agent(&phase_agent, id, kind, &url, timeout, flag)
-                });
-                record_speed(&mut sample, kind, measured);
-            }
+            // Independent per-metric budgets prevent a slow download from starving upload.
+            let lat_deadline = Instant::now() + Duration::from_secs(5);
+            let lat_timeout = remaining(lat_deadline, cancel)?;
+            let lat_agent = agent.clone();
+            let lat_url = custom
+                .map_or(vaelis_net::SPEED_LATENCY, |s| s.0.as_str())
+                .to_owned();
+            let latency = interruptible(cancel, lat_timeout, move |flag| {
+                vaelis_net::probe_with_agent(
+                    &lat_agent,
+                    id,
+                    TestKind::Url,
+                    &lat_url,
+                    lat_timeout,
+                    flag,
+                )
+            });
+            record_speed(&mut sample, TestKind::Url, latency);
+
+            let dl_deadline = Instant::now() + Duration::from_secs(9);
+            let dl_timeout = remaining(dl_deadline, cancel)?;
+            let dl_agent = agent.clone();
+            let dl_url = custom
+                .map_or(vaelis_net::SPEED_DOWNLOAD, |s| s.0.as_str())
+                .to_owned();
+            let retry_eligible = Arc::new(AtomicBool::new(false));
+            let retry_flag = retry_eligible.clone();
+            let download = interruptible(cancel, dl_timeout, move |flag| {
+                vaelis_net::speed_download_attempt(&dl_agent, id, &dl_url, dl_timeout, flag)
+                    .map_err(|issue| {
+                        retry_flag.store(
+                            matches!(issue, vaelis_net::TransferIssue::RetryableDownload(_)),
+                            Ordering::Release,
+                        );
+                        issue.into_error()
+                    })
+            });
+            let dl_result = match download {
+                Ok(r) => Ok(r),
+                Err(e)
+                    if custom.is_none()
+                        && retry_eligible.load(Ordering::Acquire)
+                        && !cancel.load(Ordering::Relaxed) =>
+                {
+                    if let Ok(retry_timeout) = remaining(dl_deadline, cancel)
+                        && let Ok(fresh) = vaelis_net::proxy_agent(port, &auth, retry_timeout)
+                    {
+                        interruptible(cancel, retry_timeout, move |flag| {
+                            vaelis_net::speed_download_attempt(
+                                &fresh,
+                                id,
+                                vaelis_net::SPEED_DOWNLOAD_FALLBACK,
+                                retry_timeout,
+                                flag,
+                            )
+                            .map_err(vaelis_net::TransferIssue::into_error)
+                        })
+                    } else {
+                        Err(e)
+                    }
+                }
+                Err(e) => Err(e),
+            };
+            record_speed(&mut sample, TestKind::Download, dl_result);
+
+            let ul_deadline = Instant::now() + Duration::from_secs(12);
+            // Reserve four seconds for a smaller built-in upload on a slow link.
+            let ul_timeout = remaining(ul_deadline, cancel)?.min(if custom.is_none() {
+                Duration::from_secs(8)
+            } else {
+                Duration::from_secs(12)
+            });
+            let ul_agent = agent.clone();
+            let ul_url = custom
+                .map_or(vaelis_net::SPEED_UPLOAD, |s| s.0.as_str())
+                .to_owned();
+            let upload = interruptible(cancel, ul_timeout, move |flag| {
+                vaelis_net::speed_upload_sized(&ul_agent, id, &ul_url, false, ul_timeout, flag)
+            });
+            let ul_result = match upload {
+                Ok(r) => Ok(r),
+                Err(Error::Timeout) if custom.is_none() && !cancel.load(Ordering::Relaxed) => {
+                    if let Ok(retry_timeout) = remaining(ul_deadline, cancel) {
+                        interruptible(cancel, retry_timeout, move |flag| {
+                            vaelis_net::speed_upload_sized(
+                                &agent,
+                                id,
+                                vaelis_net::SPEED_UPLOAD,
+                                true,
+                                retry_timeout,
+                                flag,
+                            )
+                        })
+                    } else {
+                        Err(Error::Timeout)
+                    }
+                }
+                Err(e) => Err(e),
+            };
+            record_speed(&mut sample, TestKind::Upload, ul_result);
             Ok(())
         })();
         if let Err(e) = result {
-            sample.error = Some(e);
+            sample.error.get_or_insert(e);
         }
         sample.elapsed_ms = start.elapsed().as_millis() as u64;
         sample
@@ -494,6 +586,15 @@ mod tests {
             );
         }
         assert!(config["outbounds"][2].get("streamSettings").is_none());
+        let nodes = prepared.plan.xray[0]["outbounds"].as_array_mut().unwrap();
+        nodes.push(json!({"protocol":"socks","tag":"return-hop",
+            "settings":{"servers":[{"address":std::net::Ipv4Addr::LOCALHOST.to_string()}]}}));
+        nodes.push(json!({"protocol":"vless","streamSettings":{"sockopt":{"dialerProxy":"return-hop"}}}));
+        let before = nodes[3..].to_vec();
+        bind_xray_outbounds(&mut prepared.plan, "Wi-Fi");
+        let nodes = prepared.plan.xray[0]["outbounds"].as_array().unwrap();
+        assert_eq!(&nodes[3..], before);
+        assert_eq!(nodes[0]["streamSettings"]["sockopt"]["interface"], "Wi-Fi");
     }
 
     #[test]

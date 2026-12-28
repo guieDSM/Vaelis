@@ -371,6 +371,7 @@ struct App {
     can_relaunch: bool,
     picker: app_picker::Picker,
     startup: Option<Id>,
+    modes_applied: bool,
     backend: Backend,
     client: Option<Client>,
     store: Store,
@@ -505,6 +506,7 @@ impl App {
                 && options.preview.is_none(),
             picker: Default::default(),
             startup,
+            modes_applied: false,
             backend: options.backend,
             client: None,
             store,
@@ -572,8 +574,12 @@ impl App {
     }
 
     fn open(&mut self, ctx: &Context) {
+        self.modes_applied = false;
         self.store.link.selected = self.prefs.selected;
         self.store.link.desired.route_id = self.prefs.route;
+        self.store.link.desired.tun = self.prefs.tun;
+        self.store.link.desired.system_proxy = self.prefs.system_proxy;
+        self.store.link.desired.system_dns = self.prefs.system_dns;
         self.store.favorites.clone_from(&self.prefs.favorites);
         let wake = ctx.clone();
         match self.backend.open(move || wake.request_repaint()) {
@@ -706,6 +712,32 @@ impl App {
             self.import_profiles(None);
         }
     }
+    fn apply_saved_modes(&mut self) {
+        if self.modes_applied
+            || self.store.catalog_version == 0
+            || !self.store.ready_settings
+            || self.store.link.running()
+        {
+            return;
+        }
+        self.modes_applied = true;
+        if !self.prefs.remember_selection {
+            return;
+        }
+        let cap = &self.store.capabilities;
+        let settings = &self.store.settings;
+        let desired = &mut self.store.link.desired;
+        desired.tun = self.prefs.tun && cap.privileged;
+        desired.system_proxy = self.prefs.system_proxy
+            && cap.system_proxy
+            && settings.mixed_enabled
+            && settings.mixed_auth.is_none();
+        desired.system_dns = self.prefs.system_dns
+            && cap.system_dns
+            && cap.privileged
+            && validation::system_dns(&settings.dns).is_ok();
+    }
+
     fn set_plan(&mut self, ctx: &Context, mut plan: Start) {
         if !self.store.link.ready() {
             return;
@@ -717,6 +749,12 @@ impl App {
             self.store.link.selected =
                 Some(plan.profile_id).filter(|id| self.store.profile(*id).is_some());
             plan.profile_id = self.store.link.selected.unwrap_or_default();
+            if self.prefs.remember_selection {
+                self.prefs.tun = plan.tun;
+                self.prefs.system_proxy = plan.system_proxy;
+                self.prefs.system_dns = plan.system_dns;
+                self.persist();
+            }
             self.store.link.desired = plan;
         }
     }
@@ -1506,12 +1544,7 @@ impl App {
                     self.action(ctx, action);
                 }
                 TrayEvent::Popup(anchor) => {
-                    if self.dialog.is_some() || self.quit_requested {
-                        self.tray_popup.close();
-                        self.show_window(ctx);
-                    } else {
-                        self.tray_popup.toggle(anchor);
-                    }
+                    self.tray_popup.toggle(anchor);
                 }
             }
         }
@@ -1519,6 +1552,15 @@ impl App {
         if self.exiting {
             return;
         }
+        if let Some((tun, proxy, dns)) = self.store.last_confirmed_modes.take()
+            && self.prefs.remember_selection
+        {
+            self.prefs.tun = tun;
+            self.prefs.system_proxy = proxy;
+            self.prefs.system_dns = dns;
+            self.persist();
+        }
+        self.apply_saved_modes();
         self.file_events(ctx);
         self.send_speed_cancel();
         if self.hidden.get() {
@@ -1534,7 +1576,19 @@ impl App {
             && self.prefs.auto_connect_on_start
             && self.prefs.remember_selection
         {
-            self.action(ctx, Action::Profile(id));
+            let needs_admin = (self.prefs.tun && !self.store.capabilities.privileged)
+                || (self.prefs.system_dns
+                    && (!self.store.capabilities.system_dns
+                        || !self.store.capabilities.privileged
+                        || validation::system_dns(&self.store.settings.dns).is_err()));
+            if needs_admin {
+                self.flash(self.prefs.lang.t(
+                    "Автоподключение пропущено: сохранённый режим требует прав администратора или настройки DNS.",
+                    "Auto-connect skipped: saved mode requires admin access or DNS setup.",
+                ));
+            } else {
+                self.action(ctx, Action::Profile(id));
+            }
         }
         self.clipboard.tick(ctx);
         if !self.hidden.get() {

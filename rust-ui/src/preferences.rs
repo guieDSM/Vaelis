@@ -83,6 +83,12 @@ pub struct Preferences {
     pub skipped_update: Option<String>,
     pub selected: Option<Id>,
     pub route: Option<Id>,
+    #[serde(default)]
+    pub tun: bool,
+    #[serde(default)]
+    pub system_proxy: bool,
+    #[serde(default)]
+    pub system_dns: bool,
     pub last_scope: Option<Scope>,
     pub last_subscription: Option<Id>,
     pub recent_profile_ids: Vec<Id>,
@@ -116,6 +122,9 @@ impl Default for Preferences {
             skipped_update: None,
             selected: None,
             route: None,
+            tun: false,
+            system_proxy: false,
+            system_dns: false,
             last_scope: None,
             last_subscription: None,
             recent_profile_ids: Vec::new(),
@@ -384,6 +393,9 @@ impl Preferences {
             prefs.recent_profile_ids.clear();
             prefs.selected = None;
             prefs.route = None;
+            prefs.tun = false;
+            prefs.system_proxy = false;
+            prefs.system_dns = false;
         }
         Ok(prefs)
     }
@@ -409,6 +421,9 @@ impl Preferences {
             sanitized = self.clone();
             sanitized.selected = None;
             sanitized.route = None;
+            sanitized.tun = false;
+            sanitized.system_proxy = false;
+            sanitized.system_dns = false;
             sanitized.last_scope = None;
             sanitized.last_subscription = None;
             sanitized.recent_profile_ids.clear();
@@ -593,5 +608,47 @@ mod tests {
         assert!(Preferences::load(Some(&file)).unwrap().prefer_admin);
         fs::write(&file, br#"{"prefer_admin":false}"#).unwrap();
         assert!(!Preferences::load(Some(&file)).unwrap().prefer_admin);
+    }
+
+    #[test]
+    fn mode_flags_default_round_trip_and_clear_when_not_remembering() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("modes.json");
+        // Old v0.3.3 document without mode fields loads with defaults.
+        fs::write(&file, br#"{"selected":7,"route":2}"#).unwrap();
+        let legacy = Preferences::load(Some(&file)).unwrap();
+        assert!(!legacy.tun && !legacy.system_proxy && !legacy.system_dns);
+        assert_eq!(legacy.selected, Some(7));
+        assert_eq!(legacy.route, Some(2));
+
+        for bits in 0..8u8 {
+            let p = Preferences {
+                tun: bits & 1 != 0,
+                system_proxy: bits & 2 != 0,
+                system_dns: bits & 4 != 0,
+                ..Default::default()
+            };
+            p.save(&file).unwrap();
+            let loaded = Preferences::load(Some(&file)).unwrap();
+            assert_eq!(
+                (loaded.tun, loaded.system_proxy, loaded.system_dns),
+                (p.tun, p.system_proxy, p.system_dns)
+            );
+        }
+
+        let cleared = Preferences {
+            remember_selection: false,
+            tun: true,
+            system_proxy: true,
+            system_dns: true,
+            selected: Some(7),
+            route: Some(2),
+            ..Default::default()
+        };
+        cleared.save(&file).unwrap();
+        let loaded = Preferences::load(Some(&file)).unwrap();
+        assert!(!loaded.tun && !loaded.system_proxy && !loaded.system_dns);
+        assert_eq!(loaded.selected, None);
+        assert_eq!(loaded.route, None);
     }
 }

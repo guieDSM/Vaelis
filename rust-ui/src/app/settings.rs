@@ -480,11 +480,23 @@ impl App {
                 );
             }
             c::rule(ui);
+            let before_remember = prefs.remember_selection;
             c::switch_line(
                 ui,
-                l.t("Запоминать сервер и маршрут", "Remember server and route"),
+                l.t(
+                    "Запоминать сервер, маршрут и режимы подключения",
+                    "Remember server, route, and connection modes",
+                ),
                 &mut prefs.remember_selection,
             );
+            if prefs.remember_selection != before_remember && !prefs.remember_selection {
+                prefs.auto_connect_on_start = false;
+                prefs.selected = None;
+                prefs.route = None;
+                prefs.tun = false;
+                prefs.system_proxy = false;
+                prefs.system_dns = false;
+            }
             if cfg!(windows) {
                 c::rule(ui);
                 c::switch_line(

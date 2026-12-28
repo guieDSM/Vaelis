@@ -27,24 +27,35 @@ enum TrayCommand {
     RestartCore,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PopupStage {
+    Closed,
+    MeasuringHidden,
+    Visible,
+}
+
 pub(super) struct TrayPopup {
     anchor: Option<TrayAnchor>,
+    stage: PopupStage,
     opened_at: Instant,
+    revealed_at: Instant,
     saw_focus: bool,
     focused_once: bool,
+    focus_requested: bool,
     size: Vec2,
-    positioned: bool,
 }
 
 impl Default for TrayPopup {
     fn default() -> Self {
         Self {
             anchor: None,
+            stage: PopupStage::Closed,
             opened_at: Instant::now(),
+            revealed_at: Instant::now(),
             saw_focus: false,
             focused_once: false,
+            focus_requested: false,
             size: vec2(POPUP_WIDTH, 396.0),
-            positioned: false,
         }
     }
 }
@@ -52,37 +63,44 @@ impl Default for TrayPopup {
 impl TrayPopup {
     #[cfg(test)]
     pub(super) fn is_open(&self) -> bool {
-        self.anchor.is_some()
+        self.stage != PopupStage::Closed && self.anchor.is_some()
     }
 
     pub(super) fn close(&mut self) {
         self.anchor = None;
+        self.stage = PopupStage::Closed;
         self.saw_focus = false;
         self.focused_once = false;
-        self.positioned = false;
+        self.focus_requested = false;
     }
 
     pub(super) fn toggle(&mut self, anchor: TrayAnchor) {
         let now = Instant::now();
-        if self.anchor.is_some() && now.saturating_duration_since(self.opened_at) >= TOGGLE_DEBOUNCE
-        {
-            self.close();
+        if self.stage != PopupStage::Closed {
+            if now.saturating_duration_since(self.opened_at) >= TOGGLE_DEBOUNCE {
+                self.close();
+            }
             return;
         }
         self.anchor = Some(anchor);
+        self.stage = PopupStage::MeasuringHidden;
         self.opened_at = now;
+        self.revealed_at = now;
         self.saw_focus = false;
         self.focused_once = false;
-        self.positioned = false;
+        self.focus_requested = false;
     }
 
     #[cfg(test)]
     fn open_at(&mut self, anchor: TrayAnchor) {
+        let now = Instant::now();
         self.anchor = Some(anchor);
-        self.opened_at = Instant::now();
+        self.stage = PopupStage::MeasuringHidden;
+        self.opened_at = now;
+        self.revealed_at = now;
         self.saw_focus = false;
         self.focused_once = false;
-        self.positioned = false;
+        self.focus_requested = false;
     }
 }
 
@@ -410,7 +428,10 @@ fn render_body(
     let l = app.prefs.lang;
     let link = &app.store.link;
     let cap = &app.store.capabilities;
-    let ready = !link.runtime.recovery_pending && matches!(link.phase, Phase::Idle | Phase::Online);
+    let blocked = app.dialog.is_some() || app.quit_requested;
+    let ready = !blocked
+        && !link.runtime.recovery_pending
+        && matches!(link.phase, Phase::Idle | Phase::Online);
     let running = link.phase == Phase::Online;
     let mut command = None;
 
@@ -869,7 +890,7 @@ fn render_body(
                     ui,
                     icon::ARROWS_CLOCKWISE,
                     l.t("Перезапустить ядро", "Restart core"),
-                    ready || link.phase == Phase::Offline,
+                    ready || (!blocked && link.phase == Phase::Offline),
                     false,
                 ) {
                     command = Some(TrayCommand::RestartCore);
@@ -886,13 +907,16 @@ fn render_body(
 
 impl App {
     pub(super) fn show_tray_popup(&mut self, ctx: &Context) {
-        if self.exiting || self.dialog.is_some() || self.quit_requested {
+        if self.exiting {
             self.tray_popup.close();
             return;
         }
         let Some(anchor) = self.tray_popup.anchor else {
             return;
         };
+        if self.tray_popup.stage == PopupStage::Closed {
+            return;
+        }
         let p = Palette::from_ctx(ctx);
         let rt = ThemeRuntime::get(ctx);
         let high_contrast =
@@ -901,7 +925,10 @@ impl App {
         let ppp = ctx.pixels_per_point();
         let initial_size = self.tray_popup.size;
         let position = popup_position(anchor, initial_size, ppp, monitor_size);
-        let mut builder = ViewportBuilder::default()
+        let measuring = self.tray_popup.stage == PopupStage::MeasuringHidden;
+        // Keep `active` constant across MeasuringHidden -> Visible so egui never
+        // destroys and recreates the native child viewport between frames.
+        let builder = ViewportBuilder::default()
             .with_title(WINDOW_BRAND)
             .with_decorations(false)
             .with_resizable(false)
@@ -911,6 +938,8 @@ impl App {
             .with_minimize_button(false)
             .with_maximize_button(false)
             .with_close_button(false)
+            .with_visible(!measuring)
+            .with_active(false)
             .with_inner_size(initial_size)
             .with_position(position);
         let mut cmd: Option<TrayCommand> = None;
@@ -918,17 +947,13 @@ impl App {
         let mut popup_focused = None;
         let mut escape = false;
         let mut close_req = false;
-        let already_positioned = self.tray_popup.positioned;
-        if !already_positioned {
-            builder = builder.with_active(true);
-        }
+        let request_focus = !measuring && !self.tray_popup.focus_requested;
         ctx.show_viewport_immediate(viewport_id(), builder, |popup_ctx, class| {
             if matches!(class, ViewportClass::Embedded) {
                 return;
             }
-            if !already_positioned {
+            if request_focus {
                 popup_ctx.send_viewport_cmd(ViewportCommand::Focus);
-                popup_ctx.send_viewport_cmd(ViewportCommand::OuterPosition(position));
             }
             popup_focused = popup_ctx.input(|i| i.viewport().focused);
             escape = popup_ctx.input(|i| i.key_pressed(Key::Escape));
@@ -949,30 +974,31 @@ impl App {
                 })
                 .inner;
             measured_height = inner.clamp(MIN_HEIGHT, MAX_HEIGHT);
-            if (measured_height - initial_size.y).abs() > 2.0 {
-                let next_size = vec2(POPUP_WIDTH, measured_height);
-                let next_pos = popup_position(anchor, next_size, ppp, monitor_size);
-                popup_ctx.send_viewport_cmd(ViewportCommand::InnerSize(next_size));
-                popup_ctx.send_viewport_cmd(ViewportCommand::OuterPosition(next_pos));
-            }
         });
-        if !self.tray_popup.positioned {
-            self.tray_popup.positioned = true;
-        }
         if (measured_height - self.tray_popup.size.y).abs() > 2.0 {
             self.tray_popup.size = vec2(POPUP_WIDTH, measured_height);
+        }
+        if measuring {
+            self.tray_popup.stage = PopupStage::Visible;
+            self.tray_popup.revealed_at = Instant::now();
+            ctx.request_repaint();
+            return;
+        }
+        if request_focus {
+            self.tray_popup.focus_requested = true;
         }
         if popup_focused == Some(true) {
             self.tray_popup.saw_focus = true;
             self.tray_popup.focused_once = true;
         }
-        let elapsed = Instant::now().saturating_duration_since(self.tray_popup.opened_at);
+        let elapsed = Instant::now().saturating_duration_since(self.tray_popup.revealed_at);
         let lost_focus = (self.tray_popup.saw_focus && popup_focused == Some(false))
             || (!self.tray_popup.focused_once
                 && popup_focused == Some(false)
                 && elapsed > Duration::from_millis(600));
         if escape || close_req || lost_focus {
             self.tray_popup.close();
+            ctx.request_repaint();
             return;
         }
         let Some(cmd) = cmd else {

@@ -6,8 +6,9 @@ mod diagnostics;
 mod subscription;
 pub mod update;
 pub use diagnostics::{
-    Control, SPEED_DOWNLOAD, SPEED_LATENCY, SPEED_UPLOAD, probe, probe_with_agent, proxy_agent,
-    tcp_latency, tcp_latency_on,
+    Control, SPEED_DOWNLOAD, SPEED_DOWNLOAD_FALLBACK, SPEED_LATENCY, SPEED_UPLOAD, TransferIssue,
+    probe, probe_with_agent, proxy_agent, speed_download_attempt, speed_upload_sized, tcp_latency,
+    tcp_latency_on,
 };
 pub use subscription::{Downloaded, download, download_asset, quota};
 

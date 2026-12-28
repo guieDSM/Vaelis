@@ -308,12 +308,50 @@ fn millis(start: Instant) -> u32 {
 }
 
 pub const SPEED_DOWNLOAD: &str = "https://speed.cloudflare.com/__down?bytes=16000000";
+pub const SPEED_DOWNLOAD_FALLBACK: &str = "https://speed.cloudflare.com/__down?bytes=1000000";
 pub const SPEED_UPLOAD: &str = "https://speed.cloudflare.com/__up";
 pub const SPEED_LATENCY: &str = "https://speed.cloudflare.com/__down?bytes=0";
 
 const DOWNLOAD_LIMIT: u64 = 32 * 1024 * 1024;
 const UPLOAD_BYTES: usize = 4 * 1024 * 1024;
+const UPLOAD_FALLBACK_BYTES: usize = 1024 * 1024;
 const EXIT_IP_LIMIT: usize = 16 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransferIssue {
+    Error(Error),
+    RetryableDownload(Error),
+}
+
+impl TransferIssue {
+    pub fn into_error(self) -> Error {
+        match self {
+            Self::Error(e) | Self::RetryableDownload(e) => e,
+        }
+    }
+}
+
+fn map_read_error(err: std::io::Error) -> Error {
+    if err.kind() == std::io::ErrorKind::TimedOut {
+        return Error::Timeout;
+    }
+    match err.downcast::<ureq::Error>() {
+        Ok(ue) => map_error(ue),
+        Err(io_err) if io_err.kind() == std::io::ErrorKind::TimedOut => Error::Timeout,
+        Err(_) => Error::Network,
+    }
+}
+
+fn should_retry_download_status(status: u16) -> bool {
+    !matches!(status, 401 | 403 | 407 | 429) && !(200..300).contains(&status)
+}
+
+fn is_retryable_ureq(err: &ureq::Error) -> bool {
+    !matches!(
+        err,
+        ureq::Error::Tls(_) | ureq::Error::NativeTls(_) | ureq::Error::InvalidProxyUrl
+    )
+}
 
 fn transfer_budget(kind: TestKind) -> (u64, usize) {
     match kind {
@@ -376,7 +414,7 @@ pub fn probe(
     }
     let url = remote_url(url)?;
     let agent = proxy_agent(port, auth, timeout)?;
-    measure(&agent, id, kind, url.as_str(), timeout, cancel)
+    probe_with_agent(&agent, id, kind, url.as_str(), timeout, cancel)
 }
 
 pub fn probe_with_agent(
@@ -394,7 +432,64 @@ pub fn probe_with_agent(
         return Err(Error::InvalidInput);
     }
     let url = remote_url(url)?;
-    measure(agent, id, kind, url.as_str(), timeout, cancel)
+    let (_, upload_bytes) = transfer_budget(kind);
+    measure(agent, id, kind, url.as_str(), upload_bytes, timeout, cancel)
+        .map_err(TransferIssue::into_error)
+}
+
+/// Runs a download speed test, classifying early transport/empty-body failures
+/// so built-in speed tests can retry once on a fresh agent with a smaller file.
+pub fn speed_download_attempt(
+    agent: &Agent,
+    id: Id,
+    url: &str,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> std::result::Result<TestResult, TransferIssue> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(TransferIssue::Error(Error::Cancelled));
+    }
+    let url = remote_url(url).map_err(TransferIssue::Error)?;
+    measure(
+        agent,
+        id,
+        TestKind::Download,
+        url.as_str(),
+        0,
+        timeout,
+        cancel,
+    )
+}
+
+/// Runs a built-in upload speed test using a specific payload size (e.g. 1 MiB
+/// fallback after a 4 MiB upload times out on a slower link).
+pub fn speed_upload_sized(
+    agent: &Agent,
+    id: Id,
+    url: &str,
+    small_fallback: bool,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<TestResult> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
+    let url = remote_url(url)?;
+    let bytes = if small_fallback {
+        UPLOAD_FALLBACK_BYTES
+    } else {
+        UPLOAD_BYTES
+    };
+    measure(
+        agent,
+        id,
+        TestKind::Upload,
+        url.as_str(),
+        bytes,
+        timeout,
+        cancel,
+    )
+    .map_err(TransferIssue::into_error)
 }
 
 fn measure(
@@ -402,15 +497,16 @@ fn measure(
     id: Id,
     kind: TestKind,
     url: &str,
+    upload_bytes: usize,
     timeout: Duration,
     cancel: &AtomicBool,
-) -> Result<TestResult> {
+) -> std::result::Result<TestResult, TransferIssue> {
     let mut start = Instant::now();
     let mut result = TestResult {
         profile_id: id,
         ..TestResult::default()
     };
-    let (download_limit, upload_bytes) = transfer_budget(kind);
+    let (download_limit, _) = transfer_budget(kind);
     let response = if upload_bytes > 0 {
         let payload = vec![0u8; upload_bytes];
         let response = agent
@@ -420,7 +516,7 @@ fn measure(
             .build()
             .header("Content-Type", "application/octet-stream")
             .send(&payload[..])
-            .map_err(map_error)?;
+            .map_err(|e| TransferIssue::Error(map_error(e)))?;
         result.bytes.up = payload.len() as u64;
         response
     } else {
@@ -431,33 +527,48 @@ fn measure(
             .build()
             .header("Accept-Encoding", "identity")
             .call()
-            .map_err(map_error)?
+            .map_err(|e| {
+                let retryable = kind == TestKind::Download && is_retryable_ureq(&e);
+                let mapped = map_error(e);
+                if retryable {
+                    TransferIssue::RetryableDownload(mapped)
+                } else {
+                    TransferIssue::Error(mapped)
+                }
+            })?
     };
+    let status = response.status().as_u16();
     if !response.status().is_success() {
-        return Err(Error::Network);
+        return Err(
+            if kind == TestKind::Download && should_retry_download_status(status) {
+                TransferIssue::RetryableDownload(Error::Network)
+            } else {
+                TransferIssue::Error(Error::Network)
+            },
+        );
     }
     if kind == TestKind::Url {
         result.latency_ms = Some(millis(start).max(1));
     }
     match kind {
         TestKind::ExitIp => {
-            let data = body(response, EXIT_IP_LIMIT)?;
-            let (ip, country) = parse_exit_ip(&data)?;
+            let data = body(response, EXIT_IP_LIMIT).map_err(TransferIssue::Error)?;
+            let (ip, country) = parse_exit_ip(&data).map_err(TransferIssue::Error)?;
             result.bytes.down = data.len() as u64;
             result.exit_ip = Some(ip.to_string());
             result.country = country;
         }
         TestKind::Download => {
             start = Instant::now();
-            // ureq defaults to a 10 MiB body limit; raise it explicitly so
-            // 16 MiB speed tests never abort with BodyExceedsLimit mapped to Network.
+            // Keep explicit reader limit well above 16 MiB and cap active
+            // sampling to 7 s so slow links still produce valid throughput.
             let mut body = response.into_body();
             let mut stream = body.with_config().limit(download_limit).reader();
             let mut buf = [0; 16384];
             let max_duration = Duration::from_secs(7);
             loop {
                 if cancel.load(Ordering::Relaxed) {
-                    return Err(Error::Cancelled);
+                    return Err(TransferIssue::Error(Error::Cancelled));
                 }
                 if result.bytes.down >= download_limit
                     || (result.bytes.down >= 64 * 1024 && start.elapsed() >= max_duration)
@@ -472,23 +583,24 @@ fn measure(
                     }
                     Err(_) if result.bytes.down >= 64 * 1024 => break,
                     Err(err) => {
-                        return Err(if err.kind() == std::io::ErrorKind::TimedOut {
-                            Error::Timeout
+                        let mapped = map_read_error(err);
+                        return Err(if mapped == Error::Cancelled {
+                            TransferIssue::Error(mapped)
                         } else {
-                            Error::Network
+                            TransferIssue::RetryableDownload(mapped)
                         });
                     }
                 }
             }
             if result.bytes.down == 0 {
-                return Err(Error::Network);
+                return Err(TransferIssue::RetryableDownload(Error::Network));
             }
         }
         _ => {}
     }
     result.elapsed_ms = u64::from(millis(start).max(1));
     if cancel.load(Ordering::Relaxed) {
-        return Err(Error::Cancelled);
+        return Err(TransferIssue::Error(Error::Cancelled));
     }
     Ok(result)
 }
@@ -530,11 +642,13 @@ mod tests {
                 }
             });
             let agent = config(Duration::from_secs(4)).build().new_agent();
+            let (_, upload_bytes) = transfer_budget(kind);
             let result = measure(
                 &agent,
                 1,
                 kind,
                 &url,
+                upload_bytes,
                 Duration::from_secs(4),
                 &AtomicBool::new(false),
             )
@@ -579,12 +693,64 @@ mod tests {
             1,
             TestKind::Download,
             &url,
+            0,
             Duration::from_secs(10),
             &AtomicBool::new(false),
         )
         .unwrap();
         server.join().unwrap();
         assert_eq!(result.bytes.down, SIZE as u64);
+    }
+
+    #[test]
+    fn download_classifies_status_empty_and_wrapped_timeout() {
+        use std::io::{BufRead, BufReader, Write};
+        for (response, expect_retry) in [
+            ("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", true),
+            ("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n", false),
+            (
+                "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n",
+                false,
+            ),
+            (
+                "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n",
+                true,
+            ),
+        ] {
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let url = format!("http://{}/", listener.local_addr().unwrap());
+            let resp = response.to_owned();
+            let server = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(&socket);
+                let mut line = String::new();
+                while !line.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                }
+                let _ = socket.write_all(resp.as_bytes());
+            });
+            let agent = config(Duration::from_secs(4)).build().new_agent();
+            let err = measure(
+                &agent,
+                1,
+                TestKind::Download,
+                &url,
+                0,
+                Duration::from_secs(4),
+                &AtomicBool::new(false),
+            )
+            .unwrap_err();
+            server.join().unwrap();
+            assert_eq!(
+                matches!(err, TransferIssue::RetryableDownload(_)),
+                expect_retry,
+                "{response}"
+            );
+        }
+        let wrapped = std::io::Error::other(ureq::Error::Timeout(ureq::Timeout::RecvBody));
+        assert_eq!(map_read_error(wrapped), Error::Timeout);
+        let native = std::io::Error::from(std::io::ErrorKind::TimedOut);
+        assert_eq!(map_read_error(native), Error::Timeout);
     }
 
     #[test]

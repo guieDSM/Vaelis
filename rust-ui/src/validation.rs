@@ -43,6 +43,7 @@ pub enum Issue {
     Last,
     Unsupported,
     Timeout,
+    OperationTimeout,
     Offline,
     CoreExit,
     Protocol,

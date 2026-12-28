@@ -409,8 +409,14 @@ impl Service {
         }
         let clock = Instant::now();
         if clock >= self.sample_at {
-            self.sample_at = clock + Duration::from_secs(1);
             self.monitor();
+            let backoff = self.active.as_ref().map_or(1, |a| match a.failed_samples {
+                0 => 1,
+                1..=2 => 2,
+                3..=5 => 4,
+                _ => 8,
+            });
+            self.sample_at = Instant::now() + Duration::from_secs(backoff);
         }
         if clock >= self.maintain_at {
             self.maintain_at = clock + Duration::from_secs(600);

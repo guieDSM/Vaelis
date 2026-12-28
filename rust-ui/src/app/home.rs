@@ -488,7 +488,21 @@ impl App {
             );
             return;
         }
-        let latest = self.store.rates.back().copied().unwrap_or_default();
+        let stale = self.store.stats_stale();
+        let latest = if stale {
+            Default::default()
+        } else {
+            self.store.rates.back().copied().unwrap_or_default()
+        };
+        if stale {
+            c::caption(
+                ui,
+                l.t(
+                    "Данные о трафике давно не обновлялись.",
+                    "Traffic telemetry has not updated recently.",
+                ),
+            );
+        }
         let totals = self.store.stats.totals;
         ui.columns(2, |columns| {
             for (ui, (label, symbol, color, rate, total)) in columns.iter_mut().zip([

@@ -41,6 +41,7 @@ impl App {
         self.activity.tab = Tab::History;
         self.start_traffic(self.store.link.current().map(dto::Subject::Profile));
     }
+    #[cfg(test)]
     pub(super) fn open_tests(&mut self) {
         self.go(Page::Activity);
         self.activity.tab = Tab::Tests;

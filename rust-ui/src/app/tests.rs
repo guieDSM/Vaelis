@@ -1028,3 +1028,62 @@ fn cancelling_restart_keeps_the_session_and_clears_the_request() {
     w.click("Cancel");
     assert!(w.app.restart.is_none() && !w.app.quit_requested && w.app.store.link.ready());
 }
+
+#[test]
+fn advanced_test_dialog_stays_on_profiles() {
+    let mut w = WindowTest::new("--mock");
+    w.size = vec2(1280., 820.);
+    w.app.catalog.filter = Filter {
+        group: Some(2),
+        ..Default::default()
+    };
+    w.app.go(Page::Profiles);
+    let selected = w.app.store.link.selected;
+    w.click("…");
+    assert!(matches!(w.app.dialog, Some(Dialog::Test(..))));
+    w.click("Run test");
+    assert!(w.app.dialog.is_none());
+    assert!(w.app.page == Page::Profiles);
+    assert_eq!(w.app.catalog.filter.group, Some(2));
+    assert_eq!(w.app.store.link.selected, selected);
+    w.until(|a| a.store.series.as_ref().is_some_and(|s| s.finished) && !a.store.loading());
+    assert!(w.app.page == Page::Profiles);
+    assert_eq!(w.app.store.link.phase, Phase::Idle);
+}
+
+#[test]
+fn saved_modes_restore_respect_capabilities_and_keep_intent() {
+    let mut w = WindowTest::new("--mock");
+    w.app.prefs.remember_selection = true;
+    w.app.prefs.tun = true;
+    w.app.prefs.system_proxy = true;
+    w.app.prefs.system_dns = false;
+    w.app.modes_applied = false;
+    w.app.store.capabilities.privileged = false;
+    w.app.store.capabilities.system_proxy = true;
+    w.app.store.settings.mixed_enabled = true;
+    w.app.store.settings.mixed_auth = None;
+    w.app.apply_saved_modes();
+    assert!(!w.app.store.link.desired.tun);
+    assert!(w.app.store.link.desired.system_proxy);
+    // Saved intent remains intact so an elevated restart restores TUN.
+    assert!(w.app.prefs.tun);
+}
+
+#[test]
+fn tray_popup_does_not_reveal_hidden_root_with_pending_dialog() {
+    let mut w = WindowTest::new("--mock");
+    w.app.hidden.set(true);
+    w.app.show(Dialog::SpeedTest(7));
+    w.app.tray_popup.toggle(platform::TrayAnchor {
+        x: 1600.0,
+        y: 1040.0,
+        width: 24.0,
+        height: 40.0,
+        click_x: 1612.0,
+        click_y: 1060.0,
+    });
+    w.frame(vec![]);
+    assert!(w.app.hidden.get());
+    assert!(w.app.tray_popup.is_open());
+}

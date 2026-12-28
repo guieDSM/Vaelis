@@ -239,6 +239,8 @@ pub struct Store {
     pub effects: VecDeque<Effect>,
     pub catalog_version: u64,
     pub ready_settings: bool,
+    pub last_confirmed_modes: Option<(bool, bool, bool)>,
+    last_stats_progress: Option<Instant>,
     silent_jobs: BTreeSet<u64>,
     pending: BTreeMap<u64, (Purpose, Instant)>,
     queue: VecDeque<(Request, Purpose)>,
@@ -660,12 +662,17 @@ impl Store {
                     Event::Catalog => self.dirty = true,
                     Event::Finished { job_id, error, .. } => {
                         let silent = self.silent_jobs.remove(job_id);
-                        self.jobs.remove(job_id);
+                        let known = self.jobs.remove(job_id);
                         if self.speed.job == Some(*job_id) {
                             self.speed.job = None;
                             self.speed.running = false;
                             if let Some(error) = error {
-                                self.speed.error = Some((*error).into());
+                                let issue = Issue::from(*error);
+                                self.speed.error = Some(if issue == Issue::Timeout {
+                                    Issue::OperationTimeout
+                                } else {
+                                    issue
+                                });
                             }
                         }
                         if let Some(s) = self
@@ -696,9 +703,14 @@ impl Store {
                         }
                         if !silent {
                             self.dirty = true;
-                            if let Some(error) = error {
+                            if known && let Some(error) = error {
                                 self.last_code = Some(*error);
-                                self.issue = Some((*error).into());
+                                let issue = Issue::from(*error);
+                                self.issue = Some(if issue == Issue::Timeout {
+                                    Issue::OperationTimeout
+                                } else {
+                                    issue
+                                });
                             }
                         }
                     }
@@ -744,7 +756,12 @@ impl Store {
             Frame::Error { id, code } => {
                 let (purpose, _) = self.pending.remove(&id).ok_or(Issue::Protocol)?;
                 self.last_code = Some(code);
-                let issue = Issue::from(code);
+                let raw_issue = Issue::from(code);
+                let issue = if raw_issue == Issue::Timeout {
+                    Issue::OperationTimeout
+                } else {
+                    raw_issue
+                };
                 if issue == Issue::Protocol
                     || matches!(
                         purpose,
@@ -870,6 +887,10 @@ impl Store {
                 }
             }
             (Purpose::Start, Reply::Status(state)) => {
+                if state.profile_id.is_some() && !state.recovery_pending {
+                    self.last_confirmed_modes =
+                        Some((state.tun, state.system_proxy, state.system_dns));
+                }
                 if let Some(id) = state.profile_id
                     && !state.recovery_pending
                 {
@@ -1112,6 +1133,7 @@ impl Store {
         if state.profile_id != self.link.runtime.profile_id
             || state.started_at != self.link.runtime.started_at
         {
+            self.last_stats_progress = None;
             self.reset_telemetry();
         }
         if state.recovery_pending {
@@ -1146,9 +1168,18 @@ impl Store {
             if self.rates.len() >= 60 {
                 self.rates.pop_front();
             }
+            self.last_stats_progress = Some(Instant::now());
             self.rates.push_back(Rate::from(&stats));
         }
         self.stats = stats;
+    }
+
+    pub fn stats_stale(&self) -> bool {
+        self.link.phase == Phase::Online
+            && self.settings.stats
+            && self
+                .last_stats_progress
+                .is_some_and(|t| t.elapsed() > Duration::from_secs(6))
     }
 }
 
@@ -1750,5 +1781,44 @@ mod tests {
             ),
             Err(Issue::Protocol)
         );
+    }
+
+    #[test]
+    fn timeout_origin_distinguishes_unknown_jobs_and_command_timeouts() {
+        let mut store = Store::default();
+        store.link.phase = Phase::Online;
+        store
+            .accept(Frame::Event {
+                sequence: 1,
+                event: Event::Finished {
+                    job_id: 99_999,
+                    error: Some(Error::Timeout),
+                    changes: None,
+                },
+            })
+            .unwrap();
+        assert_eq!(store.issue, None);
+
+        store.jobs.insert(42);
+        store
+            .accept(Frame::Event {
+                sequence: 2,
+                event: Event::Finished {
+                    job_id: 42,
+                    error: Some(Error::Timeout),
+                    changes: None,
+                },
+            })
+            .unwrap();
+        assert_eq!(store.issue, Some(Issue::OperationTimeout));
+
+        store.pending.insert(7, (Purpose::Validate, Instant::now()));
+        store
+            .accept(Frame::Error {
+                id: 7,
+                code: Error::Timeout,
+            })
+            .unwrap();
+        assert_eq!(store.issue, Some(Issue::OperationTimeout));
     }
 }
