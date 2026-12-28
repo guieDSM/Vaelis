@@ -1356,7 +1356,12 @@ mod tests {
         let options =
             Options::parse(["--empty", "--no-save", "--no-tray", "--lang", "en"].map(Into::into))
                 .unwrap();
-        let mut app = App::new(&ctx, options, Rc::new(Cell::new(false)));
+        let mut app = App::new(
+            &ctx,
+            options,
+            Rc::new(Cell::new(false)),
+            platform::RootWake::fallback(&ctx),
+        );
         app.page = Page::Settings;
         app.settings.tab = Section::Appearance;
         let before = ThemeRuntime::get(&ctx).light.canvas;

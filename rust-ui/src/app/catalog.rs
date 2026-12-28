@@ -1789,7 +1789,12 @@ mod tests {
         let options =
             Options::parse(["--mock", "--no-save", "--no-tray", "--lang", "en"].map(Into::into))
                 .unwrap();
-        let mut app = App::new(&ctx, options, std::rc::Rc::new(std::cell::Cell::new(false)));
+        let mut app = App::new(
+            &ctx,
+            options,
+            std::rc::Rc::new(std::cell::Cell::new(false)),
+            platform::RootWake::fallback(&ctx),
+        );
         app.store.profiles = Arc::new(vec![crate::model::Profile {
             id: 21,
             group: 2,

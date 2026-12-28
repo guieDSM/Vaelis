@@ -38,7 +38,7 @@ pub(super) struct TrayPopup {
     anchor: Option<TrayAnchor>,
     stage: PopupStage,
     opened_at: Instant,
-    revealed_at: Instant,
+    revealed_at: Option<Instant>,
     saw_focus: bool,
     focused_once: bool,
     focus_requested: bool,
@@ -51,7 +51,7 @@ impl Default for TrayPopup {
             anchor: None,
             stage: PopupStage::Closed,
             opened_at: Instant::now(),
-            revealed_at: Instant::now(),
+            revealed_at: None,
             saw_focus: false,
             focused_once: false,
             focus_requested: false,
@@ -69,6 +69,7 @@ impl TrayPopup {
     pub(super) fn close(&mut self) {
         self.anchor = None;
         self.stage = PopupStage::Closed;
+        self.revealed_at = None;
         self.saw_focus = false;
         self.focused_once = false;
         self.focus_requested = false;
@@ -85,7 +86,7 @@ impl TrayPopup {
         self.anchor = Some(anchor);
         self.stage = PopupStage::MeasuringHidden;
         self.opened_at = now;
-        self.revealed_at = now;
+        self.revealed_at = None;
         self.saw_focus = false;
         self.focused_once = false;
         self.focus_requested = false;
@@ -97,7 +98,7 @@ impl TrayPopup {
         self.anchor = Some(anchor);
         self.stage = PopupStage::MeasuringHidden;
         self.opened_at = now;
-        self.revealed_at = now;
+        self.revealed_at = None;
         self.saw_focus = false;
         self.focused_once = false;
         self.focus_requested = false;
@@ -980,26 +981,34 @@ impl App {
         }
         if measuring {
             self.tray_popup.stage = PopupStage::Visible;
-            self.tray_popup.revealed_at = Instant::now();
-            ctx.request_repaint();
+            self.tray_popup.revealed_at = None;
+            self.root_wake.request_root();
             return;
         }
         if request_focus {
             self.tray_popup.focus_requested = true;
+            self.tray_popup.revealed_at = Some(Instant::now());
         }
         if popup_focused == Some(true) {
             self.tray_popup.saw_focus = true;
             self.tray_popup.focused_once = true;
         }
-        let elapsed = Instant::now().saturating_duration_since(self.tray_popup.revealed_at);
+        let revealed_at = self.tray_popup.revealed_at.unwrap_or_else(Instant::now);
+        let elapsed = Instant::now().saturating_duration_since(revealed_at);
         let lost_focus = (self.tray_popup.saw_focus && popup_focused == Some(false))
             || (!self.tray_popup.focused_once
                 && popup_focused == Some(false)
-                && elapsed > Duration::from_millis(600));
+                && elapsed >= Duration::from_millis(600));
         if escape || close_req || lost_focus {
             self.tray_popup.close();
-            ctx.request_repaint();
+            self.root_wake.request_root();
             return;
+        }
+        if !self.tray_popup.focused_once && elapsed < Duration::from_millis(600) {
+            // Re-request on every unfocused pass so intervening immediate
+            // repaints or coalescing cannot swallow the 600 ms fallback check.
+            let wait = Duration::from_millis(620).saturating_sub(elapsed);
+            ctx.request_repaint_after(wait);
         }
         let Some(cmd) = cmd else {
             return;
@@ -1021,10 +1030,12 @@ impl App {
                     && self.store.link.phase != Phase::Offline;
                 if !keep_open {
                     self.tray_popup.close();
+                    self.root_wake.request_root();
                 }
                 self.action(ctx, action);
                 if self.dialog.is_some() || self.quit_requested {
                     self.tray_popup.close();
+                    self.root_wake.request_root();
                 }
             }
         }
@@ -1105,7 +1116,12 @@ mod tests {
     fn render_body_shows_modes_sections_and_footer_across_themes() {
         let ctx = Context::default();
         let options = Options::parse(["--mock", "--no-save", "--no-tray"].map(Into::into)).unwrap();
-        let mut app = App::new(&ctx, options, Rc::new(Cell::new(false)));
+        let mut app = App::new(
+            &ctx,
+            options,
+            Rc::new(Cell::new(false)),
+            platform::RootWake::fallback(&ctx),
+        );
         let end = Instant::now() + Duration::from_secs(6);
         while app.store.catalog_version == 0 || !app.store.ready_settings || app.store.loading() {
             assert!(Instant::now() < end);

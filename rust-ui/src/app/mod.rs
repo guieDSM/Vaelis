@@ -31,7 +31,12 @@ mod tests_tray {
     fn profile_click_revalidates_then_uses_connection_state_machine() {
         let ctx = Context::default();
         let options = Options::parse(["--mock", "--no-save", "--no-tray"].map(Into::into)).unwrap();
-        let mut app = App::new(&ctx, options, Rc::new(Cell::new(false)));
+        let mut app = App::new(
+            &ctx,
+            options,
+            Rc::new(Cell::new(false)),
+            platform::RootWake::fallback(&ctx),
+        );
         let until = |app: &mut App, ready: fn(&Store) -> bool| {
             let end = Instant::now() + Duration::from_secs(6);
             while !ready(&app.store) {
@@ -273,12 +278,18 @@ pub fn run() -> eframe::Result {
     };
     let hidden = Rc::new(Cell::new(false));
     let visibility = hidden.clone();
-    let create: eframe::AppCreator<'_> =
-        Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, options, visibility))));
     #[cfg(windows)]
-    return platform::event_loop::run(native, create, hidden);
+    return platform::event_loop::run(native, hidden, move |cc, wake| {
+        Box::new(App::new(&cc.egui_ctx, options, visibility, wake))
+    });
     #[cfg(not(windows))]
-    eframe::run_native("Vaelis", native, create)
+    {
+        let create: eframe::AppCreator<'_> = Box::new(move |cc| {
+            let wake = platform::RootWake::fallback(&cc.egui_ctx);
+            Ok(Box::new(App::new(&cc.egui_ctx, options, visibility, wake)))
+        });
+        eframe::run_native("Vaelis", native, create)
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -383,6 +394,7 @@ struct App {
     applied: StyleKey,
     viewport_theme: Option<egui::SystemTheme>,
     shell: Shell,
+    root_wake: platform::RootWake,
     tray_popup: tray_popup::TrayPopup,
     files: Files,
     file_origin: u64,
@@ -427,7 +439,12 @@ fn icon_texture(ctx: &Context, name: &str, png: &[u8]) -> egui::TextureHandle {
 }
 
 impl App {
-    fn new(ctx: &Context, options: Options, hidden: Rc<Cell<bool>>) -> Self {
+    fn new(
+        ctx: &Context,
+        options: Options,
+        hidden: Rc<Cell<bool>>,
+        root_wake: platform::RootWake,
+    ) -> Self {
         let mut prefs_path = options.file();
         let mut store = Store::default();
         let mut prefs = Preferences::load(prefs_path.as_deref()).unwrap_or_else(|issue| {
@@ -480,7 +497,7 @@ impl App {
         let rgba = platform::logo_rgba(logo_variant, &initial_png);
         platform::set_window_icon(ctx, &rgba);
         let logo = ctx.load_texture("Vaelis", logo_image(&rgba), egui::TextureOptions::LINEAR);
-        let mut shell = Shell::new(ctx, options.no_tray, &rgba);
+        let mut shell = Shell::new(&root_wake, options.no_tray, &rgba);
         if let Err(e) = shell.keys(prefs.hotkeys) {
             prefs.hotkeys = false;
             store.issue = Some(e);
@@ -523,6 +540,7 @@ impl App {
             custom_rev: 0,
             theme_watcher,
             shell,
+            root_wake,
             tray_popup: Default::default(),
             files: Files::default(),
             file_origin: 0,
@@ -573,7 +591,7 @@ impl App {
         platform::sync_viewport_theme(ctx, &mut self.viewport_theme, theme);
     }
 
-    fn open(&mut self, ctx: &Context) {
+    fn open(&mut self, _ctx: &Context) {
         self.modes_applied = false;
         self.store.link.selected = self.prefs.selected;
         self.store.link.desired.route_id = self.prefs.route;
@@ -581,8 +599,8 @@ impl App {
         self.store.link.desired.system_proxy = self.prefs.system_proxy;
         self.store.link.desired.system_dns = self.prefs.system_dns;
         self.store.favorites.clone_from(&self.prefs.favorites);
-        let wake = ctx.clone();
-        match self.backend.open(move || wake.request_repaint()) {
+        let wake = self.root_wake.clone();
+        match self.backend.open(move || wake.request_root()) {
             Ok(client) => {
                 self.client = Some(client);
                 self.store.start();
@@ -610,6 +628,7 @@ impl App {
             self.settings = settings::SettingsView::default();
             self.capturing = None;
             self.activity = activity::Activity::default();
+            self.speed_ui.reset();
             self.notice = None;
             self.go(Page::Home);
             self.open(ctx);
@@ -646,10 +665,12 @@ impl App {
         }
     }
     fn show_window(&mut self, ctx: &Context) {
+        self.tray_popup.close();
         self.hidden.set(false);
-        ctx.send_viewport_cmd(Window::Visible(true));
-        ctx.send_viewport_cmd(Window::Minimized(false));
-        ctx.send_viewport_cmd(Window::Focus);
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, Window::Visible(true));
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, Window::Minimized(false));
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, Window::Focus);
+        self.root_wake.request_root();
     }
     fn unsaved(&self) -> bool {
         self.settings
@@ -1035,7 +1056,8 @@ impl App {
                         None => {}
                     }
                     self.exiting = true;
-                    ctx.send_viewport_cmd(Window::Close);
+                    ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, Window::Close);
+                    self.root_wake.request_root();
                 }
                 Effect::Failed(id, purpose, issue) => {
                     if self.activity.traffic.request == Some(id) {
@@ -1515,6 +1537,13 @@ impl App {
 }
 
 impl App {
+    fn hide_to_tray(&mut self, ctx: &Context) {
+        self.tray_popup.close();
+        egui::Popup::close_all(ctx);
+        self.hidden.set(true);
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, Window::Visible(false));
+    }
+
     fn frame(&mut self, ctx: &Context) {
         if self.exiting {
             return;
@@ -1531,8 +1560,7 @@ impl App {
                 && self.shell.available()
                 && self.store.link.phase != Phase::Closing
             {
-                self.hidden.set(true);
-                ctx.send_viewport_cmd(Window::Visible(false));
+                self.hide_to_tray(ctx);
             } else {
                 self.close(ctx);
             }

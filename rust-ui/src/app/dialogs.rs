@@ -48,7 +48,6 @@ pub(super) enum Dialog {
     Export(Box<transfer::Export>),
     Move(Vec<Id>, Id, bool),
     Test(Vec<Id>, dto::TestKind, String, Option<&'static str>),
-    SpeedTest(Id),
     RouteImport(Box<route_import::RouteImport>),
     Exception(Box<exceptions::Exceptions>),
 }
@@ -158,7 +157,6 @@ impl App {
         let asking = self.pause_question.is_some();
         let width: f32 = match &dialog {
             Dialog::Confirm(_) => 410.,
-            Dialog::SpeedTest(_) => 580.,
             _ => 492.,
         };
         let compact = ctx.content_rect().height() < 600.;
@@ -324,7 +322,6 @@ impl App {
             Dialog::Test(ids, kind, url_input, url_error) => {
                 self.test_editor(ui, ids, kind, url_input, url_error)
             }
-            Dialog::SpeedTest(id) => self.speedtest_dialog(ui, *id),
             Dialog::RouteImport(form) => self.route_import_editor(ui, form),
             Dialog::Exception(form) => self.exception_editor(ui, form),
         }

@@ -307,12 +307,13 @@ fn millis(start: Instant) -> u32 {
     u32::try_from(start.elapsed().as_millis()).unwrap_or(u32::MAX)
 }
 
-pub const SPEED_DOWNLOAD: &str = "https://speed.cloudflare.com/__down?bytes=16000000";
-pub const SPEED_DOWNLOAD_FALLBACK: &str = "https://speed.cloudflare.com/__down?bytes=1000000";
+pub const SPEED_DOWNLOAD: &str = "https://proof.ovh.net/files/10Mb.dat";
+pub const SPEED_DOWNLOAD_FALLBACK: &str = "https://proof.ovh.net/files/10Mb.dat";
 pub const SPEED_UPLOAD: &str = "https://speed.cloudflare.com/__up";
-pub const SPEED_LATENCY: &str = "https://speed.cloudflare.com/__down?bytes=0";
+pub const SPEED_LATENCY: &str = "https://www.gstatic.com/generate_204";
 
 const DOWNLOAD_LIMIT: u64 = 32 * 1024 * 1024;
+const DOWNLOAD_FALLBACK_LIMIT: u64 = 1024 * 1024;
 const UPLOAD_BYTES: usize = 4 * 1024 * 1024;
 const UPLOAD_FALLBACK_BYTES: usize = 1024 * 1024;
 const EXIT_IP_LIMIT: usize = 16 * 1024;
@@ -375,8 +376,9 @@ fn parse_exit_ip(data: &[u8]) -> Result<(IpAddr, Option<String>)> {
     Ok((ip, country))
 }
 
-/// Builds a reusable HTTPS client pinned to the ephemeral probe proxy so
-/// latency, download, and upload share one warmed TLS connection.
+/// Builds a reusable HTTPS client pinned to the ephemeral probe proxy.
+/// Connections are pooled per target host when latency, download, and upload
+/// use separate public endpoints.
 pub fn proxy_agent(port: u16, auth: &MixedAuth, timeout: Duration) -> Result<Agent> {
     if port == 0 {
         return Err(Error::InvalidInput);
@@ -433,12 +435,21 @@ pub fn probe_with_agent(
     }
     let url = remote_url(url)?;
     let (_, upload_bytes) = transfer_budget(kind);
-    measure(agent, id, kind, url.as_str(), upload_bytes, timeout, cancel)
-        .map_err(TransferIssue::into_error)
+    measure(
+        agent,
+        id,
+        kind,
+        url.as_str(),
+        upload_bytes,
+        None,
+        timeout,
+        cancel,
+    )
+    .map_err(TransferIssue::into_error)
 }
 
 /// Runs a download speed test, classifying early transport/empty-body failures
-/// so built-in speed tests can retry once on a fresh agent with a smaller file.
+/// so built-in speed tests can retry once on a fresh agent with a bounded read.
 pub fn speed_download_attempt(
     agent: &Agent,
     id: Id,
@@ -456,6 +467,32 @@ pub fn speed_download_attempt(
         TestKind::Download,
         url.as_str(),
         0,
+        None,
+        timeout,
+        cancel,
+    )
+}
+
+/// Runs a bounded 1 MiB download retry on a fresh agent after a retryable
+/// primary download failure.
+pub fn speed_download_fallback(
+    agent: &Agent,
+    id: Id,
+    url: &str,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> std::result::Result<TestResult, TransferIssue> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(TransferIssue::Error(Error::Cancelled));
+    }
+    let url = remote_url(url).map_err(TransferIssue::Error)?;
+    measure(
+        agent,
+        id,
+        TestKind::Download,
+        url.as_str(),
+        0,
+        Some(DOWNLOAD_FALLBACK_LIMIT),
         timeout,
         cancel,
     )
@@ -486,18 +523,21 @@ pub fn speed_upload_sized(
         TestKind::Upload,
         url.as_str(),
         bytes,
+        None,
         timeout,
         cancel,
     )
     .map_err(TransferIssue::into_error)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn measure(
     agent: &Agent,
     id: Id,
     kind: TestKind,
     url: &str,
     upload_bytes: usize,
+    download_limit_override: Option<u64>,
     timeout: Duration,
     cancel: &AtomicBool,
 ) -> std::result::Result<TestResult, TransferIssue> {
@@ -506,7 +546,10 @@ fn measure(
         profile_id: id,
         ..TestResult::default()
     };
-    let (download_limit, _) = transfer_budget(kind);
+    let (default_download_limit, _) = transfer_budget(kind);
+    let download_limit = download_limit_override.map_or(default_download_limit, |cap| {
+        cap.min(default_download_limit)
+    });
     let response = if upload_bytes > 0 {
         let payload = vec![0u8; upload_bytes];
         let response = agent
@@ -538,6 +581,15 @@ fn measure(
             })?
     };
     let status = response.status().as_u16();
+    let challenged = response.headers().get("cf-mitigated").is_some();
+    let is_html = response
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/html"));
+    if challenged || (kind == TestKind::Download && is_html) {
+        return Err(TransferIssue::Error(Error::Network));
+    }
     if !response.status().is_success() {
         return Err(
             if kind == TestKind::Download && should_retry_download_status(status) {
@@ -649,6 +701,7 @@ mod tests {
                 kind,
                 &url,
                 upload_bytes,
+                None,
                 Duration::from_secs(4),
                 &AtomicBool::new(false),
             )
@@ -694,6 +747,7 @@ mod tests {
             TestKind::Download,
             &url,
             0,
+            None,
             Duration::from_secs(10),
             &AtomicBool::new(false),
         )
@@ -736,6 +790,7 @@ mod tests {
                 TestKind::Download,
                 &url,
                 0,
+                None,
                 Duration::from_secs(4),
                 &AtomicBool::new(false),
             )
@@ -751,6 +806,99 @@ mod tests {
         assert_eq!(map_read_error(wrapped), Error::Timeout);
         let native = std::io::Error::from(std::io::ErrorKind::TimedOut);
         assert_eq!(map_read_error(native), Error::Timeout);
+    }
+
+    #[test]
+    fn rejects_challenge_and_html_and_caps_fallback_download_and_accepts_204() {
+        use std::io::{BufRead, BufReader, Write};
+        let serve_once = |response: &'static str, body: Vec<u8>| {
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let url = format!("http://{}/", listener.local_addr().unwrap());
+            let handle = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(&socket);
+                let mut line = String::new();
+                while !line.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                }
+                let _ = socket.write_all(response.as_bytes());
+                if !body.is_empty() {
+                    let _ = socket.write_all(&body);
+                }
+            });
+            (url, handle)
+        };
+        let agent = config(Duration::from_secs(4)).build().new_agent();
+        let cancel = AtomicBool::new(false);
+
+        let (url, h) = serve_once(
+            "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n",
+            vec![],
+        );
+        let res = measure(
+            &agent,
+            1,
+            TestKind::Url,
+            &url,
+            0,
+            None,
+            Duration::from_secs(4),
+            &cancel,
+        )
+        .unwrap();
+        h.join().unwrap();
+        assert!(res.latency_ms.is_some());
+
+        for resp in [
+            "HTTP/1.1 200 OK\r\nCf-Mitigated: challenge\r\nContent-Length: 5\r\n\r\nhello",
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 10\r\n\r\n<html>hi!</html>",
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 10\r\n\r\n<html>no!</html>",
+        ] {
+            let (url, h) = serve_once(resp, vec![]);
+            let err = measure(
+                &agent,
+                1,
+                TestKind::Download,
+                &url,
+                0,
+                None,
+                Duration::from_secs(4),
+                &cancel,
+            )
+            .unwrap_err();
+            h.join().unwrap();
+            assert_eq!(err, TransferIssue::Error(Error::Network), "{resp}");
+        }
+
+        let (url, h) = serve_once(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 2097152\r\n\r\n",
+            vec![0u8; 2 * 1024 * 1024],
+        );
+        let res = measure(
+            &agent,
+            1,
+            TestKind::Download,
+            &url,
+            0,
+            Some(DOWNLOAD_FALLBACK_LIMIT),
+            Duration::from_secs(6),
+            &cancel,
+        )
+        .unwrap();
+        h.join().unwrap();
+        assert_eq!(res.bytes.down, DOWNLOAD_FALLBACK_LIMIT);
+    }
+
+    #[test]
+    fn builtin_speed_endpoints_satisfy_remote_url_policy() {
+        for url in [
+            SPEED_DOWNLOAD,
+            SPEED_DOWNLOAD_FALLBACK,
+            SPEED_UPLOAD,
+            SPEED_LATENCY,
+        ] {
+            assert!(remote_url(url).is_ok(), "{url}");
+        }
     }
 
     #[test]

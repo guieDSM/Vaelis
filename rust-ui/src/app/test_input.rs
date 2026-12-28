@@ -51,8 +51,8 @@ pub(crate) fn endpoint_hint(kind: TestKind, lang: Lang) -> Option<&'static str> 
             "The service receives the profile’s exit IP and must return JSON with ip and optional country_code.",
         ),
         TestKind::Download | TestKind::Upload => lang.t(
-            "По умолчанию: Cloudflare Speed Test (можно оставить пустым)",
-            "Default: Cloudflare Speed Test (leave blank to use it)",
+            "Оставьте поле пустым, чтобы использовать встроенные серверы спидтеста.",
+            "Leave this field blank to use the built-in speed test servers.",
         ),
     })
 }
@@ -85,7 +85,9 @@ mod tests {
                 for input in [None, Some("")] {
                     assert!(matches!(validate_url(kind, input, lang), Ok(None)));
                 }
-                assert!(endpoint_hint(kind, lang).is_some_and(|s| s.contains("Cloudflare")));
+                assert!(endpoint_hint(kind, lang).is_some_and(|s| {
+                    s.contains("встроенные") || s.contains("built-in")
+                }));
             }
             for kind in [
                 TestKind::Url,

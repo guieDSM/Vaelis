@@ -2,6 +2,14 @@
 
 All notable changes to **Vaelis** are documented in this file.
 
+## [0.3.5] — 2026-12-28
+
+### Fixed
+- **Hidden Window & System Tray Reopen Wake (Windows):** replaced the fragile `ControlFlow::Poll`-only check in `event_loop.rs` with an explicit `HiddenWake` latch and `EventLoopProxy<eframe::UserEvent::RequestRepaint>` wakeup (`RootWake`) wired through tray clicks, global hotkeys, IPC replies, popup reveals/closes, `show_window()`, and shutdown `Window::Close`. Confirmed the root window ID on the visible → hidden transition so child popup events can never replace it, reset open/measuring tray popups on close-to-tray, started the `600 ms` focus fallback only after the visible popup frame requests focus with a scheduled wake, and kept idle hidden CPU at zero (`Wait` with no polling loop).
+- **Speedtest Endpoints & Fallback Hardening:** replaced Cloudflare download/latency endpoints that return `HTTP 403` (`Cf-Mitigated: challenge`) with verified challenge-free public endpoints (`https://proof.ovh.net/files/10Mb.dat` for download with a bounded `1 MiB` fresh-agent retry on eligible early/empty transport errors, and `https://www.gstatic.com/generate_204` for warm-up and latency), rejected `cf-mitigated` and `text/html` download responses without retrying challenges, retried timed-out built-in `1 MiB` uploads on a fresh agent bound to the ephemeral probe proxy, and updated UI hints and mock byte sizes (`10 MiB` / `4 MiB`) neutrally.
+- **Inline Speedtest Card on Home:** moved dual speed comparison out of the modal dialog (`Dialog::SpeedTest`) into an inline card placed between **Add exception** and **Quick access / Traffic** with one-click launch, one-time scroll-into-view, responsive two-column/stacked layout (`520 pt` threshold), dismiss `×` that keeps running jobs alive, preserved pending cancellation before `job_id` arrives, and reset on core reconnect.
+- **TUN & System Proxy Mode Descriptions:** clarified both the `i` info popovers and hover tooltips in RU/EN so they explain that **TUN** routes all computer internet traffic (including browsers) even when **System proxy** is off, and that **System proxy** is usually unnecessary when **TUN** is enabled.
+
 ## [0.3.4] — 2026-12-28
 
 ### Fixed

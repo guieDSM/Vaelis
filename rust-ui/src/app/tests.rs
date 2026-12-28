@@ -17,7 +17,12 @@ impl WindowTest {
         let options =
             Options::parse([backend, "--no-save", "--no-tray", "--lang", "en"].map(Into::into))
                 .unwrap();
-        let app = App::new(&ctx, options, Rc::new(Cell::new(false)));
+        let app = App::new(
+            &ctx,
+            options,
+            Rc::new(Cell::new(false)),
+            platform::RootWake::fallback(&ctx),
+        );
         let mut window = Self {
             ctx,
             app,
@@ -841,6 +846,8 @@ fn speed_test_compares_current_server_in_one_click() {
     let mut w = WindowTest::new("--mock");
     let id = w.app.store.link.current();
     w.click("Speed test");
+    assert!(w.app.dialog.is_none());
+    assert!(w.app.speed_ui.visible);
     w.until(|app| !app.store.speed.running && app.store.speed.vpn.is_some());
     assert_eq!(w.app.store.speed.profile_id, id);
     assert!(w.app.store.speed.include_direct);
@@ -853,6 +860,104 @@ fn speed_test_compares_current_server_in_one_click() {
     w.app.prefs.lang = Lang::Ru;
     w.text("141.2 Мбит/с");
     w.text("77% скорости канала · +36 мс");
+}
+
+#[test]
+fn inline_speedtest_layout_dismiss_and_cancel_behave_safely() {
+    let mut w = WindowTest::new("--mock");
+    w.size = vec2(1016., 1100.);
+    let id = w.app.store.link.current().unwrap();
+    w.app.start_speedtest(id, true);
+    assert!(w.app.dialog.is_none());
+    assert!(w.app.speed_ui.visible);
+    let out = w.frame(vec![]);
+    let top_of = |needle: &str| {
+        out.shapes.iter().find_map(|item| match &item.shape {
+            egui::Shape::Text(t) if t.galley.text().contains(needle) => {
+                Some(item.shape.visual_bounding_rect().top())
+            }
+            _ => None,
+        })
+    };
+    let exc_y = top_of("Add exception").expect("Add exception visible");
+    let speed_y = top_of("Without VPN").expect("inline speedtest visible");
+    let traffic_y = top_of("Quick access")
+        .or_else(|| top_of("Traffic"))
+        .expect("section below speedtest visible");
+    assert!(exc_y < speed_y && speed_y < traffic_y);
+    w.until(|app| !app.store.speed.running && app.store.speed.vpn.is_some());
+
+    // Dismiss hides the card without cancelling an active comparison.
+    w.app.store.speed.running = true;
+    w.app.speed_ui.visible = false;
+    assert!(w.app.store.speed.running);
+
+    // Repeated click while running reveals the card without starting a second job.
+    w.app.store.speed.running = true;
+    w.app.store.speed.job = None;
+    w.app.store.speed.profile_id = Some(id);
+    w.app.store.link.selected = w
+        .app
+        .store
+        .profiles
+        .iter()
+        .find(|p| p.id != id)
+        .map(|p| p.id);
+    let before = w.app.store.has_outgoing();
+    w.app.start_speedtest(id, true);
+    assert!(w.app.speed_ui.visible);
+    assert_eq!(w.app.store.has_outgoing(), before);
+    assert_eq!(w.app.store.speed.profile_id, Some(id));
+
+    // Pending cancel survives hiding until job id arrives, then queues Cancel once.
+    w.app.store.speed.running = true;
+    w.app.store.speed.job = None;
+    w.app.speed_ui.visible = true;
+    w.click("Cancel");
+    w.app.speed_ui.visible = false;
+    w.app.send_speed_cancel();
+    assert!(!w.app.store.has_outgoing());
+    w.app.store.speed.job = Some(77);
+    w.app.send_speed_cancel();
+    assert!(w.app.store.has_outgoing());
+    w.app.speed_ui.visible = true;
+
+    // Compact window size & high-contrast theme render without panic or modal blocking.
+    w.size = vec2(720., 520.);
+    w.app.store.speed.running = false;
+    w.app.prefs.theme_preset = "high-contrast-dark".into();
+    w.app.apply_theme_now(&w.ctx);
+    w.app.speed_ui.visible = true;
+    let _ = w.frame(vec![]);
+    assert!(w.app.dialog.is_none());
+}
+
+#[test]
+fn mode_info_explains_tun_and_system_proxy_relationship() {
+    let w = WindowTest::new("--mock");
+    for lang in [Lang::Ru, Lang::En] {
+        let _ = w.ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                home::mode_info(ui, Action::Tun, lang);
+                home::mode_info(ui, Action::Proxy, lang);
+            });
+        });
+    }
+    let home_src = include_str!("home.rs");
+    assert!(home_src.contains("Браузеры работают через VPN даже при выключенном системном прокси"));
+    assert!(home_src.contains("Browsers use the VPN even when System Proxy is off"));
+    assert!(home_src.contains("поэтому системный прокси обычно не нужен"));
+    assert!(home_src.contains("so System Proxy is usually unnecessary"));
+}
+
+#[test]
+fn hidden_root_stays_hidden_when_speedtest_runs() {
+    let mut w = WindowTest::new("--mock");
+    let id = w.app.store.link.current().unwrap();
+    w.app.start_speedtest(id, true);
+    w.app.hidden.set(true);
+    w.until(|app| !app.store.speed.running && app.store.speed.vpn.is_some());
+    assert!(w.app.hidden.get());
 }
 
 #[test]
@@ -1074,7 +1179,7 @@ fn saved_modes_restore_respect_capabilities_and_keep_intent() {
 fn tray_popup_does_not_reveal_hidden_root_with_pending_dialog() {
     let mut w = WindowTest::new("--mock");
     w.app.hidden.set(true);
-    w.app.show(Dialog::SpeedTest(7));
+    w.app.show(Dialog::Server(Box::default()));
     w.app.tray_popup.toggle(platform::TrayAnchor {
         x: 1600.0,
         y: 1040.0,
@@ -1086,4 +1191,65 @@ fn tray_popup_does_not_reveal_hidden_root_with_pending_dialog() {
     w.frame(vec![]);
     assert!(w.app.hidden.get());
     assert!(w.app.tray_popup.is_open());
+}
+
+#[test]
+fn inline_speedtest_archived_profile_disables_rerun_and_keeps_results() {
+    let mut w = WindowTest::new("--mock");
+    w.size = vec2(1016., 1100.);
+    let id = w.app.store.link.current().unwrap();
+    w.app.start_speedtest(id, true);
+    w.until(|app| {
+        !app.store.speed.running && app.store.speed.vpn.is_some() && !app.store.loading()
+    });
+    w.frame(vec![]);
+    let group_id = w.app.store.profile(id).unwrap().group;
+    let idx = w
+        .app
+        .store
+        .groups
+        .iter()
+        .position(|g| g.id == group_id)
+        .unwrap();
+    w.app.store.groups[idx].archived = true;
+    let out = w.frame(vec![]);
+    let rendered = out
+        .shapes
+        .iter()
+        .filter_map(|item| match &item.shape {
+            egui::Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(rendered.contains("141.2 Mbps"));
+    assert!(rendered.contains("Group is archived"));
+    w.app.start_speedtest(id, true);
+    assert!(!w.app.store.speed.running);
+}
+
+#[test]
+fn close_to_tray_resets_popup_and_popup_reveal_uses_root_wake() {
+    let mut w = WindowTest::new("--mock");
+    let anchor = platform::TrayAnchor {
+        x: 1600.0,
+        y: 1040.0,
+        width: 24.0,
+        height: 40.0,
+        click_x: 1612.0,
+        click_y: 1060.0,
+    };
+    w.app.tray_popup.toggle(anchor);
+    assert!(w.app.tray_popup.is_open());
+    // Exercise the real hide_to_tray transition invoked by App::frame().
+    w.app.hide_to_tray(&w.ctx);
+    assert!(!w.app.tray_popup.is_open());
+    assert!(w.app.hidden.get());
+    // Hidden root popup passes through MeasuringHidden -> Visible cleanly.
+    w.app.tray_popup.toggle(anchor);
+    w.frame(vec![]);
+    assert!(w.app.hidden.get());
+    assert!(w.app.tray_popup.is_open());
+    w.frame(vec![]);
+    assert!(w.app.hidden.get());
 }

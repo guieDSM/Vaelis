@@ -333,7 +333,7 @@ impl ProbePlan {
                         && let Ok(fresh) = vaelis_net::proxy_agent(port, &auth, retry_timeout)
                     {
                         interruptible(cancel, retry_timeout, move |flag| {
-                            vaelis_net::speed_download_attempt(
+                            vaelis_net::speed_download_fallback(
                                 &fresh,
                                 id,
                                 vaelis_net::SPEED_DOWNLOAD_FALLBACK,
@@ -367,10 +367,12 @@ impl ProbePlan {
             let ul_result = match upload {
                 Ok(r) => Ok(r),
                 Err(Error::Timeout) if custom.is_none() && !cancel.load(Ordering::Relaxed) => {
-                    if let Ok(retry_timeout) = remaining(ul_deadline, cancel) {
+                    if let Ok(retry_timeout) = remaining(ul_deadline, cancel)
+                        && let Ok(fresh) = vaelis_net::proxy_agent(port, &auth, retry_timeout)
+                    {
                         interruptible(cancel, retry_timeout, move |flag| {
                             vaelis_net::speed_upload_sized(
-                                &agent,
+                                &fresh,
                                 id,
                                 vaelis_net::SPEED_UPLOAD,
                                 true,
@@ -589,7 +591,9 @@ mod tests {
         let nodes = prepared.plan.xray[0]["outbounds"].as_array_mut().unwrap();
         nodes.push(json!({"protocol":"socks","tag":"return-hop",
             "settings":{"servers":[{"address":std::net::Ipv4Addr::LOCALHOST.to_string()}]}}));
-        nodes.push(json!({"protocol":"vless","streamSettings":{"sockopt":{"dialerProxy":"return-hop"}}}));
+        nodes.push(
+            json!({"protocol":"vless","streamSettings":{"sockopt":{"dialerProxy":"return-hop"}}}),
+        );
         let before = nodes[3..].to_vec();
         bind_xray_outbounds(&mut prepared.plan, "Wi-Fi");
         let nodes = prepared.plan.xray[0]["outbounds"].as_array().unwrap();

@@ -28,6 +28,8 @@ pub struct Comparison {
     pub direct: Sample,
     pub vpn: Sample,
     pub running: Option<Phase>,
+    pub(super) visible: bool,
+    pub(super) scroll_requested: bool,
     url: String,
     cancel_pending: bool,
 }
@@ -166,6 +168,7 @@ impl Comparison {
         l: Lang,
         server: &ServerLabel,
         high_contrast: bool,
+        can_rerun: bool,
     ) -> Option<Intent> {
         let p = Palette::get(ui);
         let rt = ThemeRuntime::get(ui.ctx());
@@ -213,7 +216,7 @@ impl Comparison {
                 })
             });
         };
-        if ui.available_width() >= 410. {
+        if ui.available_width() >= 520. {
             ui.columns(2, |cols| {
                 for (index, col) in cols.iter_mut().enumerate() {
                     cards(index, col);
@@ -221,6 +224,7 @@ impl Comparison {
             });
         } else {
             cards(0, ui);
+            ui.add_space(6.);
             cards(1, ui);
         }
         ui.add_space(8.);
@@ -264,7 +268,7 @@ impl Comparison {
             ui.colored_label(p.error, *message);
         }
         if ui
-            .add_enabled_ui(url.is_ok(), |ui| {
+            .add_enabled_ui(can_rerun && url.is_ok(), |ui| {
                 c::primary(ui, l.t("Запустить заново", "Run again"), icon::PULSE)
             })
             .inner
@@ -287,9 +291,24 @@ impl From<&dto::SpeedSample> for Sample {
     }
 }
 
+impl Comparison {
+    pub(super) fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
 impl App {
     pub(super) fn start_speedtest(&mut self, profile_id: Id, include_direct: bool) {
+        self.speed_ui.visible = true;
+        self.speed_ui.scroll_requested = true;
         if self.store.speed.running {
+            return;
+        }
+        if !self
+            .store
+            .profile(profile_id)
+            .is_some_and(|p| !self.store.is_archived(p))
+        {
             return;
         }
         self.speed_ui.url.clear();
@@ -297,6 +316,7 @@ impl App {
     }
 
     fn queue_comparison(&mut self, profile_id: Id, include_direct: bool, url: Option<dto::Secret>) {
+        self.speed_ui.visible = true;
         self.speed_ui.begin();
         self.store.queue(
             Op::SpeedCompare {
@@ -319,50 +339,87 @@ impl App {
         }
     }
 
-    pub(super) fn speedtest_dialog(&mut self, ui: &mut Ui, id: Id) -> bool {
+    pub(super) fn speedtest_card(&mut self, ui: &mut Ui) {
         let l = self.prefs.lang;
-        if dialog_header(ui, l, l.t("Спидтест", "Speed test")) {
-            return true;
-        }
-        let state = &self.store.speed;
-        let id = state.profile_id.unwrap_or(id);
-        let Some(profile) = self.store.profile(id) else {
-            c::secondary(ui, l.t("Профиль удалён", "Profile deleted"));
-            return false;
-        };
-        if let Some(sample) = &state.direct {
-            self.speed_ui.record(Phase::Direct, sample.into());
-        }
-        if let Some(sample) = &state.vpn {
-            self.speed_ui.record(Phase::Vpn, sample.into());
-        }
-        self.speed_ui.running =
-            state
-                .running
-                .then_some(if state.include_direct && state.direct.is_none() {
-                    Phase::Direct
-                } else {
-                    Phase::Vpn
-                });
-        if let Some(error) = state.error {
-            ui.colored_label(Palette::get(ui).error, l.error(error));
-        }
-        let intent = ui
-            .add_enabled_ui(self.store.link.ready(), |ui| {
-                self.speed_ui.show(
+        let id = self
+            .store
+            .speed
+            .profile_id
+            .or_else(|| self.store.link.current());
+        let (dismiss, intent) = c::surface(ui, |ui| {
+            let header = ui.scope(|ui| dialog_header(ui, l, l.t("Спидтест", "Speed test")));
+            if self.speed_ui.scroll_requested {
+                header.response.scroll_to_me(Some(egui::Align::TOP));
+                self.speed_ui.scroll_requested = false;
+            }
+            if header.inner {
+                return (true, None);
+            }
+            let Some(id) = id else {
+                c::secondary(ui, l.t("Профиль не выбран", "No profile selected"));
+                return (false, None);
+            };
+            let Some(profile) = self.store.profile(id) else {
+                c::secondary(ui, l.t("Профиль удалён", "Profile deleted"));
+                if self.store.speed.running && c::plain(ui, l.cancel(), "").clicked() {
+                    return (false, Some((id, Intent::Cancel)));
+                }
+                return (false, None);
+            };
+            let archived = self.store.is_archived(profile);
+            let label = profile.label(l);
+            let state = &self.store.speed;
+            if let Some(sample) = &state.direct {
+                self.speed_ui.record(Phase::Direct, sample.into());
+            }
+            if let Some(sample) = &state.vpn {
+                self.speed_ui.record(Phase::Vpn, sample.into());
+            }
+            self.speed_ui.running =
+                state
+                    .running
+                    .then_some(if state.include_direct && state.direct.is_none() {
+                        Phase::Direct
+                    } else {
+                        Phase::Vpn
+                    });
+            if archived {
+                c::caption(
                     ui,
-                    l,
-                    &profile.label(l),
-                    c::server_high_contrast(&self.prefs.theme_preset),
-                )
-            })
-            .inner;
-        match intent {
-            Some(Intent::Start(url)) => self.queue_comparison(id, true, url),
-            Some(Intent::Cancel) => self.speed_ui.cancel_pending = true,
-            None => {}
+                    l.t(
+                        "Группа в архиве — повторный запуск недоступен.",
+                        "Group is archived — rerun is unavailable.",
+                    ),
+                );
+            }
+            if let Some(error) = state.error {
+                ui.colored_label(Palette::get(ui).error, l.error(error));
+            }
+            let ready = self.store.link.ready();
+            let intent = self.speed_ui.show(
+                ui,
+                l,
+                &label,
+                c::server_high_contrast(&self.prefs.theme_preset),
+                ready && !archived,
+            );
+            (false, intent.map(|value| (id, value)))
+        });
+        if dismiss {
+            self.speed_ui.visible = false;
         }
-        false
+        match intent {
+            Some((id, Intent::Start(url)))
+                if self
+                    .store
+                    .profile(id)
+                    .is_some_and(|p| !self.store.is_archived(p)) =>
+            {
+                self.queue_comparison(id, true, url)
+            }
+            Some((_, Intent::Cancel)) => self.speed_ui.cancel_pending = true,
+            _ => {}
+        }
     }
 }
 

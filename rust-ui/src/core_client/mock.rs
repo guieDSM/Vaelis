@@ -948,8 +948,8 @@ impl Peer {
                             latency_ms: Some(22),
                             download_bps: Some(184_500_000),
                             upload_bps: Some(92_300_000),
-                            download_bytes: 16_000_000,
-                            upload_bytes: 1_048_576,
+                            download_bytes: 10 * 1024 * 1024,
+                            upload_bytes: 4 * 1024 * 1024,
                             elapsed_ms: 920,
                             error: None,
                         },
@@ -962,8 +962,8 @@ impl Peer {
                         latency_ms: Some(58),
                         download_bps: Some(141_200_000),
                         upload_bps: Some(74_800_000),
-                        download_bytes: 16_000_000,
-                        upload_bytes: 1_048_576,
+                        download_bytes: 10 * 1024 * 1024,
+                        upload_bytes: 4 * 1024 * 1024,
                         elapsed_ms: 1180,
                         error: None,
                     },
@@ -1005,12 +1005,12 @@ impl Peer {
                             elapsed_ms: 1000,
                             bytes: Bytes {
                                 down: if kind == TestKind::Download {
-                                    4_528_173
+                                    10 * 1024 * 1024
                                 } else {
                                     0
                                 },
                                 up: if kind == TestKind::Upload {
-                                    1024 * 1024
+                                    4 * 1024 * 1024
                                 } else {
                                     0
                                 },

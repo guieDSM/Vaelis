@@ -195,7 +195,6 @@ impl App {
                                     .clicked()
                             {
                                 self.start_speedtest(id, true);
-                                self.show(Dialog::SpeedTest(id));
                             }
                             if let Some((_, latency, _)) = &server {
                                 c::caption(ui, latency);
@@ -228,8 +227,8 @@ impl App {
                             modes.system_proxy,
                             caps.system_proxy && self.store.settings.mixed_enabled,
                             l.t(
-                                "Прокси для приложений, которые используют системные настройки",
-                                "Proxy for apps that follow system settings",
+                                "Прокси Windows для совместимых приложений. При включённом TUN обычно не нужен",
+                                "Windows proxy for supported apps. Usually unnecessary when TUN is on",
                             ),
                         ),
                         (
@@ -238,8 +237,8 @@ impl App {
                             modes.tun,
                             caps.privileged,
                             l.t(
-                                "Маршрутизировать трафик через виртуальный сетевой интерфейс",
-                                "Route traffic through a virtual network interface",
+                                "Весь интернет-трафик компьютера, включая браузеры",
+                                "All computer internet traffic, including browsers",
                             ),
                         ),
                     ];
@@ -341,6 +340,10 @@ impl App {
                             });
                         }
                     });
+                    if self.speed_ui.visible {
+                        ui.add_space(if short { 4. } else { 8. });
+                        self.speedtest_card(ui);
+                    }
                 });
                 if !short {
                     ui.add_space(8.);
@@ -657,11 +660,11 @@ fn mask_exit(address: &str) -> String {
 pub(super) fn mode_info(ui: &mut Ui, action: Action, l: Lang) {
     let description = match action {
         Action::Tun => l.t(
-            "Vaelis направляет системный трафик через виртуальный адаптер. Это работает и для игр, Discord, Telegram и приложений без настроек прокси. Можно задать правила для отдельных приложений и процессов. Нужны права администратора.",
-            "Vaelis routes system traffic through a virtual adapter, including games, Discord, Telegram and apps without proxy settings. You can set rules for individual apps and processes. Requires administrator access."),
+            "По умолчанию TUN направляет через VPN весь интернет-трафик компьютера, включая браузеры, игры, Discord, Telegram и приложения без настроек прокси. Браузеры работают через VPN даже при выключенном системном прокси. Для отдельных сайтов и приложений можно настроить исключения. Нужны права администратора.",
+            "By default, TUN routes all internet traffic from your computer through the VPN, including browsers, games, Discord, Telegram and apps without proxy settings. Browsers use the VPN even when System Proxy is off. You can configure exceptions for individual websites and apps. Administrator access is required."),
         Action::Proxy => l.t(
-            "Через Vaelis идут запросы браузеров и приложений, которые используют настройки прокси Windows. Этот режим требует меньше ресурсов и работает без прав администратора. Игры и многие программы подключаются напрямую.",
-            "Only browsers and apps that follow Windows proxy settings use Vaelis. This lightweight mode needs no administrator access. Games and many desktop apps connect directly."),
+            "Vaelis настраивает системный прокси Windows для браузеров и приложений, которые используют эти настройки. При включённом TUN браузеры уже работают через VPN, поэтому системный прокси обычно не нужен. При выключенном TUN приложения, игнорирующие настройки прокси Windows, могут подключаться напрямую.",
+            "Vaelis configures the Windows system proxy for browsers and apps that follow these settings. When TUN is on, browsers already use the VPN, so System Proxy is usually unnecessary. When TUN is off, apps that ignore Windows proxy settings may connect directly."),
         Action::Dns => settings::dns_hint(l),
         _ => return,
     };

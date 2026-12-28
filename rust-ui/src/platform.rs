@@ -203,6 +203,75 @@ pub(crate) fn sync_viewport_theme(
     }
 }
 
+#[cfg(windows)]
+type WakeSender = std::sync::Arc<dyn Fn(eframe::UserEvent) + Send + Sync>;
+
+#[derive(Clone)]
+pub(crate) struct RootWake {
+    ctx: egui::Context,
+    #[cfg(windows)]
+    sender: Option<WakeSender>,
+    #[cfg(windows)]
+    pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl RootWake {
+    #[cfg(any(not(windows), test))]
+    pub(crate) fn fallback(ctx: &egui::Context) -> Self {
+        Self {
+            ctx: ctx.clone(),
+            #[cfg(windows)]
+            sender: None,
+            #[cfg(windows)]
+            pending: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn with_proxy(
+        ctx: &egui::Context,
+        proxy: winit::event_loop::EventLoopProxy<eframe::UserEvent>,
+        pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        Self::with_sender(
+            ctx,
+            std::sync::Arc::new(move |event| {
+                let _ = proxy.send_event(event);
+            }),
+            pending,
+        )
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn with_sender(
+        ctx: &egui::Context,
+        sender: WakeSender,
+        pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        Self {
+            ctx: ctx.clone(),
+            sender: Some(sender),
+            pending,
+        }
+    }
+
+    pub(crate) fn request_root(&self) {
+        #[cfg(windows)]
+        if let Some(sender) = &self.sender {
+            self.pending
+                .store(true, std::sync::atomic::Ordering::Release);
+            let pass = self.ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
+            sender(eframe::UserEvent::RequestRepaint {
+                viewport_id: egui::ViewportId::ROOT,
+                when: std::time::Instant::now(),
+                cumulative_pass_nr: pass,
+            });
+            return;
+        }
+        self.ctx.request_repaint_of(egui::ViewportId::ROOT);
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Show,
@@ -354,12 +423,12 @@ mod desktop {
     }
 
     impl Shell {
-        pub fn new(ctx: &egui::Context, no_tray: bool, logo: &image::RgbaImage) -> Self {
+        pub(crate) fn new(wake: &RootWake, no_tray: bool, logo: &image::RgbaImage) -> Self {
             let (tx, events) = mpsc::channel();
-            let ctx = ctx.clone();
+            let wake = wake.clone();
             let send = move |event: TrayEvent| {
                 if tx.send(event).is_ok() {
-                    ctx.request_repaint();
+                    wake.request_root();
                 }
             };
             let post = send.clone();
@@ -492,7 +561,7 @@ mod desktop {
 pub struct Shell;
 #[cfg(not(windows))]
 impl Shell {
-    pub fn new(_: &egui::Context, _: bool, _: &image::RgbaImage) -> Self {
+    pub(crate) fn new(_: &RootWake, _: bool, _: &image::RgbaImage) -> Self {
         Self
     }
 
@@ -624,6 +693,49 @@ mod tray_tests {
             tooltip(l, Phase::Idle, true),
             format!("Vaelis · {} · {}", l.demo(), l.phase(Phase::Idle))
         );
+    }
+    #[test]
+    fn tray_wake_is_independent_of_egui_coalescing() {
+        let ctx = egui::Context::default();
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
+        #[cfg(windows)]
+        {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let pending = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let wake = RootWake::with_sender(
+                &ctx,
+                std::sync::Arc::new(move |event| {
+                    let _ = tx.send(event);
+                }),
+                pending.clone(),
+            );
+            // Calling twice while repaint delay is already zero must emit both
+            // UserEvent::RequestRepaint messages and arm the shared wake latch.
+            wake.request_root();
+            assert!(pending.load(std::sync::atomic::Ordering::Acquire));
+            wake.request_root();
+            for _ in 0..2 {
+                let event = rx.try_recv().expect("root repaint event emitted");
+                assert!(matches!(
+                    event,
+                    eframe::UserEvent::RequestRepaint { viewport_id, .. }
+                        if viewport_id == egui::ViewportId::ROOT
+                ));
+            }
+            let mut hidden_wake = event_loop::HiddenWake::default();
+            hidden_wake.on_window_event_end(1_u32, false, true, false);
+            hidden_wake
+                .note_external_wake(pending.swap(false, std::sync::atomic::Ordering::AcqRel));
+            assert_eq!(
+                hidden_wake.take_synthetic_redraw(true, false, std::time::Instant::now()),
+                Some(1)
+            );
+        }
+        #[cfg(not(windows))]
+        {
+            let wake = RootWake::fallback(&ctx);
+            wake.request_root();
+        }
     }
     #[test]
     fn elevation_parser_and_guard_handle_all_cases() {
