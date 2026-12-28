@@ -729,6 +729,26 @@ fn narrow_catalog_and_escape_keep_search_context() {
 
 #[test]
 fn subscription_probe_recommends_without_starting() {
+    use crate::core_client::{CoreClient, Frame, Request};
+
+    struct ProbeClient(Client, Cell<bool>);
+    impl CoreClient for ProbeClient {
+        fn submit(&self, request: Request) -> Checked<()> {
+            if let Op::Test { kind, url, .. } = &request.command {
+                assert_eq!(*kind, dto::TestKind::Url);
+                assert!(url.is_none());
+                self.1.set(true);
+            }
+            self.0.submit(request)
+        }
+        fn poll(&mut self) -> Checked<Option<Frame>> {
+            self.0.poll()
+        }
+        async fn receive(&mut self) -> Checked<Frame> {
+            self.0.receive().await
+        }
+    }
+
     let mut w = WindowTest::new("--mock");
     w.size = vec2(1280., 820.);
     w.app.catalog.filter = Filter {
@@ -746,13 +766,20 @@ fn subscription_probe_recommends_without_starting() {
         .map(|p| p.id)
         .collect::<Vec<_>>();
     assert_eq!(w.app.store.best_now(2, dto::now()), None);
+    let mut client = ProbeClient(w.app.client.take().unwrap(), Cell::new(false));
     w.click("Ping");
+    w.app.store.pump(&mut client);
+    assert!(client.1.get());
+    w.app.client = Some(client.0);
     assert!(w.app.dialog.is_none());
     assert!(w.app.page == Page::Profiles);
     w.until(|a| a.store.series.as_ref().is_some_and(|s| s.finished) && !a.store.loading());
     assert_eq!(w.app.store.test_results.len(), expected.len());
     let (id, ms) = w.app.store.best_now(2, dto::now()).unwrap();
+    assert!(ms > 0);
+    assert_eq!(w.app.store.test_results[&id].latency_ms, Some(ms));
     let p = w.app.store.profile(id).unwrap();
+    assert_eq!(p.latency, Some(ms));
     assert!(p.latency_at > 0);
     let title = format!("Best now · {} · {} ms", p.label(Lang::En).short_label, ms);
     w.app.go(Page::Profiles);
@@ -840,7 +867,7 @@ fn live_ping_is_visible_before_catalog_refresh() {
     w.app.store.series = Some(crate::state::Series {
         total: 2,
         job: 561,
-        kind: dto::TestKind::Tcp,
+        kind: dto::TestKind::Url,
         targets: [7, 9].into(),
         finished: false,
         cancelled: false,
@@ -856,6 +883,8 @@ fn live_ping_is_visible_before_catalog_refresh() {
         },
     );
     w.text("Testing… 1/2");
+    w.text("432 ms");
+    w.app.store.series.as_mut().unwrap().kind = dto::TestKind::Tcp;
     w.text("432 ms");
     assert_eq!(w.app.store.profile(7).unwrap().latency, old);
     w.click("Cancel");

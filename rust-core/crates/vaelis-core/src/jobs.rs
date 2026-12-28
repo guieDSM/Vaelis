@@ -795,8 +795,11 @@ impl Batch {
             });
             self.result(db, result, events);
         }
-        let limit = usize::from(self.settings.test_concurrency)
-            .min(if self.kind == TestKind::Tcp { 16 } else { 4 });
+        let limit = usize::from(self.settings.test_concurrency).min(match self.kind {
+            TestKind::Tcp => 16,
+            TestKind::Url => 8,
+            _ => 4,
+        });
         // Refresh once per dispatch wave, including after a network handoff.
         let selected = if tun_active && self.running.len() < limit && !self.queue.is_empty() {
             vaelis_sys::ProbeInterface::current()

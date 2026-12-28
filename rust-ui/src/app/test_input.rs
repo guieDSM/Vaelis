@@ -63,7 +63,7 @@ pub(crate) fn transfer_budget(kind: TestKind, profiles: usize) -> Option<(u64, u
     let count = u64::try_from(profiles).unwrap_or(u64::MAX);
     match kind {
         TestKind::Download => Some((count.saturating_mul(32 * 1024 * 1024), 0)),
-        TestKind::Upload => Some((0, count.saturating_mul(1024 * 1024))),
+        TestKind::Upload => Some((0, count.saturating_mul(4 * 1024 * 1024))),
         _ => None,
     }
 }
@@ -116,7 +116,7 @@ mod tests {
         );
         assert_eq!(
             transfer_budget(TestKind::Upload, 3),
-            Some((0, 3 * 1024 * 1024))
+            Some((0, 12 * 1024 * 1024))
         );
         assert_eq!(transfer_budget(TestKind::ExitIp, 3), None);
     }

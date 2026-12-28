@@ -131,6 +131,7 @@ Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: s
 
 [Run]
 Filename: "{app}\{#UiExe}"; Parameters: "--core ""{app}\{#CoreExe}"" --engine-dir ""{app}\{#EnginesDir}"""; Description: "{cm:LaunchNow}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#UiExe}"; Parameters: "--core ""{app}\{#CoreExe}"" --engine-dir ""{app}\{#EnginesDir}"""; Flags: nowait postinstall; Check: ShouldRelaunchAfterUpdate
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\{#EnginesDir}"
@@ -141,6 +142,11 @@ function EscapePsSingleQuoted(const S: string): string;
 begin
   Result := S;
   StringChangeEx(Result, '''', '''''', True);
+end;
+
+function ShouldRelaunchAfterUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:relaunch|0}') = '1';
 end;
 
 procedure RecoverCoreNetwork;

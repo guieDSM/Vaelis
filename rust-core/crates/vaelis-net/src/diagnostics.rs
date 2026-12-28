@@ -312,7 +312,7 @@ pub const SPEED_UPLOAD: &str = "https://speed.cloudflare.com/__up";
 pub const SPEED_LATENCY: &str = "https://speed.cloudflare.com/__down?bytes=0";
 
 const DOWNLOAD_LIMIT: u64 = 32 * 1024 * 1024;
-const UPLOAD_BYTES: usize = 1024 * 1024;
+const UPLOAD_BYTES: usize = 4 * 1024 * 1024;
 const EXIT_IP_LIMIT: usize = 16 * 1024;
 
 fn transfer_budget(kind: TestKind) -> (u64, usize) {
@@ -337,6 +337,26 @@ fn parse_exit_ip(data: &[u8]) -> Result<(IpAddr, Option<String>)> {
     Ok((ip, country))
 }
 
+/// Builds a reusable HTTPS client pinned to the ephemeral probe proxy so
+/// latency, download, and upload share one warmed TLS connection.
+pub fn proxy_agent(port: u16, auth: &MixedAuth, timeout: Duration) -> Result<Agent> {
+    if port == 0 {
+        return Err(Error::InvalidInput);
+    }
+    let proxy = Proxy::builder(ureq::ProxyProtocol::Http)
+        .host("127.0.0.1")
+        .port(port)
+        .username(&auth.username.0)
+        .password(&auth.password.0)
+        .build()
+        .map_err(map_error)?;
+    Ok(config(timeout)
+        .proxy(Some(proxy))
+        .https_only(true)
+        .build()
+        .new_agent())
+}
+
 /// HTTPS diagnostics always use the per-test mixed listener. A missing proxy
 /// fails the job instead of falling back to a direct request.
 pub fn probe(
@@ -351,23 +371,30 @@ pub fn probe(
     if cancel.load(Ordering::Relaxed) {
         return Err(Error::Cancelled);
     }
-    if port == 0 || kind == TestKind::Tcp {
+    if kind == TestKind::Tcp {
         return Err(Error::InvalidInput);
     }
     let url = remote_url(url)?;
-    let proxy = Proxy::builder(ureq::ProxyProtocol::Http)
-        .host("127.0.0.1")
-        .port(port)
-        .username(&auth.username.0)
-        .password(&auth.password.0)
-        .build()
-        .map_err(map_error)?;
-    let agent = config(timeout)
-        .proxy(Some(proxy))
-        .https_only(true)
-        .build()
-        .new_agent();
-    measure(&agent, id, kind, url.as_str(), cancel)
+    let agent = proxy_agent(port, auth, timeout)?;
+    measure(&agent, id, kind, url.as_str(), timeout, cancel)
+}
+
+pub fn probe_with_agent(
+    agent: &Agent,
+    id: Id,
+    kind: TestKind,
+    url: &str,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<TestResult> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
+    if kind == TestKind::Tcp {
+        return Err(Error::InvalidInput);
+    }
+    let url = remote_url(url)?;
+    measure(agent, id, kind, url.as_str(), timeout, cancel)
 }
 
 fn measure(
@@ -375,6 +402,7 @@ fn measure(
     id: Id,
     kind: TestKind,
     url: &str,
+    timeout: Duration,
     cancel: &AtomicBool,
 ) -> Result<TestResult> {
     let mut start = Instant::now();
@@ -387,6 +415,9 @@ fn measure(
         let payload = vec![0u8; upload_bytes];
         let response = agent
             .post(url)
+            .config()
+            .timeout_global(Some(timeout))
+            .build()
             .header("Content-Type", "application/octet-stream")
             .send(&payload[..])
             .map_err(map_error)?;
@@ -395,6 +426,9 @@ fn measure(
     } else {
         agent
             .get(url)
+            .config()
+            .timeout_global(Some(timeout))
+            .build()
             .header("Accept-Encoding", "identity")
             .call()
             .map_err(map_error)?
@@ -415,17 +449,36 @@ fn measure(
         }
         TestKind::Download => {
             start = Instant::now();
-            let mut stream = response.into_body().into_reader().take(download_limit);
+            // ureq defaults to a 10 MiB body limit; raise it explicitly so
+            // 16 MiB speed tests never abort with BodyExceedsLimit mapped to Network.
+            let mut body = response.into_body();
+            let mut stream = body.with_config().limit(download_limit).reader();
             let mut buf = [0; 16384];
+            let max_duration = Duration::from_secs(7);
             loop {
                 if cancel.load(Ordering::Relaxed) {
                     return Err(Error::Cancelled);
                 }
-                let n = stream.read(&mut buf).map_err(|_| Error::Network)?;
-                if n == 0 {
+                if result.bytes.down >= download_limit
+                    || (result.bytes.down >= 64 * 1024 && start.elapsed() >= max_duration)
+                {
                     break;
                 }
-                result.bytes.down += n as u64;
+                match stream.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let remaining_cap = download_limit.saturating_sub(result.bytes.down);
+                        result.bytes.down += (n as u64).min(remaining_cap);
+                    }
+                    Err(_) if result.bytes.down >= 64 * 1024 => break,
+                    Err(err) => {
+                        return Err(if err.kind() == std::io::ErrorKind::TimedOut {
+                            Error::Timeout
+                        } else {
+                            Error::Network
+                        });
+                    }
+                }
             }
             if result.bytes.down == 0 {
                 return Err(Error::Network);
@@ -477,7 +530,15 @@ mod tests {
                 }
             });
             let agent = config(Duration::from_secs(4)).build().new_agent();
-            let result = measure(&agent, 1, kind, &url, &AtomicBool::new(false)).unwrap();
+            let result = measure(
+                &agent,
+                1,
+                kind,
+                &url,
+                Duration::from_secs(4),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
             server.join().unwrap();
             if kind == TestKind::Download {
                 assert_eq!(result.bytes.down, 4096);
@@ -486,6 +547,44 @@ mod tests {
             }
             assert!(result.elapsed_ms > 0);
         }
+    }
+
+    #[test]
+    fn speed_download_accepts_payloads_larger_than_default_10_mib() {
+        use std::io::{BufRead, BufReader, Write};
+        const SIZE: usize = 12 * 1024 * 1024;
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut line = String::new();
+            while !line.ends_with("\r\n\r\n") {
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+            }
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {SIZE}\r\n\r\n").unwrap();
+            let chunk = [0u8; 64 * 1024];
+            let mut sent = 0;
+            while sent < SIZE {
+                let n = chunk.len().min(SIZE - sent);
+                if socket.write_all(&chunk[..n]).is_err() {
+                    break;
+                }
+                sent += n;
+            }
+        });
+        let agent = config(Duration::from_secs(10)).build().new_agent();
+        let result = measure(
+            &agent,
+            1,
+            TestKind::Download,
+            &url,
+            Duration::from_secs(10),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        server.join().unwrap();
+        assert_eq!(result.bytes.down, SIZE as u64);
     }
 
     #[test]
@@ -520,7 +619,7 @@ mod tests {
     #[test]
     fn speed_tests_have_fixed_transfer_budgets() {
         assert_eq!(transfer_budget(TestKind::Download), (32 * 1024 * 1024, 0));
-        assert_eq!(transfer_budget(TestKind::Upload), (0, 1024 * 1024));
+        assert_eq!(transfer_budget(TestKind::Upload), (0, 4 * 1024 * 1024));
         for kind in [TestKind::Tcp, TestKind::Url, TestKind::ExitIp] {
             assert_eq!(transfer_budget(kind), (0, 0));
         }

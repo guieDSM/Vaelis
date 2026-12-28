@@ -94,9 +94,11 @@ fn bind_config(plan: &mut vaelis_config::Plan, name: &str) {
         for node in config["outbounds"].as_array_mut().into_iter().flatten() {
             // Loopback return bridges and chained hops do not dial the WAN.
             if node["protocol"] != "blackhole"
-                && !node["tag"]
-                    .as_str()
-                    .is_some_and(|s| s.starts_with("return-"))
+                && !(node["protocol"] == "socks"
+                    && node["settings"]["servers"][0]["address"] == "127.0.0.1"
+                    && node["tag"]
+                        .as_str()
+                        .is_some_and(|s| s.starts_with("return-")))
                 && node["streamSettings"]["sockopt"]["dialerProxy"].is_null()
             {
                 node["streamSettings"]["sockopt"]["interface"] = name.into();
@@ -260,17 +262,34 @@ impl ProbePlan {
             };
             let proxy = engines.start_until(prepared, cancel, Some(deadline))?;
             let port = proxy.port().ok_or(Error::Internal)?;
+            let agent = vaelis_net::proxy_agent(port, &auth, remaining(deadline, cancel)?)?;
+            // Warm DNS + TCP + TLS on the shared keep-alive socket once so RTT
+            // and the 4 MiB upload are not penalized by cold handshake latency.
+            if custom.is_none() {
+                let warm_timeout = remaining(deadline, cancel)?.min(Duration::from_secs(6));
+                let warm_agent = agent.clone();
+                let _ = interruptible(cancel, warm_timeout, move |flag| {
+                    vaelis_net::probe_with_agent(
+                        &warm_agent,
+                        id,
+                        TestKind::Url,
+                        vaelis_net::SPEED_LATENCY,
+                        warm_timeout,
+                        flag,
+                    )
+                });
+            }
             for (kind, default) in [
                 (TestKind::Url, vaelis_net::SPEED_LATENCY),
                 (TestKind::Download, vaelis_net::SPEED_DOWNLOAD),
                 (TestKind::Upload, vaelis_net::SPEED_UPLOAD),
             ] {
                 let timeout = remaining(deadline, cancel)?;
-                let auth = auth.clone();
+                let phase_agent = agent.clone();
                 let url = custom.map_or(default, |s| s.0.as_str()).to_owned();
 
                 let measured = interruptible(cancel, timeout, move |flag| {
-                    vaelis_net::probe(port, &auth, id, kind, &url, timeout, flag)
+                    vaelis_net::probe_with_agent(&phase_agent, id, kind, &url, timeout, flag)
                 });
                 record_speed(&mut sample, kind, measured);
             }
@@ -438,6 +457,46 @@ mod tests {
     }
 
     #[test]
+    fn full_xray_probe_binds_provider_tags_and_keeps_bridge_local() {
+        let profile = vaelis_config::from_value(serde_json::json!({
+            "remarks":"Example",
+            "outbounds":[
+                {"protocol":"socks","tag":"return-provider","settings":{"servers":[{"address":"edge.example.org","port":443}]},"streamSettings":{}},
+                {"protocol":"freedom","tag":"direct"},
+                {"protocol":"blackhole","tag":"block"}
+            ]
+        })).unwrap();
+        let db = SingleCatalog {
+            group: Group {
+                name: "Default".into(),
+                ..Group::default()
+            },
+            profile,
+        };
+        let settings = Settings::default();
+        assert!(matches!(
+            prepare_probe(&db, 1, TestKind::Tcp, None, &settings),
+            Err(Error::Unsupported)
+        ));
+        let plan = prepare_probe(&db, 1, TestKind::Url, None, &settings).unwrap();
+        let Target::ThroughProxy(mut prepared, _, _) = plan.target else {
+            panic!("expected proxy target")
+        };
+        bind_config(&mut prepared.plan, "Ethernet");
+        let config = &prepared.plan.xray[0];
+        assert_eq!(config["log"]["loglevel"], "none");
+        assert_eq!(config["inbounds"][0]["listen"], "127.0.0.1");
+        assert_eq!(config["inbounds"][0]["settings"]["auth"], "password");
+        for i in [0, 1] {
+            assert_eq!(
+                config["outbounds"][i]["streamSettings"]["sockopt"]["interface"],
+                "Ethernet"
+            );
+        }
+        assert!(config["outbounds"][2].get("streamSettings").is_none());
+    }
+
+    #[test]
     fn speed_rates_and_partial_failure() {
         let mut sample = SpeedSample::default();
         let mut result = TestResult {
@@ -593,7 +652,7 @@ mod tests {
             panic!("expected proxy target")
         };
         assert_eq!(prepared.plan.sing["route"]["auto_detect_interface"], true);
-        prepared.plan.xray.push(serde_json::json!({"outbounds":[{"protocol":"vless"},{"protocol":"socks","tag":"return-proxy"}]}));
+        prepared.plan.xray.push(serde_json::json!({"outbounds":[{"protocol":"vless"},{"protocol":"socks","tag":"return-proxy","settings":{"servers":[{"address":"127.0.0.1"}]}}]}));
         bind_config(&mut prepared.plan, "Ethernet 2");
         let route = &prepared.plan.sing["route"];
         assert!(route.get("auto_detect_interface").is_none());

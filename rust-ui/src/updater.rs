@@ -89,7 +89,19 @@ pub fn launch_verified_update(
         {
             return Err(Issue::File);
         }
-        Command::new(&pkg).spawn().map_err(|_| Issue::File)?;
+        let exe = env::current_exe().map_err(|_| Issue::File)?;
+        let app_dir = exe.parent().ok_or(Issue::File)?;
+        let mut cmd = Command::new(&pkg);
+        cmd.args([
+            "/SILENT",
+            "/SUPPRESSMSGBOXES",
+            "/NORESTART",
+            "/SP-",
+            "/CLOSEAPPLICATIONS",
+        ])
+        .arg(format!("/DIR={}", app_dir.to_string_lossy()))
+        .arg("/relaunch=1");
+        cmd.spawn().map_err(|_| Issue::File)?;
         return Ok(());
     }
 

@@ -88,9 +88,14 @@ pub(super) fn validate(v: &Value) -> Result<()> {
 fn stream(s: &Value) -> Result<()> {
     object(
         s,
-        "network security tlsSettings realitySettings wsSettings httpupgradeSettings grpcSettings xhttpSettings splithttpSettings",
+        "network method security tlsSettings realitySettings wsSettings httpupgradeSettings grpcSettings xhttpSettings splithttpSettings",
     )?;
-    optional_fields(s, "network", |v| {
+    // Xray gives method precedence over network. Reject ambiguous declarations.
+    let network = s.get("method").unwrap_or(&s["network"]);
+    if s.get("network").is_some() && network != &s["network"] {
+        return Err(BAD);
+    }
+    optional_fields(s, "network method", |v| {
         matches!(
             v.as_str(),
             Some("raw" | "tcp" | "ws" | "httpupgrade" | "grpc" | "xhttp" | "splithttp")
@@ -150,7 +155,7 @@ fn stream(s: &Value) -> Result<()> {
         let Some(t) = s.get(key) else {
             continue;
         };
-        if s["network"] != key.trim_end_matches("Settings") {
+        if network != key.trim_end_matches("Settings") {
             return Err(BAD);
         }
         match key {
@@ -164,7 +169,10 @@ fn stream(s: &Value) -> Result<()> {
                 object(t, "path host headers heartbeatPeriod")?;
             }
             _ => {
-                object(t, "path host headers mode extra")?;
+                object(
+                    t,
+                    "path host headers mode extra scMaxEachPostBytes uplinkDataKey uplinkDataPlacement uplinkHTTPMethod xmux",
+                )?;
                 optional_fields(t, "mode", |x| {
                     matches!(
                         x.as_str(),
@@ -176,9 +184,14 @@ fn stream(s: &Value) -> Result<()> {
                         extra,
                         "headers xPaddingBytes xPaddingObfsMode xPaddingKey xPaddingHeader xPaddingPlacement xPaddingMethod noGRPCHeader noSSEHeader uplinkHTTPMethod sessionPlacement sessionKey seqPlacement seqKey uplinkDataPlacement uplinkDataKey uplinkChunkSize scMaxEachPostBytes scMinPostsIntervalMs scMaxBufferedPosts scMaxConcurrentPosts scStreamUpServerSecs serverMaxHeaderBytes enableXmux xmux host path mode",
                     )?;
+                    optional_fields(extra, "host path mode", |v| {
+                        v.as_str().is_some_and(|s| s.len() <= 256)
+                    })?;
                     if let Some(h) = extra.get("headers") {
                         headers(h)?;
                     }
+                }
+                for extra in std::iter::once(t).chain(t.get("extra")) {
                     if let Some(x) = extra.get("xmux") {
                         let fields = object(
                             x,
@@ -209,7 +222,7 @@ fn stream(s: &Value) -> Result<()> {
                     )?;
                     optional_fields(
                         extra,
-                        "xPaddingKey xPaddingHeader xPaddingPlacement xPaddingMethod uplinkHTTPMethod sessionPlacement sessionKey seqPlacement seqKey uplinkDataPlacement uplinkDataKey host path mode",
+                        "xPaddingKey xPaddingHeader xPaddingPlacement xPaddingMethod uplinkHTTPMethod sessionPlacement sessionKey seqPlacement seqKey uplinkDataPlacement uplinkDataKey",
                         |v| {
                             v.as_str()
                                 .is_some_and(|s| s.len() <= 256 && !s.chars().any(char::is_control))

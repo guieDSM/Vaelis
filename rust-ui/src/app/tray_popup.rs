@@ -15,7 +15,7 @@ use eframe::egui::{
 use egui_phosphor::regular as icon;
 use std::time::{Duration, Instant};
 
-const POPUP_WIDTH: f32 = 312.0;
+const POPUP_WIDTH: f32 = 336.0;
 const MIN_HEIGHT: f32 = 248.0;
 const MAX_HEIGHT: f32 = 580.0;
 const EDGE_MARGIN: f32 = 8.0;
@@ -446,8 +446,8 @@ fn render_body(
                 .inner_margin(Margin::symmetric(8, 3))
                 .corner_radius(CornerRadius::same(10))
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 5.0;
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
                         let (dot_rect, _) = ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
                         ui.painter()
                             .circle_filled(dot_rect.center(), 3.5, status_color);
@@ -546,18 +546,46 @@ fn render_body(
                     Stroke::NONE,
                 )
             };
-            let btn = egui::Button::new(
-                RichText::new(btn_label)
-                    .font(medium(rt.body_size))
-                    .color(if btn_enabled { btn_fg } else { p.subtle }),
-            )
-            .fill(if btn_enabled { btn_fill } else { p.field })
-            .stroke(btn_stroke)
-            .corner_radius(rt.radius);
-            if ui
-                .add_enabled(btn_enabled, btn.min_size(vec2(ui.available_width(), 34.0)))
-                .clicked()
-            {
+            let (btn_rect, btn_resp) = ui.allocate_exact_size(
+                vec2(ui.available_width(), 34.0),
+                if btn_enabled {
+                    Sense::click()
+                } else {
+                    Sense::hover()
+                },
+            );
+            if ui.is_rect_visible(btn_rect) {
+                let fill = if !btn_enabled {
+                    p.field
+                } else if btn_resp.is_pointer_button_down_on() {
+                    btn_fill.linear_multiply(0.86)
+                } else if btn_resp.hovered() {
+                    btn_fill.linear_multiply(0.93)
+                } else {
+                    btn_fill
+                };
+                ui.painter()
+                    .rect(btn_rect, rt.radius, fill, btn_stroke, StrokeKind::Inside);
+                if btn_resp.has_focus() {
+                    ui.painter().rect_stroke(
+                        btn_rect,
+                        rt.radius,
+                        Stroke::new(layout::FOCUS, p.primary),
+                        StrokeKind::Outside,
+                    );
+                }
+                ui.painter().text(
+                    btn_rect.center(),
+                    Align2::CENTER_CENTER,
+                    btn_label,
+                    medium(rt.body_size),
+                    if btn_enabled { btn_fg } else { p.subtle },
+                );
+            }
+            btn_resp.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, btn_enabled, btn_label)
+            });
+            if btn_enabled && btn_resp.clicked() {
                 command = Some(TrayCommand::Action(
                     if current.is_some() || running || link.phase == Phase::Offline {
                         Action::Toggle
@@ -686,45 +714,114 @@ fn render_body(
     c::rule(ui);
     ui.add_space(6.0);
 
-    // Quick navigation / shortcut buttons.
-    if ui
-        .add_enabled(
+    // Quick navigation / shortcut buttons (rendered with Phosphor font so icons never become tofu).
+    let (search_rect, search_resp) = ui.allocate_exact_size(
+        vec2(ui.available_width(), 30.0),
+        if ready {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    if ui.is_rect_visible(search_rect) {
+        if ready && search_resp.hovered() {
+            ui.painter().rect_filled(search_rect, rt.radius, p.hovered);
+        }
+        let fg = if ready { p.text } else { p.subtle };
+        ui.painter().text(
+            pos2(search_rect.left() + 10.0, search_rect.center().y),
+            Align2::LEFT_CENTER,
+            icon::MAGNIFYING_GLASS,
+            icon_font(14.0),
+            p.subtle,
+        );
+        ui.painter().text(
+            pos2(search_rect.left() + 30.0, search_rect.center().y),
+            Align2::LEFT_CENTER,
+            l.t("Сменить сервер…", "Switch server…"),
+            body(rt.body_size - 0.5),
+            fg,
+        );
+        ui.painter().text(
+            pos2(search_rect.right() - 10.0, search_rect.center().y),
+            Align2::RIGHT_CENTER,
+            icon::CARET_RIGHT,
+            icon_font(13.0),
+            p.subtle,
+        );
+    }
+    search_resp.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Button,
             ready,
-            egui::Button::new(
-                RichText::new(format!(
-                    "{}  {}",
-                    icon::MAGNIFYING_GLASS,
-                    l.t("Сменить сервер…", "Switch server…")
-                ))
-                .size(rt.body_size - 0.5),
-            )
-            .frame(false)
-            .min_size(vec2(ui.available_width(), 28.0)),
+            l.t("Сменить сервер…", "Switch server…"),
         )
-        .clicked()
-    {
+    });
+    if ready && search_resp.clicked() {
         command = Some(TrayCommand::Action(Action::Server));
     }
+    ui.add_space(4.0);
     let half_w = ((ui.available_width() - 6.0) * 0.5).floor().max(80.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         for (glyph, label, action) in [
             (icon::GIT_BRANCH, l.t("Маршрут", "Route"), Action::Route),
-            (icon::PLUS, l.exception(), Action::Exception),
+            (
+                icon::PLUS,
+                l.t("Исключение", "Exception"),
+                Action::Exception,
+            ),
         ] {
-            if ui
-                .add_enabled(
-                    ready,
-                    egui::Button::new(
-                        RichText::new(format!("{glyph}  {label}")).size(rt.caption_size - 0.5),
-                    )
-                    .fill(p.field)
-                    .stroke(Stroke::new(1_f32, p.line))
-                    .corner_radius(rt.radius)
-                    .min_size(vec2(half_w, 28.0)),
-                )
-                .clicked()
-            {
+            let (rect, resp) = ui.allocate_exact_size(
+                vec2(half_w, 30.0),
+                if ready {
+                    Sense::click()
+                } else {
+                    Sense::hover()
+                },
+            );
+            if ui.is_rect_visible(rect) {
+                let fill = if !ready {
+                    p.field.linear_multiply(0.6)
+                } else if resp.is_pointer_button_down_on() {
+                    p.pressed
+                } else if resp.hovered() {
+                    p.hovered
+                } else {
+                    p.field
+                };
+                ui.painter().rect(
+                    rect,
+                    rt.radius,
+                    fill,
+                    Stroke::new(1_f32, p.line),
+                    StrokeKind::Inside,
+                );
+                let fg = if ready { p.text } else { p.subtle };
+                let inner = rect.shrink2(vec2(8.0, 0.0));
+                let mut child = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(inner)
+                        .layout(Layout::left_to_right(Align::Center)),
+                );
+                child.spacing_mut().item_spacing.x = 6.0;
+                child.centered_and_justified(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        ui.label(RichText::new(glyph).font(icon_font(13.5)).color(fg));
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(label)
+                                    .font(medium(rt.caption_size - 0.5))
+                                    .color(fg),
+                            )
+                            .truncate(),
+                        );
+                    });
+                });
+            }
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ready, label));
+            if ready && resp.clicked() {
                 command = Some(TrayCommand::Action(action));
             }
         }
@@ -734,48 +831,55 @@ fn render_body(
     c::rule(ui);
     ui.add_space(4.0);
 
-    // Footer bar: Open Vaelis + Settings + Restart core + Quit.
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        if ui
-            .add(
-                egui::Button::new(
-                    RichText::new(l.t("Открыть Vaelis", "Open Vaelis"))
-                        .font(medium(rt.body_size - 0.5))
-                        .color(p.text),
-                )
-                .frame(false)
-                .min_size(vec2(0.0, 30.0)),
-            )
-            .clicked()
-        {
-            command = Some(TrayCommand::Action(Action::Show));
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+    // Footer bar: Open Vaelis + Settings + Restart core + Quit (with safe right padding).
+    let footer_w = ui.available_width();
+    ui.allocate_ui_with_layout(
+        vec2(footer_w, 30.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.set_width(footer_w);
             ui.spacing_mut().item_spacing.x = 2.0;
-            if draw_utility_icon(
-                ui,
-                icon::SIGN_OUT,
-                l.t("Выйти", "Quit"),
-                link.phase != Phase::Closing,
-                true,
-            ) {
-                command = Some(TrayCommand::Action(Action::Quit));
+            if ui
+                .add(
+                    egui::Button::new(
+                        RichText::new(l.t("Открыть Vaelis", "Open Vaelis"))
+                            .font(medium(rt.body_size - 0.5))
+                            .color(p.text),
+                    )
+                    .frame(false)
+                    .min_size(vec2(0.0, 30.0)),
+                )
+                .clicked()
+            {
+                command = Some(TrayCommand::Action(Action::Show));
             }
-            if draw_utility_icon(
-                ui,
-                icon::ARROWS_CLOCKWISE,
-                l.t("Перезапустить ядро", "Restart core"),
-                ready || link.phase == Phase::Offline,
-                false,
-            ) {
-                command = Some(TrayCommand::RestartCore);
-            }
-            if draw_utility_icon(ui, icon::GEAR, l.settings(), true, false) {
-                command = Some(TrayCommand::Action(Action::Settings));
-            }
-        });
-    });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(2.0);
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if draw_utility_icon(
+                    ui,
+                    icon::SIGN_OUT,
+                    l.t("Выйти", "Quit"),
+                    link.phase != Phase::Closing,
+                    true,
+                ) {
+                    command = Some(TrayCommand::Action(Action::Quit));
+                }
+                if draw_utility_icon(
+                    ui,
+                    icon::ARROWS_CLOCKWISE,
+                    l.t("Перезапустить ядро", "Restart core"),
+                    ready || link.phase == Phase::Offline,
+                    false,
+                ) {
+                    command = Some(TrayCommand::RestartCore);
+                }
+                if draw_utility_icon(ui, icon::GEAR, l.settings(), true, false) {
+                    command = Some(TrayCommand::Action(Action::Settings));
+                }
+            });
+        },
+    );
 
     command
 }

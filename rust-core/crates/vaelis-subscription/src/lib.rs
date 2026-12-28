@@ -53,21 +53,48 @@ fn validate_remote_entry(entry: &Profile) -> Result<()> {
             | Protocol::Autoselector
             | Protocol::Tailscale
             | Protocol::SingConfig
-            | Protocol::XrayConfig
     ) || matches!(
         entry.settings["protocol"].as_str(),
         Some("freedom" | "blackhole")
     ) {
         return Err(Error::Unsupported);
     }
+    if entry.kind == Protocol::XrayConfig {
+        let nodes = entry.settings["outbounds"].as_array().ok_or(BAD)?;
+        if !nodes
+            .iter()
+            .any(|node| !matches!(node["protocol"].as_str(), Some("freedom" | "blackhole")))
+        {
+            return Err(Error::Unsupported);
+        }
+    }
     check_remote(&entry.settings)
 }
 
 pub fn parse_remote(input: &str) -> Result<Vec<Profile>> {
     let raw = decode_outer(input)?;
-    let strict = (|| {
-        let mut entries = Vec::new();
-        document(&raw, &mut entries)?;
+    let mut entries = Vec::new();
+    // Handle Xray documents before the generic collection decoder can split
+    // them. Recovery uses the same atomic validation for every array member.
+    let parsed = if raw.starts_with(['{', '[']) && !raw.starts_with("[Interface]") {
+        let value = strict_json(raw.as_bytes(), MAX_DOCUMENT)?;
+        if is_xray_document(&value)
+            || value
+                .as_array()
+                .is_some_and(|a| a.iter().any(is_xray_document))
+        {
+            extract_remote_json(value, &mut entries)?;
+            return if entries.is_empty() {
+                Err(BAD)
+            } else {
+                Ok(entries)
+            };
+        }
+        json_entries(value, &mut entries)
+    } else {
+        document(&raw, &mut entries)
+    };
+    let strict = parsed.and_then(|()| {
         if entries.is_empty() {
             return Err(BAD);
         }
@@ -75,7 +102,7 @@ pub fn parse_remote(input: &str) -> Result<Vec<Profile>> {
             validate_remote_entry(entry)?;
         }
         Ok(entries)
-    })();
+    });
     if strict.is_ok() {
         return strict;
     }
@@ -186,7 +213,37 @@ fn push_remote_outbound(item: Value, out: &mut Vec<Profile>) -> Result<()> {
     Ok(())
 }
 
-fn extract_remote_json(v: Value, out: &mut Vec<Profile>) -> Result<()> {
+// A named or routed Xray document is atomic, even during partial recovery.
+fn is_xray_document(v: &Value) -> bool {
+    v["outbounds"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|ob| ob.get("protocol").is_some()))
+}
+
+fn extract_remote_json(mut v: Value, out: &mut Vec<Profile>) -> Result<()> {
+    // A bare, unnamed list with a direct default is a node collection.
+    if is_xray_document(&v)
+        && !(v.as_object().is_some_and(|m| m.len() == 1)
+            && matches!(
+                v["outbounds"][0]["protocol"].as_str(),
+                Some("freedom" | "blackhole")
+            ))
+    {
+        let m = v.as_object_mut().ok_or(BAD)?;
+        m.remove("dns");
+        m.remove("meta");
+        if m.contains_key("remarks") {
+            m.remove("name");
+            m.remove("tag");
+        }
+        if let Ok(p) = from_value(v)
+            && p.kind == Protocol::XrayConfig
+            && validate_remote_entry(&p).is_ok()
+        {
+            push(out, p)?;
+        }
+        return Ok(());
+    }
     match v {
         Value::Array(items) => {
             for item in items {
@@ -457,4 +514,131 @@ pub fn refresh_due(
         && (last_success <= 0
             || last_success > now
             || now.saturating_sub(last_success) >= i64::from(minutes) * 60)
+}
+
+#[cfg(test)]
+mod remote_tests {
+    use super::*;
+
+    fn fixture() -> Value {
+        let mut edge = json!({
+            "tag":"EDGE:a","protocol":"vless",
+            "settings":{"address":"a.example.org","port":443,"id":format!("{:032x}",1),"encryption":"none"},
+            "streamSettings":{"method":"xhttp","security":"reality",
+                "realitySettings":{"fingerprint":"chrome","password":"A".repeat(43),"shortId":"ab","serverName":"a.example.org"},
+                "xhttpSettings":{"host":"a.example.org","path":"/test","mode":"packet-up",
+                    "scMaxEachPostBytes":"1000-2000","uplinkDataKey":"data","uplinkDataPlacement":"body",
+                    "uplinkHTTPMethod":"POST","xmux":{"maxConcurrency":"2-4"}}}
+        });
+        let first = edge.clone();
+        edge["tag"] = json!("EDGE:b");
+        edge["settings"]["address"] = json!("b.example.org");
+        edge["streamSettings"] = json!({"method":"tcp","security":"tls","tlsSettings":{
+            "fingerprint":"chrome","serverName":"b.example.org","alpn":["h2"]}});
+        json!({
+            "remarks":"рџ‡Єрџ‡є РђРІС‚Рѕ","dns":{"servers":["localhost"]},"meta":{"panel":"example"},
+            "outbounds":[first,edge,{"tag":"direct","protocol":"freedom"},{"tag":"block","protocol":"blackhole"}],
+            "routing":{"rules":[{"protocol":["bittorrent"],"outboundTag":"direct"},
+                {"domain":["domain:example.org"],"outboundTag":"EDGE:b"},
+                {"network":"tcp,udp","balancerTag":"best"}],
+                "balancers":[{"tag":"best","selector":["EDGE:"],"fallbackTag":"EDGE:b",
+                "strategy":{"type":"leastLoad","settings":{"costs":[{"match":"EDGE:b","value":100000}],
+                "expected":1,"maxRTT":"2s","tolerance":0.34}}}]},
+            "burstObservatory":{"subjectSelector":["EDGE:"],"pingConfig":{"destination":"https://example.org/generate_204",
+                "httpMethod":"HEAD","sampling":6,"timeout":"5s","interval":"30s"}}
+        })
+    }
+
+    #[test]
+    fn full_xray_survives_mixed_remote_arrays() {
+        let v = fixture();
+        let mut bad = v.clone();
+        bad["outbounds"][1]["settings"]["address"] = json!("localhost");
+        let mut second = v.clone();
+        second["remarks"] = json!("Other");
+        for input in [v.clone(), json!([v, "banner", bad, second])] {
+            let entries = parse_remote(&input.to_string()).unwrap();
+            assert_eq!(entries.len(), if input.is_array() { 2 } else { 1 });
+            assert_eq!(entries[0].name, "рџ‡Єрџ‡є РђРІС‚Рѕ");
+            if input.is_array() {
+                assert_eq!(entries[1].name, "Other");
+            }
+            for p in entries {
+                assert_eq!(p.kind, Protocol::XrayConfig);
+                assert_eq!(
+                    p.settings,
+                    json!({"outbounds":v["outbounds"],"routing":v["routing"],"burstObservatory":v["burstObservatory"]})
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn full_xray_keeps_distinct_profiles_with_shared_relays() {
+        let mut configs = vec![fixture(); 33];
+        for (i, config) in configs.iter_mut().enumerate() {
+            config["remarks"] = json!(format!("Choice {i}"));
+        }
+        let entries = parse_remote(&Value::Array(configs).to_string()).unwrap();
+        assert_eq!(entries.len(), 33);
+        for (i, entry) in entries.iter().enumerate() {
+            assert_eq!(entry.kind, Protocol::XrayConfig);
+            assert_eq!(entry.name, format!("Choice {i}"));
+        }
+    }
+
+    #[test]
+    fn unsafe_full_xray_never_recovers_individual_hops() {
+        for (path, value) in [
+            ("/outbounds/1/settings/address", json!("127.0.0.1")),
+            ("/outbounds/1/settings/address", json!("10.0.0.1")),
+            ("/outbounds/1/settings/address", json!("router.local")),
+            ("/outbounds/0/streamSettings/method", json!("unknown")),
+            ("/routing/rules/0/protocol/0", json!("ext:bad")),
+            ("/routing/rules/1/domain/0", json!("ext:bad.dat:test")),
+            (
+                "/routing/rules/1/domain/0",
+                json!("ext-geosite:bad.dat:test"),
+            ),
+            ("/routing/rules/1/outboundTag", json!("missing")),
+            ("/routing/rules/2/balancerTag", json!("missing")),
+            ("/routing/balancers/0/fallbackTag", json!("missing")),
+            (
+                "/routing/balancers/0/strategy/settings/tolerance",
+                json!(1.1),
+            ),
+            (
+                "/burstObservatory/pingConfig/destination",
+                json!("https://localhost/"),
+            ),
+            ("/burstObservatory/pingConfig/sampling", json!(65)),
+        ] {
+            let mut v = fixture();
+            *v.pointer_mut(path).unwrap() = value;
+            assert!(parse_remote(&v.to_string()).is_err(), "{path}");
+        }
+        for key in ["inbounds", "api", "log", "stats", "policy", "file"] {
+            let mut v = fixture();
+            v[key] = json!({});
+            assert!(parse_remote(&v.to_string()).is_err());
+        }
+        for key in [
+            "bind_interface",
+            "inet4_bind_address",
+            "inet6_bind_address",
+            "reuse_addr",
+        ] {
+            let mut v = fixture();
+            v["outbounds"][1][key] = json!(true);
+            assert!(parse_remote(&v.to_string()).is_err());
+        }
+        let mut invalid_url = fixture();
+        invalid_url["burstObservatory"]["pingConfig"]["connectivity"] = json!("https://127.0.0.1/");
+        assert!(parse_remote(&invalid_url.to_string()).is_err());
+        let mut v = fixture();
+        v["routing"]["rules"][2]["outboundTag"] = json!("direct");
+        assert!(parse_remote(&v.to_string()).is_err());
+        v["routing"]["rules"][2] = json!({"network":"tcp"});
+        assert!(parse_remote(&v.to_string()).is_err());
+    }
 }

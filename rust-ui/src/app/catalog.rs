@@ -799,7 +799,12 @@ impl App {
                 let (ping, advanced) = ui
                     .add_enabled_ui(enabled, |ui| {
                         (
-                            c::plain(ui, l.t("Пинг", "Ping"), icon::PULSE).clicked(),
+                            c::plain(ui, l.t("Пинг", "Ping"), icon::PULSE)
+                                .on_hover_text(l.t(
+                                    "URL-проверка задержки через каждый сервер",
+                                    "URL latency test through each server",
+                                ))
+                                .clicked(),
                             c::quiet(ui, "…")
                                 .on_hover_text(l.t("Другие проверки", "More tests"))
                                 .clicked(),
@@ -812,13 +817,13 @@ impl App {
                         self.store.queue(
                             Op::Test {
                                 ids,
-                                kind: dto::TestKind::Tcp,
+                                kind: dto::TestKind::Url,
                                 url: None,
                             },
                             Purpose::Test,
                         );
                     } else {
-                        self.show(Dialog::Test(ids, dto::TestKind::Tcp, String::new(), None));
+                        self.show(Dialog::Test(ids, dto::TestKind::Url, String::new(), None));
                     }
                 }
             }
@@ -1110,11 +1115,12 @@ impl App {
                             if active {
                                 c::caption(ui, l.t("Подключён", "Connected"));
                             }
-                            ui.label(format!(
-                                "{} · {}",
-                                row.protocol.to_uppercase(),
-                                row.endpoint()
-                            ));
+                            let endpoint = row.endpoint();
+                            if endpoint.is_empty() {
+                                ui.label(row.protocol.to_uppercase());
+                            } else {
+                                ui.label(format!("{} · {endpoint}", row.protocol.to_uppercase()));
+                            }
                             ui.label(format!(
                                 "{} · {}",
                                 l.t("Трафик", "Traffic"),
@@ -1291,7 +1297,7 @@ impl App {
                                 .then(|| self.catalog.groups.get(&row.group).map(String::as_str))
                                 .flatten();
                             let latency = if self.store.series.as_ref().is_some_and(|s| {
-                                s.kind == dto::TestKind::Tcp
+                                matches!(s.kind, dto::TestKind::Tcp | dto::TestKind::Url)
                                     && (!s.finished
                                         || self.store.loading()
                                         || self.store.pending(Purpose::Test))
@@ -1648,7 +1654,7 @@ impl App {
                 }) {
                     return;
                 }
-                self.show(Dialog::Test(ids, dto::TestKind::Tcp, String::new(), None))
+                self.show(Dialog::Test(ids, dto::TestKind::Url, String::new(), None))
             }
             ItemAction::Up | ItemAction::Down => {
                 let mut order: Vec<_> = self

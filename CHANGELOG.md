@@ -2,6 +2,15 @@
 
 All notable changes to **Vaelis** are documented in this file.
 
+## [0.3.3] — 2026-12-28
+
+### Fixed
+- **Full `XrayConfig` Remote Subscriptions:** stopped `parse_remote()` from rejecting and flattening full Xray JSON configs into raw internal relay outbounds; preserved `remarks`, `routing.balancers` (`leastLoad`, `leastPing`, `random`, `roundRobin`), `routing.rules` (`balancerTag`, `protocol`), `burstObservatory`, `streamSettings.method`, and extra `xhttpSettings` fields while stripping app-owned `dns`/`meta` and enforcing strict remote-host, `ext:`/`ext-`, URL, and `bind_interface` checks.
+- **One-Click Real Proxy Ping (`TestKind::Url`):** switched the subscription header **Ping** button (and test dialog default) from raw TCP handshake (`1–3 ms` relay/entry latency) to full HTTPS URL latency testing through each server (`settings.test_url`), updated live inline result rendering for both `TCP` and `URL`, raised `URL` test concurrency cap from `4` to `8`, and removed the trailing `·` in the inspector when a full-config profile has no single endpoint.
+- **Dual Speedtest Accuracy & Download Limit:** raised `ureq`'s default `10 MiB` body limit explicitly to `download_limit` (`32 MiB`) for `16 MiB` download speed tests, added a `7 s` time-box preserving measured throughput on slower links (`>= 64 KiB`), preserved timeout errors instead of masking them as generic network failures, and reused a warmed keep-alive TLS client across latency, download, and a larger `4 MiB` upload so cold DNS/TCP/TLS handshake time no longer drags down measured speed and RTT.
+- **Silent In-Place Auto-Update (Windows):** switched installer updates from launching the interactive setup wizard to silent in-place upgrades (`/SILENT /SUPPRESSMSGBOXES /NORESTART /SP- /CLOSEAPPLICATIONS /DIR=... /relaunch=1`) with automatic relaunch right back into the updated app.
+- **System Tray Popup Polish:** rendered all action icons with the bundled Phosphor font (fixing missing glyphs), widened the popup to `336 pt`, shortened **Add exception** to **Exception** to prevent overflow, centered the primary connect button label, aligned the status indicator dot to the left (`● Disconnected`), and fixed right-edge clipping of the Quit icon.
+
 ## [0.3.2] — 2026-12-28
 
 ### Added

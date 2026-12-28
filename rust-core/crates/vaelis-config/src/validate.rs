@@ -573,7 +573,7 @@ fn sing(kind: Protocol, v: &Value) -> Result<()> {
     Ok(())
 }
 
-fn tree(v: &Value, depth: usize) -> Result<()> {
+fn tree(v: &Value, depth: usize, full_xray: bool) -> Result<()> {
     if depth > 16 {
         return Err(Error::LimitExceeded);
     }
@@ -583,7 +583,7 @@ fn tree(v: &Value, depth: usize) -> Result<()> {
                 return Err(Error::LimitExceeded);
             }
             for v in a {
-                tree(v, depth + 1)?;
+                tree(v, depth + 1, full_xray)?;
             }
         }
         Value::Object(m) => {
@@ -592,14 +592,98 @@ fn tree(v: &Value, depth: usize) -> Result<()> {
             }
             for (k, v) in m {
                 text(k, 128)?;
-                tree(v, depth + 1)?;
+                tree(v, depth + 1, full_xray)?;
             }
         }
         Value::String(s) if !s.is_empty() => {
+            if full_xray && external_data(s) {
+                return Err(BAD);
+            }
             text(s, 8192)?;
         }
         Value::Null => return Err(BAD),
         _ => {}
+    }
+    Ok(())
+}
+
+fn external_data(s: &str) -> bool {
+    let prefix = s.trim_start().get(..4).unwrap_or("");
+    prefix.eq_ignore_ascii_case("ext:") || prefix.eq_ignore_ascii_case("ext-")
+}
+
+fn safe_labels(v: &Value) -> bool {
+    v.as_array().is_some_and(|a| {
+        !a.is_empty()
+            && a.len() <= 128
+            && a.iter().all(|v| {
+                v.as_str()
+                    .is_some_and(|s| text(s, 128).is_ok() && !s.contains(['/', '\\']))
+            })
+    })
+}
+
+fn burst(v: &Value) -> Result<()> {
+    object(v, "subjectSelector pingConfig")?;
+    if !safe_labels(&v["subjectSelector"]) {
+        return Err(BAD);
+    }
+    let ping = &v["pingConfig"];
+    object(
+        ping,
+        "destination connectivity httpMethod interval timeout sampling",
+    )?;
+    remote_url(string(ping, "destination")?)?;
+    if let Some(url) = ping.get("connectivity") {
+        remote_url(url.as_str().ok_or(BAD)?)?;
+    }
+    optional_fields(ping, "httpMethod", |v| {
+        matches!(v.as_str(), Some("GET" | "HEAD"))
+    })?;
+    optional_fields(ping, "interval timeout", duration)?;
+    optional_fields(ping, "sampling", |v| {
+        v.as_u64().is_some_and(|n| (1..=64).contains(&n))
+    })
+}
+
+fn strategy(v: &Value) -> Result<()> {
+    object(v, "type settings")?;
+    if !matches!(
+        string(v, "type")?,
+        "random" | "leastPing" | "leastLoad" | "roundRobin"
+    ) {
+        return Err(BAD);
+    }
+    let Some(s) = v.get("settings") else {
+        return Ok(());
+    };
+    object(s, "costs expected maxRTT tolerance baselines observerTag")?;
+    optional_fields(s, "expected", |v| {
+        v.as_u64().is_some_and(|n| (1..=128).contains(&n))
+    })?;
+    optional_fields(s, "maxRTT", duration)?;
+    optional_fields(s, "tolerance", |v| {
+        v.as_f64().is_some_and(|n| (0.0..=1.0).contains(&n))
+    })?;
+    optional_fields(s, "baselines", |v| {
+        v.as_array()
+            .is_some_and(|a| a.len() <= 128 && a.iter().all(duration))
+    })?;
+    optional_fields(s, "observerTag", |v| {
+        v.as_str().is_some_and(|s| text(s, 128).is_ok())
+    })?;
+    if let Some(costs) = s.get("costs") {
+        for cost in costs.as_array().filter(|a| a.len() <= 128).ok_or(BAD)? {
+            object(cost, "match value regexp")?;
+            text(string(cost, "match")?, 256)?;
+            if !cost["value"]
+                .as_f64()
+                .is_some_and(|n| (0.0..=1e9).contains(&n))
+            {
+                return Err(BAD);
+            }
+            optional_fields(cost, "regexp", Value::is_boolean)?;
+        }
     }
     Ok(())
 }
@@ -610,7 +694,7 @@ fn full(v: &Value, xray: bool) -> Result<()> {
     object(
         v,
         if xray {
-            "outbounds routing"
+            "outbounds routing burstObservatory"
         } else {
             "outbounds route"
         },
@@ -672,25 +756,54 @@ fn full(v: &Value, xray: bool) -> Result<()> {
             return Err(BAD);
         }
     }
+    if let Some(obs) = v.get("burstObservatory") {
+        burst(obs)?;
+    }
     if let Some(route) = v.get("routing") {
-        object(route, "rules domainStrategy")?;
+        object(route, "rules domainStrategy balancers")?;
+        let mut balancers = HashSet::new();
+        if let Some(list) = route.get("balancers") {
+            for b in list.as_array().filter(|a| a.len() <= 128).ok_or(BAD)? {
+                object(b, "tag selector fallbackTag strategy")?;
+                let tag = string(b, "tag")?;
+                if tag.len() > 128
+                    || !balancers.insert(tag)
+                    || !safe_labels(&b["selector"])
+                    || b.get("fallbackTag")
+                        .is_some_and(|v| !v.as_str().is_some_and(|t| seen.contains(t)))
+                {
+                    return Err(BAD);
+                }
+                if let Some(st) = b.get("strategy") {
+                    strategy(st)?;
+                }
+            }
+        }
         optional_fields(route, "domainStrategy", |s| {
             matches!(s.as_str(), Some("AsIs" | "IPIfNonMatch" | "IPOnDemand"))
         })?;
         for rule in route["rules"].as_array().ok_or(BAD)? {
-            object(rule, "type domain ip port network outboundTag")?;
-            if !seen.contains(string(rule, "outboundTag")?) {
-                return Err(BAD);
+            object(
+                rule,
+                "type domain ip port network protocol outboundTag balancerTag",
+            )?;
+            match (rule.get("outboundTag"), rule.get("balancerTag")) {
+                (Some(t), None) if t.as_str().is_some_and(|s| seen.contains(s)) => {}
+                (None, Some(t)) if t.as_str().is_some_and(|s| balancers.contains(s)) => {}
+                _ => return Err(BAD),
             }
+            optional_fields(rule, "protocol", safe_labels)?;
+            optional_fields(rule, "type", |v| v == "field")?;
+            optional_fields(rule, "network", Value::is_string)?;
+            optional_fields(rule, "port", |v| {
+                v.is_string() || v.as_u64().is_some_and(|n| (1..=65535).contains(&n))
+            })?;
             optional_fields(rule, "domain ip", strings)?;
             for k in ["domain", "ip"] {
                 if let Some(list) = rule[k].as_array() {
                     for s in list {
                         let s = s.as_str().ok_or(BAD)?;
-                        if s.contains(['/', '\\']) && s.parse::<IpNet>().is_err()
-                            || s.starts_with("ext:")
-                            || s.starts_with("ext-")
-                        {
+                        if s.contains(['/', '\\']) && s.parse::<IpNet>().is_err() {
                             return Err(BAD);
                         }
                     }
@@ -712,7 +825,7 @@ pub fn normalize(p: &mut Profile) -> Result<()> {
     {
         m.remove("pinned_id");
     }
-    tree(&p.settings, 0)?;
+    tree(&p.settings, 0, p.kind == Protocol::XrayConfig)?;
     let v = &mut p.settings;
     if let Some(map) = v.as_object_mut() {
         map.remove("tag");
