@@ -190,9 +190,31 @@ fn parse_registry_nameservers(units: &[u16], multi_sz: bool, ipv6: bool) -> Resu
     Ok(out)
 }
 
+pub(crate) fn adapter_dns(index: u32) -> Result<IpAddr> {
+    let guid = interface_guid(index)?;
+    for ipv6 in [false, true] {
+        let mut servers = nameservers(guid, ipv6)?;
+        if servers.is_empty() && !ipv6 {
+            servers = registry_servers(guid, false, windows_sys::core::w!("DhcpNameServer"))?;
+        }
+        if let Some(ip) = servers.first() {
+            return Ok(*ip);
+        }
+    }
+    Err(Error::Network)
+}
+
 fn nameservers(guid: [u8; 16], ipv6: bool) -> Result<Vec<IpAddr>> {
     // Capture only the configured static list. Restoring DHCP's current lease
     // as static addresses would break roaming to another network.
+    registry_servers(guid, ipv6, windows_sys::core::w!("NameServer"))
+}
+
+fn registry_servers(
+    guid: [u8; 16],
+    ipv6: bool,
+    value: windows_sys::core::PCWSTR,
+) -> Result<Vec<IpAddr>> {
     let path = wide(&registry_path(guid, ipv6))?;
     let mut buffer = vec![0u16; 4096];
     for _ in 0..3 {
@@ -203,7 +225,7 @@ fn nameservers(guid: [u8; 16], ipv6: bool) -> Result<Vec<IpAddr>> {
             RegGetValueW(
                 HKEY_LOCAL_MACHINE,
                 path.as_ptr(),
-                windows_sys::core::w!("NameServer"),
+                value,
                 RRF_RT_REG_SZ | RRF_RT_REG_MULTI_SZ,
                 &mut reg_type,
                 buffer.as_mut_ptr().cast(),

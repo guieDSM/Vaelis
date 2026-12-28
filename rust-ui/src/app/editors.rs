@@ -455,7 +455,13 @@ impl App {
             &[
                 (Tcp, l.t("Задержка TCP", "TCP latency")),
                 (Url, l.t("Время ответа по URL", "URL latency")),
-                (Download, l.t("Скорость загрузки", "Download speed")),
+                (
+                    Download,
+                    l.t(
+                        "Спидтест — скорость загрузки",
+                        "Speed test — download speed",
+                    ),
+                ),
                 (Upload, l.t("Скорость отдачи", "Upload speed")),
                 (ExitIp, l.t("Внешний IP", "Exit IP")),
             ],

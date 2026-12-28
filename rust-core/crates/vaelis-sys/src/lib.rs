@@ -2,8 +2,10 @@
 
 mod files;
 mod network;
+mod probe;
 mod process;
 mod sockets;
+pub use probe::ProbeInterface;
 pub use sockets::{owns_listener, owns_listeners};
 
 #[cfg(windows)]

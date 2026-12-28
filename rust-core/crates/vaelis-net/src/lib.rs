@@ -5,7 +5,7 @@ pub mod capture;
 mod diagnostics;
 mod subscription;
 pub mod update;
-pub use diagnostics::{Control, probe, tcp_latency};
+pub use diagnostics::{Control, probe, tcp_latency, tcp_latency_on};
 pub use subscription::{Downloaded, download, download_asset, quota};
 
 use flate2::read::{GzDecoder, ZlibDecoder};

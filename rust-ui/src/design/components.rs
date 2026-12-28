@@ -685,8 +685,7 @@ pub(crate) fn server_identity(
         inline_tags.push(multiplier.clone());
     }
     let row_h = if has_subline {
-        (rt.body_size * 1.35 + rt.caption_size * 1.35 + 4.).ceil()
-            + if high_contrast { rt.control } else { 0. }
+        rt.server_height(high_contrast) - 10.
     } else {
         rt.control
     };
@@ -755,7 +754,9 @@ pub(crate) fn server_identity(
     ui.allocate_ui_with_layout(vec2(width, row_h), Layout::top_down(Align::Min), |ui| {
         ui.style_mut().interaction.selectable_labels = false;
         ui.spacing_mut().item_spacing.y = 2.;
+        ui.spacing_mut().interact_size.y = rt.server_title_height();
         render_line1(ui);
+        ui.spacing_mut().interact_size.y = (rt.caption_size * 1.4).ceil();
         if high_contrast
             && let Some(flag) = label
                 .declared_country
@@ -791,4 +792,98 @@ pub(crate) fn server_identity(
 
 pub(crate) fn server_high_contrast(preset: &str) -> bool {
     super::themes::builtin_theme(preset).is_some_and(|theme| theme.high_contrast)
+}
+
+pub(crate) fn favorite_star(ui: &mut Ui, filled: bool, preset: &str) -> Response {
+    if !filled {
+        return button(ui, "", icon::STAR, Kind::Quiet);
+    }
+    let rt = super::themes::ThemeRuntime::get(ui.ctx());
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(rt.control), Sense::click());
+    let p = Palette::get(ui);
+    let color = if server_high_contrast(preset) || preset.ends_with("-mono") {
+        p.tint
+    } else if ui.visuals().dark_mode {
+        Color32::from_rgb(255, 195, 61)
+    } else {
+        Color32::from_rgb(187, 112, 0)
+    };
+    let mut mesh = Mesh::default();
+    mesh.colored_vertex(rect.center(), color);
+    for i in 0..10 {
+        let angle = (i as f32 * 0.2 - 0.5) * std::f32::consts::PI;
+        let radius = if i % 2 == 0 { 10. } else { 4.8 };
+        mesh.colored_vertex(
+            rect.center() + Vec2::angled(angle) * radius * rt.scale,
+            color,
+        );
+        mesh.add_triangle(0, i + 1, (i + 1) % 10 + 1);
+    }
+    ui.painter().add(Shape::mesh(mesh));
+    focus(ui, &response, rt.radius);
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+#[test]
+fn star_fill_and_group_bounds() {
+    use super::{
+        themes::{CornerStyle, Density, ThemeRuntime},
+        tokens,
+    };
+    let ctx = Context::default();
+    tokens::install_fonts(&ctx);
+    let label = crate::model::Profile {
+        name: "France".into(),
+        ..Default::default()
+    }
+    .label(crate::i18n::Lang::En);
+    for density in [Density::Compact, Density::Standard, Density::Comfortable] {
+        for scale in [85, 100, 130] {
+            let rt = ThemeRuntime::from_parts(
+                Palette::LIGHT,
+                Palette::DARK,
+                None,
+                density,
+                CornerStyle::Apple,
+                scale,
+            );
+            tokens::install_runtime(&ctx, tokens::Appearance::Light, rt, true);
+            for filled in [false, true] {
+                let out = ctx.run(Default::default(), |ctx| {
+                    CentralPanel::default().show(ctx, |ui| {
+                        let rect = ui
+                            .allocate_space(vec2(300., rt.server_height(false) - 2.))
+                            .1;
+                        let mut child = ui.new_child(
+                            UiBuilder::new()
+                                .max_rect(rect)
+                                .layout(Layout::left_to_right(Align::Center)),
+                        );
+                        child.set_clip_rect(rect);
+                        server_identity(
+                            &mut child,
+                            &label,
+                            crate::i18n::Lang::En,
+                            Some("Subscription"),
+                            false,
+                        );
+                        favorite_star(ui, filled, "obsidian-mono");
+                    });
+                });
+                let star = out.shapes.iter().any(|s| {
+                    matches!(&s.shape, Shape::Mesh(m) if m.indices.len() == 30 && m.vertices.len() == 11)
+                });
+                assert_eq!(star, filled);
+                let visible = out.shapes.iter().any(|s| {
+                    let Shape::Text(g) = &s.shape else {
+                        return false;
+                    };
+                    g.galley.text() == "Subscription"
+                        && s.clip_rect
+                            .contains_rect(Rect::from_min_size(g.pos, g.galley.size()))
+                });
+                assert!(visible, "{density:?} {scale}");
+            }
+        }
+    }
 }

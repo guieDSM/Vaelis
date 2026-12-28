@@ -14,7 +14,7 @@ mod job;
 mod private;
 mod proxy;
 use crate::network::Setting;
-pub(super) use dns::dns_plan;
+pub(super) use dns::{adapter_dns, dns_plan};
 pub use dns::{default_interface, dns_supported};
 pub(super) use job::{Job, usage};
 pub(super) use private::{

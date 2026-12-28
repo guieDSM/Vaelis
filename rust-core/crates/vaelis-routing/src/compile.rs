@@ -134,9 +134,12 @@ pub fn dns_rules(route: &Route) -> Vec<Value> {
                     "process_name" | "process_path" | "process_path_regex"
                 )
             });
-            if !has_process {
-                out.push(json!({"rule_set": sets, "server": server}));
+            // Never drop a set constraint and thereby send all DNS queries
+            // from a process directly.
+            if has_process {
+                continue;
             }
+            out.push(json!({"rule_set": sets, "server": server}));
         }
         m.retain(|key, _| {
             matches!(
@@ -247,40 +250,70 @@ fn overlaps(a: &IpNet, b: &IpNet) -> bool {
     a.contains(b) || b.contains(a)
 }
 
-/// An OS bypass preempts engine routing, so a conflicting rule always wins.
+/// An OS bypass preempts engine routing. Respect prior rules and TUN addresses.
 pub fn tun_exclusions(route: &Route, tun: &Tun) -> Result<Vec<IpNet>> {
     let mut result = vec![
         "127.0.0.0/8".parse().unwrap(),
         "::1/128".parse().unwrap(),
         "255.255.255.255/32".parse().unwrap(),
     ];
-    let mut claims = Vec::new();
+    let addresses: Vec<IpNet> = std::iter::once(&tun.ipv4)
+        .chain(&tun.ipv6)
+        .map(|s| s.parse().map_err(|_| Error::InvalidConfig))
+        .collect::<Result<_>>()?;
+    let mut claims = addresses;
     let mut candidates = Vec::new();
     let mut broad = false;
-    let mut pending: Vec<_> = route
-        .rules
-        .iter()
-        .map(|r| (r, r.outbound != Some(Target::DIRECT)))
-        .collect();
-    while let Some((rule, non_direct)) = pending.pop() {
-        if non_direct && matches!(rule.action, Action::Route | Action::Bypass | Action::Reject) {
-            broad |= rule.ip_is_private || rule.invert || !rule.rule_set.is_empty();
-            claims.extend(&rule.ip_cidr);
-        }
-        for sub in &rule.rules {
-            pending.push((sub, non_direct));
-        }
-        if tun.bypass_direct && !non_direct {
-            let only = Rule {
-                ip_cidr: rule.ip_cidr.clone(),
-                name: rule.name.clone(),
-                kind: rule.kind.clone(),
-                outbound: Some(Target::DIRECT),
-                ..Rule::default()
-            };
-            if rule == &only {
-                candidates.extend(&rule.ip_cidr);
+    let mut allow_direct = tun.bypass_direct;
+    let mut budget = 2_000_000usize;
+    for rule in &route.rules {
+        // Only lift pure, top-level CIDRs. Earlier policy must be provably
+        // disjoint. Later rules cannot override a first-match direct action.
+        // Destination rewrites require engine processing even on direct routes.
+        if rule.action == Action::Route
+            && rule.outbound == Some(Target::DIRECT)
+            && rule.override_address.is_none()
+            && rule.override_port.is_none()
+        {
+            if allow_direct && !rule.ip_cidr.is_empty() {
+                let only = Rule {
+                    ip_cidr: rule.ip_cidr.clone(),
+                    name: rule.name.clone(),
+                    kind: rule.kind.clone(),
+                    outbound: Some(Target::DIRECT),
+                    ..Rule::default()
+                };
+                if rule == &only {
+                    budget = budget
+                        .checked_sub(claims.len().saturating_mul(rule.ip_cidr.len()))
+                        .ok_or(Error::LimitExceeded)?;
+                    result.extend(
+                        rule.ip_cidr
+                            .iter()
+                            .filter(|n| !claims.iter().any(|c| overlaps(c, n))),
+                    );
+                }
             }
+            continue;
+        }
+        // A CIDR-only destination bounds the conflict. Domain alternatives,
+        // inversions and non-address selectors may match any destination.
+        let unbounded = rule.ip_cidr.is_empty()
+            || !rule.domain.is_empty()
+            || !rule.domain_suffix.is_empty()
+            || !rule.domain_keyword.is_empty()
+            || !rule.domain_regex.is_empty()
+            || rule.mode.is_some()
+            || rule.ip_is_private
+            || rule.invert
+            || !rule.rule_set.is_empty();
+        allow_direct &= !unbounded;
+        if matches!(
+            rule.action,
+            Action::Route | Action::RouteOptions | Action::Bypass | Action::Reject
+        ) {
+            broad |= unbounded;
+            claims.extend(&rule.ip_cidr);
         }
     }
     if tun.bypass_private {
@@ -299,11 +332,6 @@ pub fn tun_exclusions(route: &Route, tun: &Tun) -> Result<Vec<IpNet>> {
             }
         }
     }
-    let addresses: Vec<IpNet> = std::iter::once(&tun.ipv4)
-        .chain(&tun.ipv6)
-        .map(|s| s.parse().map_err(|_| Error::InvalidConfig))
-        .collect::<Result<_>>()?;
-    claims.extend(addresses);
     if !broad {
         if claims.len().saturating_mul(candidates.len()) > 2_000_000 {
             return Err(Error::LimitExceeded);

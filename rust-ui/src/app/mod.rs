@@ -150,6 +150,7 @@ mod tests_window {
         }
     }
 }
+mod app_picker;
 mod traffic;
 mod transfer;
 
@@ -304,7 +305,38 @@ impl UpdateState {
     }
 }
 
+fn startup_profile(prefs: &Preferences, options: &Options) -> Option<Id> {
+    (prefs.auto_connect_on_start
+        && prefs.remember_selection
+        && !options.backend.demo()
+        && !options.no_save
+        && !options.no_tray
+        && options.preview.is_none())
+    .then_some(prefs.selected)
+    .flatten()
+}
+
+fn take_startup(pending: &mut Option<Id>, store: &Store) -> Option<Id> {
+    if store.catalog_version == 0
+        || !store.ready_settings
+        || store.loading()
+        || store.link.phase == Phase::Loading
+    {
+        return None;
+    }
+    let id = pending.take()?;
+    let link = &store.link;
+    (link.phase == Phase::Idle
+        && !link.running()
+        && !link.runtime.recovery_pending
+        && link.selected == Some(id)
+        && platform::tray_profile(store, id).is_some())
+    .then_some(id)
+}
+
 struct App {
+    picker: app_picker::Picker,
+    startup: Option<Id>,
     backend: Backend,
     client: Option<Client>,
     store: Store,
@@ -371,6 +403,7 @@ impl App {
         if let Some(lang) = options.lang {
             prefs.lang = lang;
         }
+        let startup = startup_profile(&prefs, &options);
         if let Some(theme) = options.theme {
             prefs.theme_preset = theme;
         }
@@ -430,6 +463,8 @@ impl App {
             || options_no_save
             || options.preview.is_some();
         let mut app = Self {
+            picker: Default::default(),
+            startup,
             backend: options.backend,
             client: None,
             store,
@@ -1422,10 +1457,18 @@ impl App {
         }
         self.sync_shell(ctx);
         self.observe(ctx);
+        if !self.hidden.get() {
+            self.maybe_auto_elevate(ctx);
+        }
+        if let Some(id) = take_startup(&mut self.startup, &self.store)
+            && self.prefs.auto_connect_on_start
+            && self.prefs.remember_selection
+        {
+            self.action(ctx, Action::Profile(id));
+        }
         self.clipboard.tick(ctx);
         if !self.hidden.get() {
             self.hot_reload_themes(ctx);
-            self.maybe_auto_elevate(ctx);
             self.maybe_auto_check_updates();
             self.sync_logo(ctx);
             if !self.quit_requested {

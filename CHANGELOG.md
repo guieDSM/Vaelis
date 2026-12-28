@@ -2,6 +2,19 @@
 
 All notable changes to **Vaelis** are documented in this file.
 
+## [0.3.0] — 2026-12-28
+
+### Added
+- **Direct (Non-VPN) Probes:** snapshots and refreshes the default physical network interface before each probe wave (excluding virtual tunnel adapters), binds direct TCP checks via `IP_UNICAST_IF` / `IPV6_UNICAST_IF` (Windows, with IPv4-mapped IPv6 canonicalization) and `SO_BINDTODEVICE` (Linux), and resolves probe hostnames through an isolated interface-bound direct DNS resolver while rejecting synthetic FakeIP answers and sharing a single timeout budget across startup, DNS, and connect.
+- **One-Click Inline Ping & Speed Test:** added an immediate **Ping** action in the subscription header that updates latencies live in-place with progress and cancellation (advanced tests stay available under `…`), plus a **Speed test** shortcut on Home (`Спидтест — скорость загрузки` / `Speed test — download speed`).
+- **Visual App & Process Picker:** added a non-blocking, zero-`unsafe` picker (`installed.ps1` embedded via `include_str!`) to browse **running processes**, **installed apps & Steam libraries** (both modern `"path"` and legacy numeric-key `libraryfolders.vdf`), or pick an executable via the native file dialog — no manual path typing required.
+- **Auto-Connect Last Server on Startup:** optional `auto_connect_on_start` preference in **Settings → General** (off by default; guarded against demo mode, recovery, archived profiles, and duplicate starts).
+- **Chrome Route Capture Polish:** improved domain normalization, deduplication, delivery timeouts, redirect/credential handling, explicit HTTP `204` verification, core length validation, and added setup instructions, copyable path, status, and domain import directly inside **Routing**.
+
+### Improved
+- **Direct-Exception Survivability:** made TUN `route_exclude_address` and `bypass_private` checks strictly first-match-aware (respecting process-specific proxy/reject rules, destination `override_address`/`override_port`, and `Action::RouteOptions`), fixed FakeIP DNS rule ordering, and isolated routed DNS caching.
+- **Favorites & Routing UX:** replaced the outlined favorite indicator with a crisp filled vector star (amber on normal themes, theme-aware on mono/HC), made rule names optional with automatic human-readable defaults, simplified action labels, fixed vertical clipping of the subscription name in mixed scopes (`All`/`Favorites`/`Recent`) across all densities and font scales (`85/100/130%`), and clarified the **System DNS** description in plain RU/EN.
+
 ## [0.2.1] — 2026-12-28
 
 ### Fixed

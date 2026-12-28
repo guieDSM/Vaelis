@@ -192,6 +192,7 @@ struct Loading {
 
 pub const FRESH_SECONDS: i64 = 300;
 pub struct Series {
+    pub total: usize,
     pub job: u64,
     pub kind: TestKind,
     pub targets: BTreeSet<Id>,
@@ -812,7 +813,7 @@ impl Store {
                     Ok(Some((command, purpose))) => {
                         self.queue(command, purpose);
                     }
-                    Ok(None) => {}
+                    Ok(None) => self.clear_archived_selection(),
                     Err(e) => self.issue = Some(e),
                 }
             }
@@ -929,7 +930,17 @@ impl Store {
                     s.targets.extend(targets);
                     s.finished = false;
                 } else {
+                    let total = targets.len()
+                        + self
+                            .test_tail
+                            .iter()
+                            .map(|cmd| match cmd {
+                                Command::Test { ids, .. } => ids.len(),
+                                _ => 0,
+                            })
+                            .sum::<usize>();
                     self.series = Some(Series {
+                        total,
                         job,
                         kind,
                         targets,
@@ -1043,6 +1054,10 @@ impl Store {
             self.issue = Some(Issue::Recovery);
         }
         self.link.apply(state);
+        self.clear_archived_selection();
+    }
+
+    fn clear_archived_selection(&mut self) {
         if !self.link.running()
             && self
                 .link
@@ -1548,6 +1563,7 @@ mod tests {
     fn test_results_map_is_bounded_on_event_spam() {
         let mut store = Store {
             series: Some(Series {
+                total: MAX_TOTAL_PROFILES,
                 job: 1,
                 kind: TestKind::Tcp,
                 targets: (0..=MAX_TOTAL_PROFILES as Id + 25).collect(),

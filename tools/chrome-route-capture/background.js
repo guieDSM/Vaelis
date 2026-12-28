@@ -8,7 +8,12 @@ let lastCapture = null;
 function hostOf(url) {
   try {
     const parsed = new URL(url);
-    return /^https?:$/.test(parsed.protocol) ? parsed.hostname.toLowerCase() : '';
+    if (!/^https?:$/.test(parsed.protocol)) return '';
+    const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+    if (host.startsWith('[')) return host.slice(1, -1) === '::' ? '' : host.slice(1, -1);
+    if (host.length > 253 || host === '0.0.0.0' || host === '255.255.255.255'
+        || host.split('.').some(label => !/^(?!-)[a-z0-9_-]{1,63}(?<!-)$/.test(label))) return '';
+    return host;
   } catch {
     return '';
   }
@@ -19,6 +24,11 @@ function addEvent(state, url, reason) {
   if (!host || !['html_error', 'http_error', 'network_error'].includes(reason)) return;
   const key = `${host}|${reason}`;
   if (state.seen.has(key)) return;
+  if (state.events.length >= MAX_EVENTS) {
+    state.eventOverflow++;
+    markIssue(state, host, reason);
+    return;
+  }
   state.seen.add(key);
   state.events.push({host, reason});
   markIssue(state, host, reason);
@@ -69,7 +79,7 @@ function snapshotOf(state) {
     hostOverflow: state.hostOverflow,
     events,
     observed,
-    eventOverflow: Math.max(0, state.events.length - MAX_EVENTS),
+    eventOverflow: state.eventOverflow,
     blocked: state.blocked,
     delivered: false,
     interrupted: false
@@ -114,6 +124,7 @@ async function startCapture() {
     seen: new Set(),
     hosts: new Map(),
     hostOverflow: 0,
+    eventOverflow: 0,
     blocked: 0,
     pending: new Set(),
     timer: null
@@ -157,10 +168,13 @@ async function sendCapture() {
   try {
     const response = await fetch(BRIDGE, {
       method: 'POST',
+      redirect: 'error',
+      credentials: 'omit',
+      signal: AbortSignal.timeout(5000),
       headers: {'Content-Type': 'text/plain', 'X-Throne-Capture': '1'},
       body: payload
     });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    if (response.status !== 204) throw new Error(`HTTP ${response.status}`);
     snapshot.delivered = true;
     await saveCapture(snapshot);
     return {active: false, snapshot, message: `Передано в Vaelis: ${snapshot.events.length} событий с ошибками, ${snapshot.observed?.length || 0} замеченных доменов. Проверьте кандидатов перед сохранением.`};

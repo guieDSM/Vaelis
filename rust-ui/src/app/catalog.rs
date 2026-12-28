@@ -18,7 +18,7 @@ pub(super) struct Catalog {
     best: Option<(u64, u64, Id, u32)>,
     recommendation_key: Option<(u64, u64, Id)>,
     candidate: Option<(Id, u32)>,
-    eligible_counts: std::collections::BTreeMap<Id, usize>,
+
     initialized: bool,
     version: u64,
     groups_version: Option<u64>,
@@ -213,15 +213,6 @@ impl App {
             let mut ids = std::mem::take(&mut self.store.recent_profile_ids);
             ids.retain(|id| self.store.profile(*id).is_some());
             self.store.recent_profile_ids = ids;
-            self.catalog.eligible_counts.clear();
-            for p in self
-                .store
-                .profiles
-                .iter()
-                .filter(|p| p.protocol != "autoselector")
-            {
-                *self.catalog.eligible_counts.entry(p.group).or_default() += 1;
-            }
             self.catalog.version = self.store.catalog_version;
         }
         if self.prefs.remember_selection {
@@ -712,12 +703,6 @@ impl App {
         {
             let id = g.id;
             let name = g.name.clone();
-            let count = self
-                .catalog
-                .eligible_counts
-                .get(&id)
-                .copied()
-                .unwrap_or_default();
             let quota = summary(g, l);
             ui.horizontal_wrapped(|ui| {
                 c::section(ui, &name);
@@ -771,57 +756,73 @@ impl App {
                     if c::quiet(ui, &title).clicked() {
                         self.reveal_server(pid, id);
                     }
-                } else {
-                    let eligible = self.catalog.candidate.is_some();
-                    let check = match l {
-                        Lang::Ru => format!("Проверить {count} серверов"),
-                        Lang::En => format!("Test {count} servers"),
-                    };
-                    if ui
-                        .add_enabled_ui(
-                            count > 0
-                                && self.store.link.ready()
-                                && self.store.jobs.is_empty()
-                                && !self.store.pending(Purpose::Test),
-                            |ui| {
-                                c::quiet(
-                                    ui,
-                                    if eligible {
-                                        l.t("Лучший сейчас", "Best now")
-                                    } else {
-                                        &check
-                                    },
-                                )
-                                .clicked()
-                            },
-                        )
-                        .inner
-                    {
-                        if let Some((pid, ms)) = self.catalog.candidate
-                            && let Some(s) = series
-                        {
-                            self.catalog.best = Some((s.job, self.store.catalog_version, pid, ms));
-                        } else {
-                            let ids: Vec<_> = self
-                                .store
-                                .profiles
-                                .iter()
-                                .filter(|p| p.group == id && p.protocol != "autoselector")
-                                .map(|p| p.id)
-                                .collect();
-                            if !ids.is_empty() {
-                                self.show(Dialog::Test(
-                                    ids,
-                                    dto::TestKind::Tcp,
-                                    String::new(),
-                                    None,
-                                ));
-                            }
-                        }
-                    }
+                } else if let Some((pid, ms)) = self.catalog.candidate
+                    && let Some(s) = series
+                    && c::quiet(ui, l.t("Лучший сейчас", "Best now")).clicked()
+                {
+                    self.catalog.best = Some((s.job, self.store.catalog_version, pid, ms));
                 }
             });
         }
+        ui.horizontal_wrapped(|ui| {
+            if let Some(s) = self.store.series.as_ref().filter(|s| !s.finished) {
+                let job_id = s.job;
+                ui.spinner();
+                ui.label(format!(
+                    "{} {}/{}",
+                    l.t("Проверка…", "Testing…"),
+                    self.store.test_results.len(),
+                    s.total
+                ));
+                if ui
+                    .add_enabled(!s.cancelled, egui::Button::new(l.t("Остановить", "Cancel")))
+                    .clicked()
+                {
+                    self.store.queue(Op::Cancel { job_id }, Purpose::Cancel);
+                }
+            } else {
+                let eligible = |p: &&crate::model::Profile| {
+                    p.protocol != "autoselector" && !self.store.is_archived(p)
+                };
+                let mut shown = self
+                    .catalog
+                    .index
+                    .rows
+                    .iter()
+                    .map(|&i| &self.store.profiles[i])
+                    .filter(eligible)
+                    .peekable();
+                let enabled = self.store.link.ready()
+                    && self.store.jobs.is_empty()
+                    && !self.store.pending(Purpose::Test)
+                    && shown.peek().is_some();
+                let (ping, advanced) = ui
+                    .add_enabled_ui(enabled, |ui| {
+                        (
+                            c::plain(ui, l.t("Пинг", "Ping"), icon::PULSE).clicked(),
+                            c::quiet(ui, "…")
+                                .on_hover_text(l.t("Другие проверки", "More tests"))
+                                .clicked(),
+                        )
+                    })
+                    .inner;
+                if ping || advanced {
+                    let ids = shown.map(|p| p.id).collect();
+                    if ping {
+                        self.store.queue(
+                            Op::Test {
+                                ids,
+                                kind: dto::TestKind::Tcp,
+                                url: None,
+                            },
+                            Purpose::Test,
+                        );
+                    } else {
+                        self.show(Dialog::Test(ids, dto::TestKind::Tcp, String::new(), None));
+                    }
+                }
+            }
+        });
         if let Some(active) = self
             .store
             .link
@@ -951,6 +952,10 @@ impl App {
                     });
                 });
                 ui.add_space(9.);
+
+                self.catalog.refresh_groups(&self.store);
+                self.catalog.filter.active = self.store.link.runtime.profile_id;
+                self.catalog.refresh(&source, filter_changed);
                 self.source_header(ui);
                 ui.push_id("catalog_controls", |ui| {
                     ui.horizontal_wrapped(|ui| {
@@ -985,16 +990,8 @@ impl App {
                             ],
                             sort_width,
                         );
-                        let favorite = c::button(
-                            ui,
-                            "",
-                            icon::STAR,
-                            if filter.favorites {
-                                c::Kind::Selected
-                            } else {
-                                c::Kind::Quiet
-                            },
-                        );
+                        let favorite =
+                            c::favorite_star(ui, filter.favorites, &self.prefs.theme_preset);
                         let label = l.t("Только избранные", "Favorites only");
                         favorite.widget_info(|| {
                             egui::WidgetInfo::selected(
@@ -1010,7 +1007,6 @@ impl App {
                         }
                     });
                 });
-                self.catalog.refresh_groups(&self.store);
                 let hc = c::server_high_contrast(&self.prefs.theme_preset);
                 ui.horizontal_wrapped(|ui| {
                     let f = &mut self.catalog.filter;
@@ -1034,8 +1030,9 @@ impl App {
                         filter_changed = true;
                     }
                 });
-                self.catalog.filter.active = self.store.link.runtime.profile_id;
-                self.catalog.refresh(&source, filter_changed);
+                if filter_changed {
+                    self.catalog.refresh(&source, true);
+                }
                 ui.add_space(4.);
                 let count = self.catalog.index.rows.len();
                 if count == 0 {
@@ -1293,7 +1290,20 @@ impl App {
                                 .is_none()
                                 .then(|| self.catalog.groups.get(&row.group).map(String::as_str))
                                 .flatten();
-                            let latency = l.latency(row.latency, row.unavailable);
+                            let latency = if self.store.series.as_ref().is_some_and(|s| {
+                                s.kind == dto::TestKind::Tcp
+                                    && (!s.finished
+                                        || self.store.loading()
+                                        || self.store.pending(Purpose::Test))
+                                    && s.targets.contains(&id)
+                            }) {
+                                self.store.test_results.get(&id).map_or_else(
+                                    || "…".into(),
+                                    |r| l.latency(r.latency_ms, r.error.is_some()),
+                                )
+                            } else {
+                                l.latency(row.latency, row.unavailable)
+                            };
                             let label = row.label(l);
                             let inspect = ui
                                 .push_id(("profile", id), |ui| {
@@ -1380,15 +1390,10 @@ impl App {
                                             }
                                         });
 
-                                        let fav = c::button(
+                                        let fav = c::favorite_star(
                                             ui,
-                                            "",
-                                            icon::STAR,
-                                            if row.favorite {
-                                                c::Kind::Selected
-                                            } else {
-                                                c::Kind::Quiet
-                                            },
+                                            row.favorite,
+                                            &self.prefs.theme_preset,
                                         );
                                         let fav_label = if row.favorite {
                                             l.t("Убрать из избранного", "Remove from favorites")

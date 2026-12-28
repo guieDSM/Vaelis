@@ -41,6 +41,8 @@ enum Command {
     Refresh,
     Export,
     Exception,
+    Application,
+    Capture,
     Inspect,
     Rule(Option<usize>),
     Remove(usize),
@@ -101,6 +103,17 @@ impl App {
                     .queue(Op::GetRoute { id }, Purpose::LoadRoute(id)),
                 id,
             ));
+        }
+    }
+
+    pub(super) fn capture_status(&self) -> &'static str {
+        let l = self.prefs.lang;
+        if self.store.pending(Purpose::Capture) {
+            l.t("Переключение захвата…", "Switching capture…")
+        } else if self.capturing.is_some() {
+            l.t("Приём доменов включён", "Receiving domains")
+        } else {
+            l.t("Приём доменов выключен", "Domain capture off")
         }
     }
 
@@ -173,6 +186,54 @@ impl App {
         let active = self.store.link.desired.route_id == Some(id);
         let current = self.store.link.runtime.route_id == Some(id);
         let locked = remote || self.route_locked(id);
+        ui.add_enabled_ui(ready && !locked, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if c::plain(
+                    ui,
+                    l.t("Добавить приложение / игру…", "Add app / game…"),
+                    icon::PLUS,
+                )
+                .clicked()
+                {
+                    command = Some(Command::Application);
+                }
+                if c::plain(
+                    ui,
+                    l.t("Добавить сайт / домен…", "Add site / domain…"),
+                    icon::PLUS,
+                )
+                .clicked()
+                {
+                    command = Some(Command::Exception);
+                }
+                c::caption(ui, l.t("Напрямую (без VPN)", "Direct (bypass VPN)"));
+            });
+        });
+        let extension = l.t(
+            "Расширение Chrome (захват доменов)",
+            "Chrome extension (domain capture)",
+        );
+        ui.collapsing(extension, |ui| {
+            let relative = std::path::Path::new("tools").join("chrome-route-capture");
+            let folder = std::env::current_exe().ok()
+                .and_then(|exe| exe.parent().map(|dir| dir.join(&relative)))
+                .unwrap_or(relative);
+            c::caption(ui, l.t(
+                "На chrome://extensions или edge://extensions включите режим разработчика и загрузите распакованное расширение из папки ниже.",
+                "Open chrome://extensions or edge://extensions, enable Developer mode and choose Load unpacked. Select this folder.",
+            ));
+            ui.add(egui::Label::new(folder.display().to_string()).wrap());
+            ui.horizontal_wrapped(|ui| {
+                if c::quiet(ui, l.t("Копировать путь", "Copy path")).clicked() {
+                    ui.ctx().copy_text(folder.display().to_string());
+                }
+                c::caption(ui, self.capture_status());
+                let import = l.t("Импортировать домены…", "Import captured domains…");
+                if ui.add_enabled(ready && !locked, egui::Button::new(import)).clicked() {
+                    command = Some(Command::Capture);
+                }
+            });
+        });
         let mut selected = Some(id);
         c::surface(ui, |ui| {
             c::caption(
@@ -514,6 +575,8 @@ impl App {
             ),
             Command::Export => self.export_route(id),
             Command::Exception => self.exception(Some(id), None),
+            Command::Application => self.quick_exception(id, true, false),
+            Command::Capture => self.quick_exception(id, false, true),
             Command::Delete => self.show(Dialog::Confirm(Confirm::DeleteRoute(id))),
             Command::Refresh => {
                 self.store.queue(Op::RefreshRoute { id }, Purpose::Refresh);
@@ -659,12 +722,20 @@ pub(super) fn outcome(
 }
 
 pub(super) fn target_name(l: Lang, store: &Store, target: dto::Target) -> String {
-    target_reference(l, store, target).0
+    if let dto::Target::Profile(id) = target {
+        return super::selector::profile_reference(l, store, id).0;
+    }
+    l.outbound(&target.tag()).to_owned()
 }
 
 pub(super) fn target_reference(l: Lang, store: &Store, target: dto::Target) -> (String, String) {
     if let dto::Target::Profile(id) = target {
         return super::selector::profile_reference(l, store, id);
     }
-    (l.outbound(&target.tag()).to_owned(), String::new())
+    let name = match target {
+        dto::Target::DIRECT => l.t("Напрямую (без VPN)", "Direct (bypass VPN)").to_owned(),
+        dto::Target::PROXY => l.t("Через VPN", "Via VPN").to_owned(),
+        _ => l.outbound(&target.tag()).to_owned(),
+    };
+    (name, String::new())
 }

@@ -157,7 +157,14 @@ pub fn apply_exceptions(route: &mut Route, lines: &[String], remove: bool) -> Re
             let n = next.rules.len();
             next.rules.retain(|r| r != &rule);
             changed += n - next.rules.len();
-        } else if !next.rules.iter().any(|old| covers(old, &rule)) {
+        } else if !next
+            .rules
+            .iter()
+            // A later direct rule cannot cover a quick exception if an earlier
+            // proxy or reject rule can win first.
+            .take_while(|r| r.outbound == Some(Target::DIRECT) && r.action == Action::Route)
+            .any(|old| covers(old, &rule))
+        {
             next.rules.insert(0, rule);
             changed += 1;
         }
@@ -182,5 +189,16 @@ pub fn validate_capture(mut capture: Capture, site: &str) -> Result<Capture> {
     {
         *name = host(name)?;
     }
+    let mut issues = Vec::new();
+    capture.events.retain(|issue| {
+        if issues.contains(issue) {
+            return false;
+        }
+        issues.push(issue.clone());
+        true
+    });
+    let mut seen = std::collections::HashSet::from([capture.site.clone()]);
+    seen.extend(capture.events.iter().map(|issue| issue.host.clone()));
+    capture.observed.retain(|host| seen.insert(host.clone()));
     Ok(capture)
 }

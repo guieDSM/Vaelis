@@ -230,12 +230,15 @@ pub fn install_style(ctx: &egui::Context, theme: Appearance, reduce_motion: bool
 
 impl super::themes::ThemeRuntime {
     pub(crate) fn server_height(self, high_contrast: bool) -> f32 {
-        // Sleek single horizontal identity line + optional compact caption line.
-        (self.control
-            + (self.caption_size * 1.35).ceil()
-            + 4.
-            + if high_contrast { self.control } else { 0. })
-        .ceil()
+        (self.server_title_height()
+            + 2.
+            + (self.caption_size * 1.4).ceil()
+            + 10.
+            + if high_contrast { self.control + 2. } else { 0. })
+        .max(self.control + 4.)
+    }
+    pub(crate) fn server_title_height(self) -> f32 {
+        (self.body_size * 1.4).ceil().max(20.)
     }
 
     pub(crate) fn pair_height(self) -> f32 {

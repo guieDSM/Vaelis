@@ -255,9 +255,27 @@ impl App {
         self.show(Dialog::Exception(Box::new(form)));
     }
 
+    pub(super) fn quick_exception(&mut self, id: Id, app: bool, capture: bool) {
+        self.exception(Some(id), None);
+        if let Some(Dialog::Exception(form)) = &mut self.dialog {
+            if app {
+                form.kind = Kind::App;
+            }
+            form.expanded = capture;
+        }
+    }
+
     pub(super) fn extra_input(&mut self, data: dto::Secret, dest: Destination) {
         if dest == Destination::Otp {
             self.show(Dialog::Confirm(Confirm::ImportOtp(data)));
+        } else if let Some(Dialog::Rule(form)) = &mut self.dialog
+            && dest == Destination::Application
+        {
+            if data.0.lines().count() == 1 {
+                form.set_app(data.0.clone());
+            } else {
+                self.dialog_issue = Some(Issue::Application);
+            }
         } else if let Some(Dialog::Exception(form)) = &mut self.dialog {
             match dest {
                 Destination::Application => {
@@ -313,10 +331,25 @@ impl App {
             return true;
         }
         let previous = form.kind;
-        c::line(ui, 34., |ui| {
+        let compact = ui.ctx().content_rect().height() < 600.;
+        ui.horizontal_wrapped(|ui| {
             for (kind, label) in [
-                (Kind::Site, l.t("Сайт или IP", "Site or IP")),
-                (Kind::App, l.t("Приложение", "Application")),
+                (
+                    Kind::Site,
+                    if compact {
+                        l.t("Сайт / IP", "Site / IP")
+                    } else {
+                        l.t("Добавить сайт / домен…", "Add site / domain…")
+                    },
+                ),
+                (
+                    Kind::App,
+                    if compact {
+                        l.t("Приложение / игра", "App / game")
+                    } else {
+                        l.t("Добавить приложение / игру…", "Add app / game…")
+                    },
+                ),
                 (Kind::Process, l.t("Процесс", "Process")),
             ] {
                 c::choice(ui, &mut form.kind, kind, label);
@@ -389,8 +422,9 @@ impl App {
                     }
                 }
                 if form.expanded {
-                    c::caption(ui,l.t("Выберите нужные домены из событий ядра или файла HAR. Полные адреса запросов в правила не попадут.",
-                        "Choose domains from core events or a HAR file. Full request URLs stay out of the rules."));
+                    c::caption(ui,l.t("Подключитесь, введите домен и включите захват здесь. В расширении Chrome начните захват, затем нажмите «Завершить и передать» и отметьте нужные домены.",
+                        "Connect, enter the domain and start capture here. Start capture in Chrome, then choose Finish and send and select the domains to add."));
+                    c::caption(ui, self.capture_status());
                     c::line(ui, 34., |ui| {
                         let enabled = self.capturing.is_some();
                         ui.add_enabled_ui(
@@ -401,7 +435,7 @@ impl App {
                                     if enabled {
                                         l.t("Остановить", "Stop")
                                     } else {
-                                        l.t("Наблюдать", "Observe")
+                                        l.t("Начать захват", "Start capture")
                                     },
                                     if enabled { icon::STOP } else { icon::PULSE },
                                 )
@@ -460,7 +494,16 @@ impl App {
                 }
             }
             Kind::App => {
-                if c::plain(ui, l.t("Выбрать файл", "Choose file"), icon::FOLDER_OPEN).clicked()
+                if let Some(path) = self.picker.show(ui, l)
+                    && !form.input.lines().any(|line| line == path)
+                {
+                    if !form.input.is_empty() {
+                        form.input.push('\n');
+                    }
+                    form.input.push_str(&path);
+                    changed = true;
+                }
+                if c::plain(ui, l.t("Выбрать файл…", "Choose file…"), icon::FOLDER_OPEN).clicked()
                 {
                     self.file(ui.ctx(), FileJob::Read(None, Destination::Application));
                 }

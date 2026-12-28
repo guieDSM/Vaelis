@@ -55,6 +55,33 @@ fn resolver(raw: &str, tag: &str, remote: bool) -> Result<Value> {
     Ok(v)
 }
 
+/// A probe has no remote/fake fallback. A named encrypted resolver uses
+/// the adapter resolver only to bootstrap its own address.
+pub fn probe_dns(direct: &str, local: impl FnOnce() -> Result<IpAddr>) -> Result<Value> {
+    let mut server = resolver(direct, "dns-direct", false)?;
+    let mut servers = Vec::new();
+    if server["type"] == "local" || server.get("domain_resolver").is_some() {
+        let ip = local()?.to_canonical();
+        if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
+            return Err(Error::Network);
+        }
+        if server["type"] == "local" {
+            server = resolver(&ip.to_string(), "dns-direct", false)?;
+        } else {
+            servers.push(resolver(&ip.to_string(), "bootstrap", false)?);
+        }
+    }
+    if server["server"]
+        .as_str()
+        .and_then(|s| s.parse::<IpAddr>().ok())
+        .is_some_and(|ip| ip.to_canonical().is_loopback())
+    {
+        return Err(Error::Network);
+    }
+    servers.push(server);
+    Ok(json!({"servers":servers,"final":"dns-direct"}))
+}
+
 pub fn validate_settings(s: &Settings) -> Result<()> {
     let bad = Error::InvalidConfig;
     if !(1..=3650).contains(&s.retention_days)
@@ -186,13 +213,19 @@ pub(super) fn build(
         Vec::new()
     };
     if s.dns.fake_ip {
-        let (direct_rules, remote_rules): (Vec<_>, Vec<_>) = route_dns
-            .into_iter()
-            .partition(|rule| rule["server"] == "dns-direct");
-        rules.extend(direct_rules);
+        // Keep first-match precedence even for overlapping proxy and direct
+        // domains. Only A/AAAA on the proxy path receive synthetic addresses.
+        for rule in route_dns {
+            if rule["server"] == "dns-remote" {
+                let mut fake = rule.clone();
+                fake["query_type"] = json!(["A", "AAAA"]);
+                fake["server"] = "fake".into();
+                rules.push(fake);
+            }
+            rules.push(rule);
+        }
         servers.push(json!({"type":"fakeip","tag":"fake","inet4_range":"198.18.0.0/15","inet6_range":"fc00::/18"}));
         rules.push(json!({"query_type":["A","AAAA"],"server":"fake"}));
-        rules.extend(remote_rules);
     } else {
         rules.extend(route_dns);
     }
@@ -202,7 +235,7 @@ pub(super) fn build(
     };
     let mut output = json!({"servers":servers,"rules":rules,"final":final_server,
         "reverse_mapping":s.dns.reverse_mapping,"disable_expire":s.dns.disable_expire});
-    if s.dns.fake_ip {
+    if s.dns.fake_ip || (s.dns.route_rules && !route.rules.is_empty()) {
         output["independent_cache"] = true.into();
     }
     if s.dns.strategy != DnsStrategy::Auto {
@@ -214,4 +247,35 @@ pub(super) fn build(
         output["cache_capacity"] = s.dns.cache_capacity.into();
     }
     Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn probe_server_avoids_system_stub_and_bootstraps_encrypted_dns() {
+        let adapter = || Ok("192.0.2.53".parse().unwrap());
+        assert_eq!(
+            probe_dns("local", adapter).unwrap()["servers"][0]["server"],
+            "192.0.2.53"
+        );
+        assert!(probe_dns("local", || Ok(std::net::Ipv4Addr::LOCALHOST.into())).is_err());
+        let config = probe_dns("https://dns.example.test/dns-query", adapter).unwrap();
+        assert_eq!(config["servers"][0]["tag"], "bootstrap");
+        assert_eq!(config["servers"][1]["domain_resolver"], "bootstrap");
+        assert_eq!(config["servers"][1]["type"], "https");
+    }
+    #[test]
+    fn fake_ip_keeps_more_specific_proxy_before_direct_suffix() {
+        let mut settings = Settings::default();
+        settings.dns.fake_ip = true;
+        let route = vaelis_routing::from_share(r#"[{"domain":"private.example.test","outbound":"proxy"},{"domain_suffix":"example.test","outbound":"direct"}]"#).unwrap();
+        let dns = build(&settings, &route, vec![], false, false).unwrap();
+        let rules = &dns["rules"];
+        assert_eq!(rules[0]["server"], "fake");
+        assert_eq!(rules[0]["domain"][0], "private.example.test");
+        assert_eq!(rules[1]["server"], "dns-remote");
+        assert_eq!(rules[2]["server"], "dns-direct");
+        assert_eq!(rules[3]["server"], "fake");
+    }
 }

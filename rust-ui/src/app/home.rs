@@ -15,6 +15,7 @@ impl App {
         let ready = link.ready() && !link.runtime.recovery_pending;
         let has_profile = link.current().is_some();
         let current = self.store.current();
+        let speed_id = current.filter(|p| !self.store.is_archived(p)).map(|p| p.id);
         let selector = current
             .filter(|p| p.protocol == "autoselector")
             .map(|p| p.id);
@@ -200,6 +201,17 @@ impl App {
                                     self.go(Page::Profiles);
                                 }
                             }
+                            if let Some(id) = speed_id
+                                && c::plain(ui, l.t("Спидтест", "Speed test"), icon::PULSE)
+                                    .clicked()
+                            {
+                                self.show(Dialog::Test(
+                                    vec![id],
+                                    dto::TestKind::Download,
+                                    String::new(),
+                                    None,
+                                ));
+                            }
                             if let Some((_, latency, _)) = &server {
                                 c::caption(ui, latency);
                             }
@@ -263,10 +275,7 @@ impl App {
                             icon::TREE_STRUCTURE,
                             modes.system_dns,
                             caps.system_dns,
-                            l.t(
-                                "Использовать DNS ядра для системных запросов",
-                                "Use core DNS for system requests",
-                            ),
+                            settings::dns_hint(l),
                         ),
                     ];
                     c::surface(ui, |ui| {

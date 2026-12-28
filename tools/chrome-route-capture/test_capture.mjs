@@ -7,6 +7,7 @@ let onEvent;
 let onDetach;
 let sent;
 let failFetch = false;
+let responseStatus = 204;
 let fetchCount = 0;
 const commands = [];
 const session = new Map();
@@ -18,7 +19,7 @@ const chrome = {
     async remove(key) { session.delete(key); }
   }},
   tabs: {
-    async query() { return [{id: 7, url: 'https://example.com/episodes/example/'}]; },
+    async query() { return [{id: 7, url: 'https://site.example.test/episodes/example/'}]; },
     async reload() {}
   },
   action: {
@@ -41,12 +42,17 @@ const chrome = {
     }
   }
 };
-const context = {chrome, URL, atob, setTimeout, clearTimeout,
+const context = {chrome, AbortSignal, URL, atob, setTimeout, clearTimeout,
   fetch: async (_url, request) => {
+    assert.equal(_url, 'http://127.0.0.1:18472/capture');
+    assert.equal(request.redirect, 'error');
+    assert.equal(request.credentials, 'omit');
+    assert.equal(request.headers['X-Throne-Capture'], '1');
+    assert(request.signal instanceof AbortSignal);
     fetchCount++;
     if (failFetch) throw new Error('bridge unavailable');
     sent = JSON.parse(request.body);
-    return {ok: true};
+    return {ok: true, status: responseStatus};
   }};
 vm.runInNewContext(fs.readFileSync(new URL('./background.js', import.meta.url), 'utf8'), {...context});
 
@@ -60,48 +66,57 @@ await new Promise(resolve => setImmediate(resolve));
 assert(commands.some(x => x.source.sessionId === 'iframe-1' && x.method === 'Network.enable'));
 
 const unrelated = {tabId: 8};
-onEvent(unrelated, 'Network.requestWillBeSent', {requestId: 'wrong', request: {url: 'https://example.edu/'}});
+onEvent(unrelated, 'Network.requestWillBeSent', {requestId: 'wrong', request: {url: 'https://unrelated.example.test/'}});
 onEvent(unrelated, 'Network.responseReceived', {requestId: 'wrong', type: 'Document',
-  response: {url: 'https://example.edu/', status: 404, mimeType: 'text/html'}});
+  response: {url: 'https://unrelated.example.test/', status: 404, mimeType: 'text/html'}});
 
 const frame = {tabId: 7, sessionId: 'iframe-1'};
 onEvent(frame, 'Network.requestWillBeSent', {requestId: 'player',
-  request: {url: 'https://player.example.net/embed/example'}});
+  request: {url: 'https://player.example.test/embed/example'}});
 onEvent(frame, 'Network.responseReceived', {requestId: 'player', type: 'Document',
-  response: {url: 'https://player.example.net/embed/example', status: 200, mimeType: 'text/html'}});
-onEvent(frame, 'Network.requestWillBeSent', {requestId: 'one', request: {url: 'https://example.org/player?id=private'}});
+  response: {url: 'https://player.example.test/embed/example', status: 200, mimeType: 'text/html'}});
+onEvent(frame, 'Network.requestWillBeSent', {requestId: 'one', request: {url: 'https://cdn.example.test/player?id=private'}});
 onEvent(frame, 'Network.responseReceived', {requestId: 'one', type: 'Document',
-  response: {url: 'https://example.org/player?id=private', status: 200, mimeType: 'text/html'}});
+  response: {url: 'https://cdn.example.test/player?id=private', status: 200, mimeType: 'text/html'}});
 onEvent(frame, 'Network.loadingFinished', {requestId: 'one', encodedDataLength: 545});
 
-onEvent({tabId: 7}, 'Network.requestWillBeSent', {requestId: 'ad', request: {url: 'https://ads.example.net/ad.js'}});
+onEvent({tabId: 7}, 'Network.requestWillBeSent', {requestId: 'ad', request: {url: 'https://ads.example.test/ad.js'}});
 onEvent({tabId: 7}, 'Network.loadingFailed', {requestId: 'ad', errorText: 'net::ERR_BLOCKED_BY_CLIENT'});
 await new Promise(resolve => setImmediate(resolve));
 
+onEvent(frame, 'Network.requestWillBeSent', {requestId: 'again',
+  request: {url: 'https://PLAYER.example.test./duplicate'}});
+onEvent(frame, 'Network.responseReceived', {requestId: 'issue',
+  response: {url: 'https://CDN.example.test./a', status: 503}});
+onEvent(frame, 'Network.responseReceived', {requestId: 'issue2',
+  response: {url: 'https://cdn.example.test/b', status: 503}});
 const live = await message('status');
+assert.equal(live.snapshot.hosts.find(h => h.host === 'player.example.test').requests, 2);
 assert.equal(live.active, true);
-assert(live.snapshot.hosts.some(item => item.host === 'example.org'));
-assert(live.snapshot.hosts.some(item => item.host === 'ads.example.net'
+assert(live.snapshot.hosts.some(item => item.host === 'cdn.example.test'));
+assert(live.snapshot.hosts.some(item => item.host === 'ads.example.test'
   && item.issues.includes('browser_blocked')));
-assert(!live.snapshot.hosts.some(item => item.host === 'example.edu'));
+assert(!live.snapshot.hosts.some(item => item.host === 'unrelated.example.test'));
 assert.deepEqual(JSON.parse(JSON.stringify(live.snapshot.events)),
-  [{host: 'example.org', reason: 'html_error'}]);
+  [{host: 'cdn.example.test', reason: 'html_error'}, {host: 'cdn.example.test', reason: 'http_error'}]);
 
 assert.equal((await message('stop')).active, false);
-assert.equal(sent.site, 'example.com');
-assert.deepEqual(JSON.parse(JSON.stringify(sent.events)), [{host: 'example.org', reason: 'html_error'}]);
+assert.equal(sent.site, 'site.example.test');
+assert.deepEqual(JSON.parse(JSON.stringify(sent.events)), [{host: 'cdn.example.test', reason: 'html_error'}, {host: 'cdn.example.test', reason: 'http_error'}]);
 assert.equal(sent.blocked, 1);
-assert.deepEqual(sent.observed, ['player.example.net']);
+assert.deepEqual(sent.observed, ['player.example.test']);
 assert(!('hosts' in sent));
 assert(!JSON.stringify(sent).includes('private'));
 assert.equal((await message('status')).snapshot.delivered, true);
 vm.runInNewContext(fs.readFileSync(new URL('./background.js', import.meta.url), 'utf8'), context);
 assert.equal((await message('status')).snapshot.delivered, true);
-assert((await message('status')).snapshot.hosts.some(item => item.host === 'example.org'));
+assert((await message('status')).snapshot.hosts.some(item => item.host === 'cdn.example.test'));
 failFetch = true;
 assert.match((await message('send')).message, /не принял/);
 assert.equal((await message('status')).snapshot.delivered, false);
 failFetch = false;
 assert.equal((await message('send')).snapshot.delivered, true);
-assert.equal(fetchCount, 3);
+responseStatus = 200;
+assert.equal((await message('send')).snapshot.delivered, false);
+assert.equal(fetchCount, 4);
 console.log('capture test passed');

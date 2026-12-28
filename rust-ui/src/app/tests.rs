@@ -746,9 +746,9 @@ fn subscription_probe_recommends_without_starting() {
         .map(|p| p.id)
         .collect::<Vec<_>>();
     assert_eq!(w.app.store.best_now(2, dto::now()), None);
-    w.click(&format!("Test {} servers", expected.len()));
-    assert!(matches!(&w.app.dialog,Some(Dialog::Test(ids,..)) if *ids==expected));
-    w.click("Run test");
+    w.click("Ping");
+    assert!(w.app.dialog.is_none());
+    assert!(w.app.page == Page::Profiles);
     w.until(|a| a.store.series.as_ref().is_some_and(|s| s.finished) && !a.store.loading());
     assert_eq!(w.app.store.test_results.len(), expected.len());
     let (id, ms) = w.app.store.best_now(2, dto::now()).unwrap();
@@ -761,4 +761,99 @@ fn subscription_probe_recommends_without_starting() {
     assert_eq!(w.app.catalog.inspected, Some(id));
     assert_eq!(w.app.store.link.selected, selected);
     assert_eq!(w.app.store.link.phase, Phase::Idle);
+}
+
+#[test]
+fn startup_only_once_for_saved_active_server() {
+    let mut w = WindowTest::new("--mock");
+    let mut options = Options::parse([
+        "--core".into(),
+        std::env::current_exe().unwrap().into_os_string(),
+    ])
+    .unwrap();
+    let mut prefs = Preferences {
+        selected: Some(7),
+        ..Default::default()
+    };
+    assert_eq!(startup_profile(&prefs, &options), None);
+    prefs.auto_connect_on_start = true;
+    assert_eq!(startup_profile(&prefs, &options), Some(7));
+    options.no_save = true;
+    assert_eq!(startup_profile(&prefs, &options), None);
+    options.no_save = false;
+    options.no_tray = true;
+    assert_eq!(startup_profile(&prefs, &options), None);
+    options.no_tray = false;
+    options.preview = Some("preview".into());
+    assert_eq!(startup_profile(&prefs, &options), None);
+    let demo = Options::parse(["--mock".into()]).unwrap();
+    assert_eq!(startup_profile(&prefs, &demo), None);
+    let store = &mut w.app.store;
+    store.link.selected = Some(7);
+    let group = store.profile(7).unwrap().group;
+    let i = store.groups.iter().position(|g| g.id == group).unwrap();
+    store.groups[i].archived = true;
+    assert_eq!(take_startup(&mut Some(7), store), None);
+    store.groups[i].archived = false;
+    store.link.runtime.recovery_pending = true;
+    assert_eq!(take_startup(&mut Some(7), store), None);
+    store.link.runtime.recovery_pending = false;
+    store.link.runtime.profile_id = Some(7);
+    assert_eq!(take_startup(&mut Some(7), store), None);
+    store.link.runtime.profile_id = None;
+    let mut pending = Some(7);
+    store.ready_settings = false;
+    assert_eq!(take_startup(&mut pending, store), None);
+    store.ready_settings = true;
+    assert_eq!(take_startup(&mut pending, store), Some(7));
+    assert_eq!(take_startup(&mut pending, store), None);
+}
+
+#[test]
+fn speed_test_uses_current_server_and_waits_for_confirmation() {
+    let mut w = WindowTest::new("--mock");
+    let id = w.app.store.link.current().unwrap();
+    w.click("Speed test");
+    w.text("Speed test — download speed");
+    w.app.prefs.lang = Lang::Ru;
+    w.text("Спидтест — скорость загрузки");
+    assert!(
+        matches!(&w.app.dialog,Some(Dialog::Test(ids,dto::TestKind::Download,..)) if ids==&[id])
+    );
+    assert!(!w.app.store.pending(Purpose::Test));
+    assert!(w.app.store.jobs.is_empty());
+}
+
+#[test]
+fn live_ping_is_visible_before_catalog_refresh() {
+    let mut w = WindowTest::new("--mock");
+    w.size = vec2(1280., 820.);
+    w.app.go(Page::Profiles);
+    w.app.catalog.filter = Filter {
+        text: "London".into(),
+        ..Default::default()
+    };
+    w.app.store.series = Some(crate::state::Series {
+        total: 2,
+        job: 561,
+        kind: dto::TestKind::Tcp,
+        targets: [7, 9].into(),
+        finished: false,
+        cancelled: false,
+        started: dto::now(),
+    });
+    let old = w.app.store.profile(7).unwrap().latency;
+    w.app.store.test_results.insert(
+        7,
+        dto::TestResult {
+            profile_id: 7,
+            latency_ms: Some(432),
+            ..Default::default()
+        },
+    );
+    w.text("Testing… 1/2");
+    w.text("432 ms");
+    assert_eq!(w.app.store.profile(7).unwrap().latency, old);
+    w.click("Cancel");
+    assert!(w.app.store.series.as_ref().unwrap().cancelled);
 }

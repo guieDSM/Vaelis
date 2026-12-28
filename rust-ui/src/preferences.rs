@@ -73,6 +73,8 @@ pub struct Preferences {
     pub hotkeys: bool,
     pub clipboard_timeout: bool,
     pub remember_selection: bool,
+    #[serde(default)]
+    pub auto_connect_on_start: bool,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
     #[serde(default)]
@@ -108,6 +110,7 @@ impl Default for Preferences {
             hotkeys: false,
             clipboard_timeout: true,
             remember_selection: true,
+            auto_connect_on_start: false,
             auto_check_updates: true,
             beta_updates: false,
             skipped_update: None,

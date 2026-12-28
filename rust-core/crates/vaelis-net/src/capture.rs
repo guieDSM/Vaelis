@@ -115,10 +115,11 @@ fn parse_header(buf: &[u8]) -> Result<Option<Header>> {
         })
         .transpose()?;
     let options = request.method == Some("OPTIONS");
-    let length = get("content-length")
-        .unwrap_or("0")
-        .parse::<usize>()
-        .map_err(|_| bad)?;
+    let raw_length = get("content-length").unwrap_or("0");
+    if !raw_length.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(bad);
+    }
+    let length = raw_length.parse::<usize>().map_err(|_| bad)?;
     if options {
         if length != 0 || origin.is_none() || get("access-control-request-method") != Some("POST") {
             return Err(bad);
@@ -198,6 +199,21 @@ mod tests {
         let msg =
             format!("{headers}Origin: chrome-extension://abcdefghijklmnopabcdefghijklmnop\r\n\r\n");
         assert_eq!(parse_header(msg.as_bytes()).unwrap().unwrap().length, 2);
+    }
+
+    #[test]
+    fn preflight_and_body_limits() {
+        let options = format!(
+            "OPTIONS /capture HTTP/1.1\r\nHost: {HOST}\r\nOrigin: chrome-extension://abcdefghijklmnopabcdefghijklmnop\r\nAccess-Control-Request-Method: POST\r\n\r\n"
+        );
+        assert!(parse_header(options.as_bytes()).unwrap().unwrap().options);
+        assert!(parse_header(options.replace("POST", "PUT").as_bytes()).is_err());
+        for len in ["+1", "65537", "0"] {
+            let post = format!(
+                "POST /capture HTTP/1.1\r\nHost: {HOST}\r\nX-Throne-Capture: 1\r\nContent-Type: text/plain\r\nContent-Length: {len}\r\n\r\n"
+            );
+            assert!(parse_header(post.as_bytes()).is_err());
+        }
     }
 
     #[test]

@@ -30,17 +30,73 @@ impl Control {
         })
     }
     fn get(&self, path: &str, max: usize) -> Result<Value> {
+        self.get_within(path, max, Duration::from_millis(900))
+    }
+    fn get_within(&self, path: &str, max: usize, remaining: Duration) -> Result<Value> {
+        if remaining.is_zero() {
+            return Err(Error::Timeout);
+        }
         let response = self
             .agent
             .get(format!("{}{path}", self.base))
+            .config()
+            .timeout_global(Some(remaining.min(Duration::from_millis(900))))
+            .build()
             .header("Authorization", &self.auth.0)
             .header("Accept-Encoding", "identity")
             .call()
             .map_err(map_error)?;
         strict_json(&body(response, max)?, max)
     }
+    /// Used only with the isolated, direct-only probe controller.
+    pub fn probe_addresses(
+        &self,
+        name: &str,
+        cancel: &AtomicBool,
+        deadline: Instant,
+    ) -> Result<Vec<IpAddr>> {
+        let name = domain(name)?;
+        let mut addresses = Vec::new();
+        for (kind, number) in [("A", 1), ("AAAA", 28)] {
+            if cancel.load(Ordering::Acquire) {
+                return Err(Error::Cancelled);
+            }
+            let left = deadline
+                .checked_duration_since(Instant::now())
+                .filter(|d| !d.is_zero())
+                .ok_or(Error::Timeout)?;
+            let Ok(response) =
+                self.get_within(&format!("/dns/query?name={name}&type={kind}"), 65536, left)
+            else {
+                continue;
+            };
+            if response["Status"] != 0 || response["TC"] == true {
+                continue;
+            }
+            for rr in response["Answer"].as_array().into_iter().flatten() {
+                if rr["type"] == number
+                    && let Some(ip) = rr["data"].as_str().and_then(|s| s.parse::<IpAddr>().ok())
+                    && ip.is_ipv4() == (number == 1)
+                    && usable_answer(ip)
+                {
+                    addresses.push(ip.to_canonical());
+                }
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(Error::Timeout);
+        }
+        if addresses.is_empty() {
+            return Err(Error::Network);
+        }
+        Ok(addresses)
+    }
+
     pub fn ready(&self) -> bool {
-        self.get("/version", 4096)
+        self.ready_within(Duration::from_millis(900))
+    }
+    pub fn ready_within(&self, remaining: Duration) -> bool {
+        self.get_within("/version", 4096, remaining)
             .is_ok_and(|v| v["version"].is_string())
     }
     pub fn connections(&self) -> Result<Value> {
@@ -173,16 +229,55 @@ fn selector_tag(tag: &str) -> Result<&str> {
     }
 }
 
+fn usable_answer(ip: IpAddr) -> bool {
+    let ip = ip.to_canonical();
+    if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
+        return false;
+    }
+    match ip {
+        IpAddr::V4(v) => !matches!(v.octets(), [198, 18 | 19, _, _]),
+        IpAddr::V6(v) => !(v.segments()[0] == 0xfc00 && v.segments()[1] < 0x4000),
+    }
+}
+
 pub fn tcp_latency(server: &str, port: u16, timeout: Duration, cancel: &AtomicBool) -> Result<u32> {
+    tcp_latency_on(server, port, timeout, cancel, None, None)
+}
+
+pub fn tcp_latency_on(
+    server: &str,
+    port: u16,
+    timeout: Duration,
+    cancel: &AtomicBool,
+    interface: Option<&vaelis_sys::ProbeInterface>,
+    resolver: Option<&Control>,
+) -> Result<u32> {
     let addr = host(server)?;
     if port == 0 {
         return Err(Error::InvalidInput);
     }
     let start = Instant::now();
-    let addresses = (addr.as_str(), port)
-        .to_socket_addrs()
-        .map_err(|_| Error::Network)?;
-    for address in addresses.take(8) {
+    let addresses: Vec<std::net::SocketAddr> = if let Ok(ip) = addr.parse::<IpAddr>() {
+        let ip = ip.to_canonical();
+        if interface.is_some() && !ip.is_loopback() && !usable_answer(ip) {
+            return Err(Error::Network);
+        }
+        vec![(ip, port).into()]
+    } else if interface.is_some() {
+        resolver
+            .ok_or(Error::Network)?
+            .probe_addresses(&addr, cancel, start + timeout)?
+            .into_iter()
+            .map(|ip| (ip, port).into())
+            .collect()
+    } else {
+        (addr.as_str(), port)
+            .to_socket_addrs()
+            .map_err(|_| Error::Network)?
+            .take(8)
+            .collect()
+    };
+    for address in addresses.into_iter().take(8) {
         if cancel.load(Ordering::Acquire) {
             return Err(Error::Cancelled);
         }
@@ -190,8 +285,15 @@ pub fn tcp_latency(server: &str, port: u16, timeout: Duration, cancel: &AtomicBo
             .checked_sub(start.elapsed())
             .filter(|v| !v.is_zero())
             .ok_or(Error::Timeout)?;
-        if TcpStream::connect_timeout(&address, remaining).is_ok() {
-            return Ok(millis(start).max(1));
+        // DNS and unsuccessful addresses consume the deadline, but are not
+        // part of the successful TCP handshake measurement.
+        let dial = Instant::now();
+        let connected = match interface {
+            Some(iface) if !address.ip().is_loopback() => iface.connect(address, remaining).is_ok(),
+            _ => TcpStream::connect_timeout(&address, remaining).is_ok(),
+        };
+        if connected {
+            return Ok(millis(dial).max(1));
         }
     }
     Err(if start.elapsed() >= timeout {
@@ -326,6 +428,19 @@ pub fn probe(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn synthetic_answers_never_reach_the_physical_socket() {
+        let fake = std::net::Ipv4Addr::new(198, 18, 0, 1);
+        assert!(!usable_answer(fake.into()));
+        assert!(!usable_answer(fake.to_ipv6_mapped().into()));
+        assert!(!usable_answer(
+            std::net::Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 1).into()
+        ));
+        assert!(usable_answer(
+            std::net::Ipv4Addr::new(203, 0, 113, 7).into()
+        ));
+    }
 
     #[test]
     fn diagnostic_urls_use_remote_https_policy() {

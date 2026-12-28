@@ -10,6 +10,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+socket2 = { version = "0.6", features = ["all"] }
 vaelis-model.workspace = true
 getrandom.workspace = true
 vaelis-vault.workspace = true

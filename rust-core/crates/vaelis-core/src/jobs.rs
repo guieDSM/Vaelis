@@ -35,6 +35,7 @@ enum Fetched {
 }
 
 struct Batch {
+    route: Option<vaelis_engine::ProbeRoute>,
     id: u64,
     cancel: Flag,
     queue: VecDeque<Id>,
@@ -389,6 +390,7 @@ impl Jobs {
         }
         let job = self.id()?;
         self.tests = Some(Batch {
+            route: None,
             id: job,
             cancel: Flag::default(),
             queue: ids.into(),
@@ -408,6 +410,7 @@ impl Jobs {
         engines: &Engines,
         active: &HashSet<Id>,
         active_route: Option<Id>,
+        tun_active: bool,
     ) -> Vec<Event> {
         let mut events = Vec::new();
         if self
@@ -513,7 +516,7 @@ impl Jobs {
             });
         }
         if let Some(batch) = self.tests.as_mut()
-            && batch.poll(db, engines, &mut events)
+            && batch.poll(db, engines, &mut events, tun_active)
         {
             // Keep the legacy group flag for compatibility. Diagnostics never
             // prune profiles; cleanup requires a separate, confirmed workflow.
@@ -639,7 +642,13 @@ impl Batch {
         });
     }
 
-    fn poll(&mut self, db: &Store, engines: &Engines, events: &mut Vec<Event>) -> bool {
+    fn poll(
+        &mut self,
+        db: &Store,
+        engines: &Engines,
+        events: &mut Vec<Event>,
+        tun_active: bool,
+    ) -> bool {
         if self.cancel.load(Ordering::Acquire) {
             self.queue.clear();
         }
@@ -657,6 +666,16 @@ impl Batch {
         }
         let limit = usize::from(self.settings.test_concurrency)
             .min(if self.kind == TestKind::Tcp { 16 } else { 4 });
+        // Refresh once per dispatch wave, including after a network handoff.
+        let selected = if tun_active && self.running.len() < limit && !self.queue.is_empty() {
+            vaelis_sys::ProbeInterface::current()
+                .map(|iface| vaelis_engine::ProbeRoute::refresh(&mut self.route, iface))
+        } else {
+            if !tun_active {
+                self.route = None;
+            }
+            Ok(())
+        };
         // Also cap immediate errors per iteration so a bad list cannot starve IPC.
         for _ in self.running.len()..limit {
             let Some(id) = self.queue.pop_front() else {
@@ -664,14 +683,17 @@ impl Batch {
             };
             let flag = self.cancel.clone();
             let engine = engines.clone();
-            let run = prepare_probe(db, id, self.kind, self.url.as_ref(), &self.settings).and_then(
-                |plan| {
+            let run = selected
+                .and_then(|()| {
+                    prepare_probe(db, id, self.kind, self.url.as_ref(), &self.settings)
+                        .map(|p| p.on_route(self.route.as_ref()))
+                })
+                .and_then(|plan| {
                     Builder::new()
                         .name("probe".into())
                         .spawn(move || plan.run(&engine, &flag))
                         .map_err(|_| Error::Unavailable)
-                },
-            );
+                });
             match run {
                 Ok(worker) => self.running.push((id, worker)),
                 Err(e) => self.result(
@@ -739,7 +761,7 @@ mod tests {
             if cancelled {
                 jobs.cancel(job_id).unwrap();
             }
-            let events = jobs.poll(&db, &engines, &HashSet::new(), None);
+            let events = jobs.poll(&db, &engines, &HashSet::new(), None, false);
             assert!(events.iter().any(|event| matches!(
                 event,
                 Event::Finished { job_id: id, error, changes: None }

@@ -396,6 +396,7 @@ impl App {
     fn general(&mut self, ui: &mut Ui) {
         let l = self.prefs.lang;
         let prefs = &mut self.prefs;
+        let old_auto_connect = prefs.auto_connect_on_start;
         header(ui, l.t("Оформление", "Appearance"));
         let open_appearance = c::surface(ui, |ui| {
             let mut mode = prefs.theme;
@@ -476,7 +477,19 @@ impl App {
                     &mut prefs.prefer_admin,
                 );
             }
+            c::rule(ui);
+            ui.add_enabled_ui(prefs.remember_selection, |ui| {
+                c::switch_line(
+                    ui,
+                    l.t(
+                        "Автоматически подключаться к последнему серверу при запуске",
+                        "Auto-connect last server on startup",
+                    ),
+                    &mut prefs.auto_connect_on_start,
+                );
+            });
             if !prefs.remember_selection {
+                prefs.auto_connect_on_start = false;
                 prefs.selected = None;
                 prefs.route = None;
             }
@@ -509,7 +522,7 @@ impl App {
         let mut trigger_check = false;
         let mut trigger_download = false;
         let mut open_url: Option<String> = None;
-        let mut persist_prefs = false;
+        let mut persist_prefs = old_auto_connect != self.prefs.auto_connect_on_start;
         c::surface(ui, |ui| {
             let checking = self.update.checking();
             let downloading = self.update.downloading();
@@ -896,9 +909,15 @@ fn network(ui: &mut Ui, draft: &mut Draft, l: Lang, store: &Store, assets: &[dto
         "Windows skips these hosts before routing rules apply. Use <local> for local names."));
 }
 
+pub(super) fn dns_hint(l: Lang) -> &'static str {
+    l.t("Vaelis обрабатывает DNS-запросы Windows, чтобы правила по доменам работали и меньше запросов попадало к провайдеру. Обычно хватает TUN, но при утечках DNS или работе только через системный прокси включите эту настройку.",
+"Vaelis handles Windows DNS lookups to apply domain rules and reduce DNS leaks to your provider. TUN usually covers this, so enable it if you use only the system proxy or notice DNS leaks.")
+}
+
 fn dns(ui: &mut Ui, dns: &mut dto::Dns, l: Lang) {
     use dto::DnsStrategy::*;
     header(ui, l.t("Серверы DNS", "DNS servers"));
+    c::caption(ui, dns_hint(l));
     c::surface(ui, |ui| {
         c::input(
             ui,

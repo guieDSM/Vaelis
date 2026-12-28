@@ -1,4 +1,7 @@
-use crate::{Engines, Prepared, Reservations};
+use crate::remaining;
+use crate::{Engines, Prepared, Reservations, Running};
+use serde_json::json;
+use std::sync::{Mutex, TryLockError};
 use std::{
     sync::{
         Arc,
@@ -9,15 +12,17 @@ use std::{
 };
 use vaelis_config::{Catalog, PortAllocator, endpoint};
 use vaelis_model::*;
+use vaelis_sys::ProbeInterface;
 
 pub struct ProbePlan {
     target: Target,
+    route: Option<ProbeRoute>,
     id: Id,
     kind: TestKind,
     timeout: Duration,
 }
 enum Target {
-    Tcp(String, u16),
+    Tcp(String, u16, String),
     ThroughProxy(Box<Prepared>, Secret, MixedAuth),
 }
 
@@ -33,7 +38,7 @@ pub fn prepare_probe(
     let target = if kind == TestKind::Tcp {
         let (_, profile) = db.profile(id)?;
         let (host, port) = endpoint(&profile).ok_or(Error::Unsupported)?;
-        Target::Tcp(host.to_owned(), port)
+        Target::Tcp(host.to_owned(), port, settings.dns.direct.clone())
     } else {
         let url = match (url, kind) {
             (Some(s), _) => s.clone(),
@@ -63,6 +68,7 @@ pub fn prepare_probe(
         };
         let route = Route {
             name: "Test".into(),
+            auto_detect_interface: Some(true),
             ..Route::default()
         };
         let config = Prepared::new(db, &s, &start, &route)?;
@@ -70,12 +76,118 @@ pub fn prepare_probe(
     };
     Ok(ProbePlan {
         target,
+        route: None,
         id,
         kind,
         timeout: Duration::from_millis(settings.test_timeout_ms.into()),
     })
 }
+fn bind_config(plan: &mut vaelis_config::Plan, name: &str) {
+    let route = &mut plan.sing["route"];
+    if let Some(fields) = route.as_object_mut() {
+        fields.remove("auto_detect_interface");
+    }
+    route["default_interface"] = name.into();
+    for config in &mut plan.xray {
+        for node in config["outbounds"].as_array_mut().into_iter().flatten() {
+            // Loopback return bridges and chained hops do not dial the WAN.
+            if node["protocol"] != "blackhole"
+                && !node["tag"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("return-"))
+                && node["streamSettings"]["sockopt"]["dialerProxy"].is_null()
+            {
+                node["streamSettings"]["sockopt"]["interface"] = name.into();
+            }
+        }
+    }
+}
+
+/// Shared by the TCP workers of one batch on one physical interface.
+#[derive(Clone)]
+pub struct ProbeRoute {
+    interface: ProbeInterface,
+    resolver: Arc<Mutex<Option<Running>>>,
+}
+
+impl ProbeRoute {
+    pub fn refresh(slot: &mut Option<Self>, interface: ProbeInterface) {
+        if slot.as_ref().is_none_or(|old| old.interface != interface) {
+            *slot = Some(Self {
+                interface,
+                resolver: Arc::default(),
+            });
+        }
+    }
+
+    fn controller(
+        &self,
+        engines: &Engines,
+        direct: &str,
+        cancel: &AtomicBool,
+        deadline: Instant,
+    ) -> Result<vaelis_net::Control> {
+        // Waiting for another worker's cold start consumes our own budget.
+        // Never cache a timed-out initialization for the rest of the batch.
+        let mut slot = loop {
+            remaining(deadline, cancel)?;
+            match self.resolver.try_lock() {
+                Ok(guard) => break guard,
+                Err(TryLockError::WouldBlock) => crate::pause(deadline, cancel)?,
+                Err(TryLockError::Poisoned(_)) => return Err(Error::Internal),
+            }
+        };
+        if slot.is_none() {
+            let dns = vaelis_config::probe_dns(direct, || self.interface.dns_server())?;
+            let plan = resolver_plan(dns, self.interface.name())?;
+            *slot = Some(engines.start_until(plan, cancel, Some(deadline))?);
+        }
+        remaining(deadline, cancel)?;
+        slot.as_mut()
+            .ok_or(Error::Internal)?
+            .authenticated()
+            .cloned()
+    }
+}
+
+fn resolver_plan(dns: serde_json::Value, interface: &str) -> Result<Prepared> {
+    let mut reservations = Reservations::default();
+    let controller = reservations.reserve(0)?;
+    let bearer = reservations.secret()?;
+    let sing = json!({
+        "log":{"disabled":true},"dns":dns,"inbounds":[],
+        "outbounds":[{"type":"direct","tag":"direct"}],
+        "route":{"default_interface":interface,"final":"direct"},
+        "experimental":{"clash_api":{"external_controller":format!("127.0.0.1:{controller}"),"secret":bearer.0}}
+    });
+    let plan = vaelis_config::Plan {
+        sing,
+        xray: vec![],
+        mixed_port: None,
+        controller,
+        bearer,
+        selector: None,
+        selector_members: vec![],
+        profiles: Default::default(),
+        tags: Default::default(),
+    };
+    Ok(Prepared {
+        plan,
+        reservations,
+        needs_privileges: false,
+        aggregate: None,
+    })
+}
+
 impl ProbePlan {
+    pub fn on_route(mut self, route: Option<&ProbeRoute>) -> Self {
+        if let (Some(iface), Target::ThroughProxy(p, _, _)) = (route, &mut self.target) {
+            bind_config(&mut p.plan, iface.interface.name());
+        }
+        self.route = route.cloned();
+        self
+    }
+
     pub fn run(self, engines: &Engines, cancel: &AtomicBool) -> TestResult {
         let t = Instant::now();
         let result = (|| -> Result<TestResult> {
@@ -83,14 +195,29 @@ impl ProbePlan {
                 return Err(Error::Cancelled);
             }
             match self.target {
-                Target::Tcp(host, port) => {
-                    let ms = interruptible(cancel, self.timeout, move |flag| {
-                        vaelis_net::tcp_latency(&host, port, self.timeout, flag)
+                Target::Tcp(host, port, direct) => {
+                    let deadline = t + self.timeout;
+                    let resolver = match &self.route {
+                        Some(route) if host.parse::<std::net::IpAddr>().is_err() => {
+                            Some(route.controller(engines, &direct, cancel, deadline)?)
+                        }
+                        _ => None,
+                    };
+                    let interface = self.route.as_ref().map(|r| r.interface.clone());
+                    let ms = interruptible(cancel, remaining(deadline, cancel)?, move |flag| {
+                        vaelis_net::tcp_latency_on(
+                            &host,
+                            port,
+                            remaining(deadline, flag)?,
+                            flag,
+                            interface.as_ref(),
+                            resolver.as_ref(),
+                        )
                     })?;
                     Ok(TestResult {
                         profile_id: self.id,
                         latency_ms: Some(ms),
-                        elapsed_ms: u64::from(ms),
+                        elapsed_ms: t.elapsed().as_millis() as u64,
                         ..TestResult::default()
                     })
                 }
@@ -208,6 +335,77 @@ mod tests {
     }
 
     #[test]
+    fn inactive_endpoint_uses_isolated_dns_under_fake_ip() {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::{Ipv4Addr, TcpListener},
+        };
+        let mut settings = Settings::default();
+        settings.dns.fake_ip = true;
+        settings.dns.direct = "192.0.2.53".into();
+        let db=SingleCatalog{group:Group::default(),profile:vaelis_config::from_value(json!({
+            "type":"socks","tag":"Inactive","server":"inactive.example.test","server_port":443,"version":"5"
+        })).unwrap()};
+        let plan = prepare_probe(&db, 1, TestKind::Tcp, None, &settings).unwrap();
+        let Target::Tcp(name, _, direct) = plan.target else {
+            panic!("expected TCP")
+        };
+        let dns = vaelis_config::probe_dns(&direct, || Err(Error::Network)).unwrap();
+        let config = resolver_plan(dns, "Ethernet 2").unwrap().plan.sing;
+        assert_eq!(config["route"]["default_interface"], "Ethernet 2");
+        assert_eq!(config["dns"]["final"], "dns-direct");
+        assert_eq!(config["dns"]["servers"].as_array().unwrap().len(), 1);
+        assert_eq!(config["dns"]["servers"][0]["server"], "192.0.2.53");
+        assert!(config["dns"].get("rules").is_none());
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let control = vaelis_net::Control::new(
+            listener.local_addr().unwrap().port(),
+            Secret("x".repeat(32)),
+        )
+        .unwrap();
+        let worker = std::thread::spawn(move || {
+            for kind in ["A", "AAAA"] {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(&socket);
+                let mut request = String::new();
+                reader.read_line(&mut request).unwrap();
+                assert!(request.starts_with(&format!(
+                    "GET /dns/query?name=inactive.example.test&type={kind} "
+                )));
+                let headers = reader
+                    .lines()
+                    .map_while(|line| line.ok())
+                    .take_while(|s| !s.is_empty())
+                    .collect::<Vec<_>>();
+                assert!(
+                    headers
+                        .iter()
+                        .any(|h| h.to_ascii_lowercase().starts_with("authorization: bearer "))
+                );
+                let response=json!({"Status":0,"Answer":[{"type":1,"data":"203.0.113.8"},{"type":5,"data":"alias.example.test."}]}).to_string();
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                    response.len(),
+                    response
+                )
+                .unwrap();
+            }
+        });
+        assert_eq!(
+            control
+                .probe_addresses(
+                    &name,
+                    &AtomicBool::new(false),
+                    Instant::now() + Duration::from_secs(3)
+                )
+                .unwrap(),
+            ["203.0.113.8".parse::<std::net::IpAddr>().unwrap()]
+        );
+        worker.join().unwrap();
+    }
+
+    #[test]
     fn prepare_probe_preserves_global_tls_defaults() {
         let profile = vaelis_config::from_value(serde_json::json!({
             "type": "vless",
@@ -215,7 +413,7 @@ mod tests {
             "server": "203.0.113.10",
             "server_port": 443,
             "uuid": "11111111-1111-4111-8111-111111111111",
-            "tls": { "enabled": true, "server_name": "probe.example" }
+            "tls": { "enabled": true, "server_name": "probe.example.test" }
         }))
         .unwrap();
         let db = SingleCatalog {
@@ -229,13 +427,53 @@ mod tests {
         settings.tls.fingerprint = Some("firefox".into());
         settings.tls.fragment = true;
         let plan = prepare_probe(&db, 1, TestKind::Url, None, &settings).unwrap();
-        let Target::ThroughProxy(prepared, _, _) = plan.target else {
+        let Target::ThroughProxy(mut prepared, _, _) = plan.target else {
             panic!("expected proxy target")
         };
+        assert_eq!(prepared.plan.sing["route"]["auto_detect_interface"], true);
+        prepared.plan.xray.push(serde_json::json!({"outbounds":[{"protocol":"vless"},{"protocol":"socks","tag":"return-proxy"}]}));
+        bind_config(&mut prepared.plan, "Ethernet 2");
+        let route = &prepared.plan.sing["route"];
+        assert!(route.get("auto_detect_interface").is_none());
+        assert_eq!(route["default_interface"], "Ethernet 2");
+        assert_eq!(route["default_domain_resolver"], "dns-direct");
+        let nodes = &prepared.plan.xray[0]["outbounds"];
+        assert_eq!(
+            nodes[0]["streamSettings"]["sockopt"]["interface"],
+            "Ethernet 2"
+        );
+        assert!(nodes[1].get("streamSettings").is_none());
         let outbounds = prepared.plan.sing["outbounds"].as_array().unwrap();
         let proxy = outbounds.iter().find(|o| o["tag"] == "proxy").unwrap();
         assert_eq!(proxy["tls"]["utls"]["fingerprint"], "firefox");
         assert_eq!(proxy["tls"]["fragment"], true);
+    }
+
+    #[test]
+    fn cold_start_and_dns_share_one_deadline() {
+        let cancel = AtomicBool::new(false);
+        let now = Instant::now();
+        let budget = Duration::from_millis(250);
+        let deadline = now + budget;
+        let after_setup = now + Duration::from_millis(200);
+        let capped = crate::startup_deadline(after_setup, Some(deadline));
+        assert_eq!(
+            capped.duration_since(after_setup),
+            Duration::from_millis(50)
+        );
+        assert_eq!(
+            crate::startup_deadline(now, Some(now + Duration::from_secs(60))),
+            now + Duration::from_secs(15)
+        );
+        let expired = crate::startup_deadline(now, Some(now));
+        let control = vaelis_net::Control::new(1, Secret("x".repeat(32))).unwrap();
+        assert_eq!(
+            control.probe_addresses("inactive.example.test", &cancel, expired),
+            Err(Error::Timeout)
+        );
+        assert_eq!(remaining(now, &cancel), Err(Error::Timeout));
+        cancel.store(true, Ordering::Release);
+        assert_eq!(remaining(deadline, &cancel), Err(Error::Cancelled));
     }
 
     #[test]

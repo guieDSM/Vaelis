@@ -22,7 +22,7 @@ use vaelis_sys::{ProcessGroup, RunDir, StateDir, checked_file, owns_listener};
 use zeroize::Zeroizing;
 
 pub use assets::PendingRuleSet;
-pub use probe::{ProbePlan, prepare_probe};
+pub use probe::{ProbePlan, ProbeRoute, prepare_probe};
 
 #[derive(Default)]
 struct Reservations(HashMap<u16, TcpListener>);
@@ -184,14 +184,27 @@ impl Engines {
         Ok(())
     }
 
-    pub fn start(&self, mut p: Prepared, cancel: &AtomicBool) -> Result<Running> {
+    pub fn start(&self, p: Prepared, cancel: &AtomicBool) -> Result<Running> {
+        self.start_until(p, cancel, None)
+    }
+
+    fn start_until(
+        &self,
+        mut p: Prepared,
+        cancel: &AtomicBool,
+        probe_deadline: Option<Instant>,
+    ) -> Result<Running> {
+        if let Some(deadline) = probe_deadline {
+            remaining(deadline, cancel)?;
+        }
         if p.needs_privileges && !vaelis_sys::privileged() {
             return Err(Error::PermissionDenied);
         }
         self.preflight(&p)?;
         self.resolve_assets(&mut p.plan.sing, cancel)?;
         let sessions = self.isolate(&mut p.plan.sing)?;
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = startup_deadline(Instant::now(), probe_deadline);
+        remaining(deadline, cancel)?;
         let job = ProcessGroup::new()?;
         let mut children = Vec::with_capacity(p.plan.xray.len() + 1);
         for config in &p.plan.xray {
@@ -236,15 +249,17 @@ impl Engines {
                 endpoints.push((socket, true));
             }
         }
+        remaining(deadline, cancel)?;
         let mut sing = ChildProcess::spawn(&self.executable(Kind::Sing)?, Kind::Sing, false, &job)?;
         drop(p.reservations);
         sing.send_config(&p.plan.sing, deadline, cancel)?;
         sing.ready(&endpoints, deadline, cancel)?;
         let control = Control::new(p.plan.controller, p.plan.bearer)?;
-        while !control.ready() {
+        while !control.ready_within(remaining(deadline, cancel)?) {
             sing.ensure_running()?;
             pause(deadline, cancel)?;
         }
+        remaining(deadline, cancel)?;
         children.push(sing);
         let mut running = Running {
             children,
@@ -263,14 +278,24 @@ impl Engines {
     }
 }
 
-fn pause(deadline: Instant, cancel: &AtomicBool) -> Result<()> {
+fn startup_deadline(now: Instant, probe: Option<Instant>) -> Instant {
+    let limit = now + Duration::from_secs(15);
+    probe.map_or(limit, |deadline| deadline.min(limit))
+}
+
+fn remaining(deadline: Instant, cancel: &AtomicBool) -> Result<Duration> {
     if cancel.load(Ordering::Relaxed) {
         return Err(Error::Cancelled);
     }
-    if Instant::now() >= deadline {
-        return Err(Error::Timeout);
-    }
-    std::thread::sleep(Duration::from_millis(15));
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|d| !d.is_zero())
+        .ok_or(Error::Timeout)
+}
+
+fn pause(deadline: Instant, cancel: &AtomicBool) -> Result<()> {
+    std::thread::sleep(remaining(deadline, cancel)?.min(Duration::from_millis(15)));
+    remaining(deadline, cancel)?;
     Ok(())
 }
 

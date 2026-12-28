@@ -261,3 +261,135 @@ fn locked_raw_route_rejects_exceptions_and_geosite_projects_to_dns() {
             .any(|n| n.contains(&"ff02::1".parse::<std::net::IpAddr>().unwrap()))
     );
 }
+
+#[test]
+fn direct_cidr_respects_first_match_and_opt_in() {
+    let mut policy = from_share(r#"[{"ip_cidr":"203.0.113.8","outbound":"direct"},{"process_name":"game.exe","outbound":"proxy"},{"ip_cidr":"203.0.113.9","outbound":"direct"},{"rule_set":"geosite-games","outbound":"proxy"}]"#).unwrap();
+    let tun = Tun {
+        bypass_direct: true,
+        ..Tun::default()
+    };
+    let ip = line("203.0.113.8").ip_cidr[0];
+    assert!(
+        !tun_exclusions(&policy, &Tun::default())
+            .unwrap()
+            .contains(&ip)
+    );
+    let bypass = tun_exclusions(&policy, &tun).unwrap();
+    assert!(bypass.contains(&ip));
+    assert!(!bypass.contains(&line("203.0.113.9").ip_cidr[0]));
+    policy.rules[0].port.push(443);
+    assert!(!tun_exclusions(&policy, &tun).unwrap().contains(&ip));
+}
+
+#[test]
+fn quick_exception_precedes_shadowing_proxy_and_projects_to_dns() {
+    let mut policy = from_share(r#"[{"domain_suffix":"example.test","outbound":"proxy"},{"domain_suffix":"play.example.test","outbound":"direct"}]"#).unwrap();
+    let lines = ["play.example.test".into(), "processName:game.exe".into()];
+    assert_eq!(apply_exceptions(&mut policy, &lines, false), Ok(2));
+    assert_eq!(apply_exceptions(&mut policy, &lines, false), Ok(0));
+    let dns = dns_rules(&policy);
+    assert_eq!(dns[0]["process_name"][0], "game.exe");
+    assert_eq!(dns[0]["server"], "dns-direct");
+    assert_eq!(dns[1]["domain_suffix"][0], "play.example.test");
+    assert_eq!(dns[1]["server"], "dns-direct");
+    let mut rule = line("processName:game.exe");
+    rule.rule_set.push("geosite-games".into());
+    policy.rules = vec![rule];
+    assert!(dns_rules(&policy).is_empty());
+}
+
+#[test]
+fn capture_normalizes_and_deduplicates_before_suggesting() {
+    let issue = CaptureIssue {
+        host: "cdn.example.test".into(),
+        reason: Reason::NetworkError,
+    };
+    let data = Capture {
+        site: "site.example.test".into(),
+        blocked: 0,
+        events: vec![issue.clone(), issue],
+        observed: [
+            "CDN.example.test.",
+            "site.example.test",
+            "img.example.test",
+            "IMG.example.test",
+        ]
+        .map(String::from)
+        .into(),
+    };
+    let result = validate_capture(data, "site.example.test").unwrap();
+    assert_eq!(result.events.len(), 1);
+    assert_eq!(result.observed, ["img.example.test"]);
+}
+
+#[test]
+fn private_bypass_cannot_preempt_process_policy() {
+    let tun = Tun::default();
+    let baseline = tun_exclusions(&route(), &tun).unwrap();
+    let protected = tun_exclusions(
+        &route(),
+        &Tun {
+            bypass_private: false,
+            ..tun.clone()
+        },
+    )
+    .unwrap();
+    assert_ne!(baseline, protected);
+    for rule in [
+        r#"[{"process_name":"game.exe","outbound":"proxy"}]"#,
+        r#"[{"process_name":"game.exe","action":"reject"}]"#,
+    ] {
+        assert_eq!(
+            tun_exclusions(&from_share(rule).unwrap(), &tun).unwrap(),
+            protected
+        );
+    }
+    let direct = from_share(r#"[{"process_name":"game.exe","outbound":"direct"}]"#).unwrap();
+    assert_eq!(tun_exclusions(&direct, &tun).unwrap(), baseline);
+}
+
+#[test]
+fn destination_rewrites_require_engine_for_private_and_explicit_bypass() {
+    let tun = Tun {
+        bypass_direct: true,
+        ..Tun::default()
+    };
+    let baseline = tun_exclusions(
+        &route(),
+        &Tun {
+            bypass_private: false,
+            ..tun.clone()
+        },
+    )
+    .unwrap();
+    let direct = line("203.0.113.8");
+    for rewrite in [
+        Rule {
+            override_address: Some("target.example.test".into()),
+            outbound: Some(Target::DIRECT),
+            ..Rule::default()
+        },
+        Rule {
+            override_port: Some(8443),
+            outbound: Some(Target::DIRECT),
+            ..Rule::default()
+        },
+        Rule {
+            action: Action::RouteOptions,
+            override_port: Some(8443),
+            ..Rule::default()
+        },
+    ] {
+        let mut policy = route();
+        policy.rules = vec![rewrite, direct.clone()];
+        assert_eq!(tun_exclusions(&policy, &tun).unwrap(), baseline);
+        // A scoped rewrite must also claim the overlapping CIDR, while
+        // unrelated ranges remain eligible for automatic exclusions.
+        policy.rules[0].ip_cidr = direct.ip_cidr.clone();
+        assert_eq!(
+            tun_exclusions(&policy, &tun).unwrap(),
+            tun_exclusions(&route(), &tun).unwrap()
+        );
+    }
+}

@@ -8,7 +8,7 @@ mod validate;
 mod xray;
 
 pub use build::{Catalog, Plan, PortAllocator, compile};
-pub use dns::validate_settings;
+pub use dns::{probe_dns, validate_settings};
 pub use selector::selector_plan;
 pub use validate::{endpoint, from_value, normalize, protocol, validate_group};
 

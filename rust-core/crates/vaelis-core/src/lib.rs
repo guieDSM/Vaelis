@@ -430,9 +430,13 @@ impl Service {
         if self.jobs.has_pending() {
             let none = HashSet::new();
             let active = self.active.as_ref().map_or(&none, |a| a.engine.profiles());
-            let events = self
-                .jobs
-                .poll(&self.db, &self.engines, active, self.active_route());
+            let events = self.jobs.poll(
+                &self.db,
+                &self.engines,
+                active,
+                self.active_route(),
+                self.active.as_ref().is_some_and(|a| a.start.tun),
+            );
             for event in events {
                 self.emit(event);
             }

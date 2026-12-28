@@ -125,7 +125,11 @@ impl RuleForm {
         }
         draft
     }
-    fn build(&self) -> Checked<dto::Rule> {
+    pub(super) fn set_app(&mut self, path: String) {
+        self.field = Field::App;
+        self.value = path;
+    }
+    fn build(&self, l: Lang) -> Checked<dto::Rule> {
         if let Some(text) = &self.advanced {
             let json =
                 dto::strict_json(text.as_bytes(), dto::MAX_DOCUMENT).map_err(|_| Issue::Json)?;
@@ -179,8 +183,25 @@ impl RuleForm {
                 ..Default::default()
             },
         };
-        if !quick && !self.name.is_empty() {
-            rule.name = validation::name(&self.name)?;
+        if !quick {
+            rule.name = if self.name.trim().is_empty() {
+                let action = match self.target {
+                    dto::Target::PROXY => l.t("Через VPN", "Via VPN"),
+                    dto::Target::DIRECT => l.t("Напрямую", "Direct"),
+                    dto::Target::BLOCK => l.t("Блокировать", "Block"),
+                    _ => l.t("Маршрут", "Route"),
+                };
+                let value = if self.field == Field::App {
+                    text.rsplit(['\\', '/']).next().unwrap_or(text)
+                } else {
+                    text
+                };
+                let mut generated = format!("{action} · {value}");
+                generated.truncate(generated.floor_char_boundary(256));
+                validation::name(&generated.chars().take(128).collect::<String>())?
+            } else {
+                validation::name(&self.name)?
+            };
         }
         if self.target == dto::Target::BLOCK {
             rule.action = dto::Action::Reject;
@@ -519,33 +540,60 @@ impl App {
                 self.dialog_issue = None;
             }
         } else {
-            if !form.managed {
-                c::input(
-                    ui,
-                    l.name(),
-                    &mut form.name,
-                    l.t("Необязательно", "Optional"),
-                );
-            }
-            c::field_label(ui, l.t("Условие", "Condition"));
-            c::combo(
-                ui,
-                "match",
-                &mut form.field,
-                &[
-                    (
-                        Field::Suffix,
-                        l.t("Домен и поддомены", "Domain and subdomains"),
-                    ),
-                    (Field::Domain, l.t("Точный домен", "Exact domain")),
-                    (Field::Keyword, l.t("Часть домена", "Domain keyword")),
-                    (Field::Network, l.t("IP или подсеть", "IP or network")),
-                    (Field::App, l.t("Путь к приложению", "Application path")),
-                    (Field::Process, l.t("Имя процесса", "Process name")),
-                    (Field::Set, l.t("Набор правил", "Rule set")),
-                ],
-                ui.available_width(),
+            ui.horizontal_wrapped(|ui| {
+                for (field, title) in [
+                    (Field::Suffix, l.t("Сайт / домен", "Site / domain")),
+                    (Field::App, l.t("Приложение / игра", "App / game")),
+                ] {
+                    if ui.selectable_label(form.field == field, title).clicked()
+                        && form.field != field
+                    {
+                        form.field = field;
+                        form.value.clear();
+                    }
+                }
+            });
+            ui.collapsing(
+                l.t("Дополнительно / Условия", "Advanced / Conditions"),
+                |ui| {
+                    if !form.managed {
+                        c::input(
+                            ui,
+                            l.name(),
+                            &mut form.name,
+                            l.t("Необязательно", "Optional"),
+                        );
+                    }
+                    c::field_label(ui, l.t("Условие", "Condition"));
+                    c::combo(
+                        ui,
+                        "match",
+                        &mut form.field,
+                        &[
+                            (
+                                Field::Suffix,
+                                l.t("Домен и поддомены", "Domain and subdomains"),
+                            ),
+                            (Field::Domain, l.t("Точный домен", "Exact domain")),
+                            (Field::Keyword, l.t("Часть домена", "Domain keyword")),
+                            (Field::Network, l.t("IP или подсеть", "IP or network")),
+                            (Field::App, l.t("Путь к приложению", "Application path")),
+                            (Field::Process, l.t("Имя процесса", "Process name")),
+                            (Field::Set, l.t("Набор правил", "Rule set")),
+                        ],
+                        ui.available_width(),
+                    );
+                },
             );
+            if form.field == Field::App {
+                if let Some(path) = self.picker.show(ui, l) {
+                    form.set_app(path);
+                }
+                if c::plain(ui, l.t("Выбрать файл…", "Choose file…"), icon::FOLDER_OPEN).clicked()
+                {
+                    self.file(ui.ctx(), FileJob::Read(None, Destination::Application));
+                }
+            }
             let hint = match form.field {
                 Field::Network => "192.168.0.0/16",
                 Field::App => r"C:\Apps\Player\player.exe",
@@ -587,7 +635,15 @@ impl App {
                     form.value = selected.unwrap_or_default().to_owned();
                 }
             } else {
-                c::input(ui, l.t("Значение", "Value"), &mut form.value, hint);
+                let label = match form.field {
+                    Field::App => l.t("Путь к приложению", "Application path"),
+                    Field::Suffix => l.t("Домен и поддомены", "Domain and subdomains"),
+                    Field::Domain => l.t("Точный домен", "Exact domain"),
+                    Field::Network => l.t("IP или подсеть", "IP or network"),
+                    Field::Process => l.t("Имя процесса", "Process name"),
+                    _ => l.t("Часть домена", "Domain keyword"),
+                };
+                c::input(ui, label, &mut form.value, hint);
             }
             self.target_combo(ui, &mut form.target, l.t("Действие", "Action"));
             if c::quiet(ui, l.t("Открыть JSON", "Edit JSON")).clicked() {
@@ -598,7 +654,7 @@ impl App {
                         ..Default::default()
                     })
                 } else {
-                    form.build()
+                    form.build(l)
                 };
                 match rule {
                     Ok(rule) => {
@@ -628,7 +684,7 @@ impl App {
             Decision::Cancel => true,
             Decision::Submit => {
                 let result = (|| {
-                    let rule = form.build()?;
+                    let rule = form.build(l)?;
                     let mut route = self.current_route(form.route_id)?.clone();
                     if let Some(index) = form.index {
                         if route.rules.get(index) != form.original.as_ref() {
@@ -776,6 +832,15 @@ impl App {
 mod tests {
     use super::*;
     #[test]
+    fn rule_name_defaults_to_action_and_filename() {
+        let mut form = RuleForm::new(1, None, None, false);
+        form.set_app(r"C:\Games\steam.exe".into());
+        assert_eq!(form.build(Lang::En).unwrap().name, "Direct · steam.exe");
+        assert_eq!(form.build(Lang::Ru).unwrap().name, "Напрямую · steam.exe");
+        form.name = "Work".into();
+        assert_eq!(form.build(Lang::Ru).unwrap().name, "Work");
+    }
+    #[test]
     fn editing_a_quick_rule_retains_safe_removal_identity() {
         let old = Target::site("example.org")
             .unwrap()
@@ -783,12 +848,12 @@ mod tests {
         let mut form = RuleForm::new(5, Some(1), Some(&old), false);
         form.value = "example.net".into();
         assert_eq!(
-            Target::managed(&form.build().unwrap()),
+            Target::managed(&form.build(Lang::En).unwrap()),
             Some(Target::Suffix("example.net".into()))
         );
         form.target = dto::Target::BLOCK;
-        assert_eq!(form.build().unwrap().action, dto::Action::Reject);
-        assert!(Target::managed(&form.build().unwrap()).is_none());
+        assert_eq!(form.build(Lang::En).unwrap().action, dto::Action::Reject);
+        assert!(Target::managed(&form.build(Lang::En).unwrap()).is_none());
     }
     #[test]
     fn asset_urls_survive_field_edits_but_stay_out_of_json_and_exports() {
