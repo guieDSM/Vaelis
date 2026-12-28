@@ -3160,7 +3160,7 @@ dependencies = [
 
 [[package]]
 name = "vaelis-ipc"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -3170,7 +3170,7 @@ dependencies = [
 
 [[package]]
 name = "vaelis-model"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "base64",
  "ipnet",
@@ -3182,7 +3182,7 @@ dependencies = [
 
 [[package]]
 name = "vaelis-ui"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "arboard",
  "base64",

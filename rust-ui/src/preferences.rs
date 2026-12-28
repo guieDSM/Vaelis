@@ -68,7 +68,7 @@ pub struct Preferences {
     pub app_icon: crate::app_icon::AppIcon,
     pub reduce_motion: bool,
     pub close_to_tray: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub prefer_admin: bool,
     pub hotkeys: bool,
     pub clipboard_timeout: bool,
@@ -106,7 +106,7 @@ impl Default for Preferences {
             app_icon: crate::app_icon::AppIcon::default(),
             reduce_motion: false,
             close_to_tray: true,
-            prefer_admin: false,
+            prefer_admin: true,
             hotkeys: false,
             clipboard_timeout: true,
             remember_selection: true,
@@ -582,5 +582,16 @@ mod tests {
             discover_core_beside(dir.path()),
             Some((core, Some(engines)))
         );
+    }
+
+    #[test]
+    fn prefer_admin_defaults_true_and_respects_explicit_false() {
+        assert!(Preferences::default().prefer_admin);
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("ui.json");
+        fs::write(&file, b"{}").unwrap();
+        assert!(Preferences::load(Some(&file)).unwrap().prefer_admin);
+        fs::write(&file, br#"{"prefer_admin":false}"#).unwrap();
+        assert!(!Preferences::load(Some(&file)).unwrap().prefer_admin);
     }
 }

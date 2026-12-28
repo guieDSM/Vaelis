@@ -73,11 +73,18 @@ pub(crate) fn relaunch_elevated(args: &[std::ffi::OsString]) -> bool {
         return false;
     };
     let ps_quote = |value: &str| format!("'{}'", value.replace('\'', "''"));
+    let ps_arg = |value: &str| {
+        if value.is_empty() || value.chars().any(|c| c.is_whitespace() || c == '"') {
+            ps_quote(&format!("\"{}\"", value.replace('"', "\\\"")))
+        } else {
+            ps_quote(value)
+        }
+    };
     let exe_arg = ps_quote(&exe.to_string_lossy());
     let mut forwarded = Vec::with_capacity(args.len() + 1);
     for arg in args {
         if arg != "--elevated-attempt" {
-            forwarded.push(ps_quote(&arg.to_string_lossy()));
+            forwarded.push(ps_arg(&arg.to_string_lossy()));
         }
     }
     forwarded.push(ps_quote("--elevated-attempt"));
@@ -99,6 +106,60 @@ pub(crate) fn relaunch_elevated(args: &[std::ffi::OsString]) -> bool {
         .creation_flags(CREATE_NO_WINDOW)
         .status()
         .is_ok_and(|status| status.success())
+}
+
+#[cfg(windows)]
+pub(crate) fn is_elevated() -> Option<bool> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let output = std::process::Command::new("whoami.exe")
+        .args(["/groups", "/fo", "csv", "/nh"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_elevation_groups(&String::from_utf8_lossy(&output.stdout))
+}
+
+#[cfg(not(windows))]
+pub(crate) fn is_elevated() -> Option<bool> {
+    None
+}
+
+pub(crate) fn parse_elevation_groups(csv: &str) -> Option<bool> {
+    let mut saw_low_or_medium = false;
+    for line in csv.lines() {
+        if line.contains("\"S-1-16-12288\"") || line.contains("\"S-1-16-16384\"") {
+            return Some(true);
+        }
+        if line.contains("\"S-1-16-8192\"") || line.contains("\"S-1-16-4096\"") {
+            saw_low_or_medium = true;
+        }
+    }
+    saw_low_or_medium.then_some(false)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn should_auto_elevate(
+    is_windows: bool,
+    prefer_admin: bool,
+    elevated_attempt: bool,
+    demo: bool,
+    no_tray: bool,
+    no_save: bool,
+    has_preview: bool,
+    already_elevated: Option<bool>,
+) -> bool {
+    is_windows
+        && prefer_admin
+        && !elevated_attempt
+        && !demo
+        && !no_tray
+        && !no_save
+        && !has_preview
+        && already_elevated == Some(false)
 }
 
 #[cfg(not(windows))]
@@ -181,6 +242,22 @@ impl Action {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TrayAnchor {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub click_x: f64,
+    pub click_y: f64,
+}
+
+pub(crate) enum TrayEvent {
+    Action(Action),
+    Popup(TrayAnchor),
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 fn tray_text(value: &str) -> String {
     value
         .chars()
@@ -204,7 +281,7 @@ pub(crate) fn tray_profile(store: &Store, id: Id) -> Option<&crate::model::Profi
         .filter(|p| p.id == id && store.group(p.group).is_some_and(|g| !g.archived))
 }
 
-fn sections(
+pub(crate) fn sections(
     mut favorites: impl Iterator<Item = Id>,
     mut recent: impl Iterator<Item = Id>,
     valid: impl Fn(Id) -> bool,
@@ -216,86 +293,6 @@ fn sections(
             .collect()
     };
     [take(&mut favorites), take(&mut recent)]
-}
-
-#[derive(PartialEq, Eq)]
-pub(crate) struct TrayProfileItem {
-    id: Id,
-    label: String,
-    active: bool,
-}
-
-type TrayItems = std::sync::Arc<[Vec<TrayProfileItem>; 2]>;
-
-#[derive(Default)]
-pub(crate) struct TrayCache {
-    key: Option<(Lang, u64, bool, Option<Id>)>,
-    favorites: std::collections::BTreeSet<Id>,
-    recent: Vec<Id>,
-    items: TrayItems,
-}
-
-impl TrayCache {
-    pub(crate) fn snapshot(&mut self, store: &Store, lang: Lang) -> TrayItems {
-        let key = Some((
-            lang,
-            store.catalog_version,
-            store.loading(),
-            store
-                .link
-                .runtime
-                .profile_id
-                .filter(|_| store.link.running()),
-        ));
-        if self.key != key
-            || self.favorites != store.favorites
-            || self.recent != store.recent_profile_ids
-        {
-            self.items = std::sync::Arc::new(tray_profiles(store, lang));
-            self.key = key;
-            self.favorites.clone_from(&store.favorites);
-            self.recent.clone_from(&store.recent_profile_ids);
-        }
-        self.items.clone()
-    }
-}
-
-fn tray_profiles(store: &Store, lang: Lang) -> [Vec<TrayProfileItem>; 2] {
-    sections(
-        store.favorites.iter().copied(),
-        store.recent_profile_ids.iter().copied(),
-        |id| tray_profile(store, id).is_some(),
-    )
-    .map(|ids| {
-        ids.into_iter()
-            .filter_map(|id| {
-                let p = tray_profile(store, id)?;
-                let group = store.group(p.group)?;
-                let parsed = p.label(lang);
-                let code = parsed
-                    .declared_country
-                    .map(|c| c.as_str())
-                    .unwrap_or_default();
-                let name = parsed.city.as_deref().unwrap_or(&parsed.short_label);
-                let label = tray_text(
-                    &[code, name, &group.name]
-                        .into_iter()
-                        .filter(|s| !s.is_empty())
-                        .collect::<Vec<_>>()
-                        .join(" · "),
-                );
-                Some(TrayProfileItem {
-                    id,
-                    label: if label.is_empty() {
-                        format!("#{id}")
-                    } else {
-                        label
-                    },
-                    active: store.link.running() && store.link.runtime.profile_id == Some(id),
-                })
-            })
-            .collect()
-    })
 }
 
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
@@ -310,18 +307,9 @@ fn tooltip(lang: Lang, phase: Phase, demo: bool) -> String {
 
 #[derive(PartialEq, Eq)]
 pub struct MenuState {
-    pub(crate) profiles: TrayItems,
     pub lang: Lang,
     pub demo: bool,
     pub phase: Phase,
-    pub recovery_pending: bool,
-    pub has_profile: bool,
-    pub proxy: bool,
-    pub tun: bool,
-    pub dns: bool,
-    pub can_proxy: bool,
-    pub can_tun: bool,
-    pub can_dns: bool,
 }
 
 #[cfg(windows)]
@@ -335,10 +323,9 @@ mod desktop {
     use super::*;
     use crate::app_icon::{TRAY_ICON_SIDE, tray_pixels};
     use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
-    use std::sync::{Arc, mpsc};
+    use std::sync::mpsc;
     use tray_icon::{
         Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
-        menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem},
     };
 
     pub struct Shell {
@@ -348,79 +335,7 @@ mod desktop {
         last: Option<MenuState>,
         keys: Option<GlobalHotKeyManager>,
         bindings: Vec<(HotKey, Action)>,
-        events: mpsc::Receiver<Action>,
-    }
-
-    fn menu(m: &MenuState) -> Option<Menu> {
-        let l = m.lang;
-        let ready = !m.recovery_pending && matches!(m.phase, Phase::Idle | Phase::Online);
-        let running = m.phase == Phase::Online;
-        let menu = Menu::new();
-        let item = |id, a: Action, enabled| MenuItem::with_id(id, a.label(l), enabled, None);
-        let check =
-            |id, a: Action, enabled, on| CheckMenuItem::with_id(id, a.label(l), enabled, on, None);
-        let sep = PredefinedMenuItem::separator;
-        menu.append_items(&[
-            &item("show", Action::Show, true),
-            &MenuItem::with_id(
-                "status",
-                if m.demo {
-                    format!("{} · {}", l.demo(), l.phase(m.phase))
-                } else {
-                    l.phase(m.phase).to_owned()
-                },
-                false,
-                None,
-            ),
-            &sep(),
-            &MenuItem::with_id(
-                "toggle",
-                if running { l.disconnect() } else { l.connect() },
-                ready && (running || m.has_profile),
-                None,
-            ),
-        ])
-        .ok()?;
-        for (title, items) in [l.t("Избранное", "Favorites"), l.t("Недавние", "Recent")]
-            .into_iter()
-            .zip(m.profiles.iter())
-        {
-            if items.is_empty() {
-                continue;
-            }
-            menu.append(&sep()).ok()?;
-            menu.append(&MenuItem::new(title, false, None)).ok()?;
-            for profile in items {
-                let mark = if profile.active { "✓ " } else { "" };
-                menu.append(&MenuItem::with_id(
-                    format!("profile:{}", profile.id),
-                    format!("{mark}{}", profile.label),
-                    ready && !profile.active,
-                    None,
-                ))
-                .ok()?;
-            }
-        }
-        menu.append_items(&[
-            &sep(),
-            &MenuItem::with_id(
-                "server",
-                l.t("Сменить сервер…", "Switch server…"),
-                ready,
-                None,
-            ),
-            &item("route", Action::Route, ready),
-            &item("exception", Action::Exception, ready),
-            &sep(),
-            &check("proxy", Action::Proxy, ready && m.can_proxy, m.proxy),
-            &check("tun", Action::Tun, ready && m.can_tun, m.tun),
-            &check("dns", Action::Dns, ready && m.can_dns, m.dns),
-            &sep(),
-            &item("settings", Action::Settings, true),
-            &item("quit", Action::Quit, m.phase != Phase::Closing),
-        ])
-        .ok()?;
-        Some(menu)
+        events: mpsc::Receiver<TrayEvent>,
     }
 
     fn tray_icon(logo: &image::RgbaImage, connected: bool) -> Option<Icon> {
@@ -442,44 +357,33 @@ mod desktop {
         pub fn new(ctx: &egui::Context, no_tray: bool, logo: &image::RgbaImage) -> Self {
             let (tx, events) = mpsc::channel();
             let ctx = ctx.clone();
-            let send = move |action: Action| {
-                if tx.send(action).is_ok() {
+            let send = move |event: TrayEvent| {
+                if tx.send(event).is_ok() {
                     ctx.request_repaint();
                 }
             };
             let post = send.clone();
-            MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
-                let action = match event.id.0.as_str() {
-                    "show" => Action::Show,
-                    "toggle" => Action::Toggle,
-                    "server" => Action::Server,
-                    "route" => Action::Route,
-                    "exception" => Action::Exception,
-                    "proxy" => Action::Proxy,
-                    "tun" => Action::Tun,
-                    "dns" => Action::Dns,
-                    "settings" => Action::Settings,
-                    "quit" => Action::Quit,
-                    key if key.starts_with("profile:") => {
-                        let Ok(id) = key[8..].parse() else { return };
-                        Action::Profile(id)
-                    }
-                    _ => return,
-                };
-                post(action);
-            })));
-            let post = send.clone();
-            TrayIconEvent::set_event_handler(Some(move |event| {
-                if matches!(
-                    event,
-                    TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    }
-                ) {
-                    post(Action::Show);
-                }
+            TrayIconEvent::set_event_handler(Some(move |event| match event {
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } => post(TrayEvent::Action(Action::Show)),
+                TrayIconEvent::Click {
+                    button: MouseButton::Right,
+                    button_state: MouseButtonState::Up,
+                    rect,
+                    position,
+                    ..
+                } => post(TrayEvent::Popup(TrayAnchor {
+                    x: rect.position.x,
+                    y: rect.position.y,
+                    width: rect.size.width as f64,
+                    height: rect.size.height as f64,
+                    click_x: position.x,
+                    click_y: position.y,
+                })),
+                _ => {}
             }));
             let tray = if no_tray {
                 None
@@ -489,6 +393,7 @@ mod desktop {
                         .with_tooltip("Vaelis")
                         .with_icon(icon)
                         .with_menu_on_left_click(false)
+                        .with_menu_on_right_click(false)
                         .build()
                         .ok()
                 })
@@ -502,7 +407,7 @@ mod desktop {
                 if event.state == HotKeyState::Pressed
                     && let Some((_, action)) = actions.iter().find(|(key, _)| key.id() == event.id)
                 {
-                    send(*action);
+                    send(TrayEvent::Action(*action));
                 }
             }));
             Self {
@@ -529,13 +434,8 @@ mod desktop {
                 let _ = tray.set_icon(Some(icon));
             }
         }
-        pub fn poll(&mut self) -> Option<Action> {
-            let event = self.events.try_recv().ok()?;
-            // Windows toggles the native checkmark before the core confirms it.
-            if matches!(event, Action::Proxy | Action::Tun | Action::Dns) {
-                self.last = None;
-            }
-            Some(event)
+        pub(crate) fn poll_event(&mut self) -> Option<TrayEvent> {
+            self.events.try_recv().ok()
         }
         pub fn sync(&mut self, m: MenuState) {
             if self.last.as_ref() == Some(&m) {
@@ -546,10 +446,7 @@ mod desktop {
                 self.connected = connected;
                 self.refresh_tray_icon();
             }
-            if let Some(tray) = &self.tray
-                && let Some(menu) = menu(&m)
-            {
-                tray.set_menu(Some(Box::new(menu)));
+            if let Some(tray) = &self.tray {
                 let _ = tray.set_tooltip(Some(tooltip(m.lang, m.phase, m.demo)));
                 self.last = Some(m);
             }
@@ -585,7 +482,6 @@ mod desktop {
     impl Drop for Shell {
         fn drop(&mut self) {
             let _ = self.keys(false);
-            MenuEvent::set_event_handler(None);
             TrayIconEvent::set_event_handler::<fn(TrayIconEvent)>(None);
             GlobalHotKeyEvent::set_event_handler::<fn(GlobalHotKeyEvent)>(None);
         }
@@ -603,7 +499,7 @@ impl Shell {
     pub fn available(&self) -> bool {
         false
     }
-    pub fn poll(&mut self) -> Option<Action> {
+    pub(crate) fn poll_event(&mut self) -> Option<TrayEvent> {
         None
     }
     pub fn sync(&mut self, _: MenuState) {}
@@ -728,5 +624,109 @@ mod tray_tests {
             tooltip(l, Phase::Idle, true),
             format!("Vaelis · {} · {}", l.demo(), l.phase(Phase::Idle))
         );
+    }
+    #[test]
+    fn elevation_parser_and_guard_handle_all_cases() {
+        let medium = "\"BUILTIN\\Administrators\",\"Alias\",\"S-1-5-32-544\",\"Group used for deny only\"\n\"Mandatory Label\\Medium\",\"Label\",\"S-1-16-8192\",\"\"";
+        let high = "\"BUILTIN\\Administrators\",\"Alias\",\"S-1-5-32-544\",\"Enabled group\"\n\"Mandatory Label\\High\",\"Label\",\"S-1-16-12288\",\"\"";
+        let system = "\"Mandatory Label\\System\",\"Label\",\"S-1-16-16384\",\"\"";
+        assert_eq!(parse_elevation_groups(medium), Some(false));
+        assert_eq!(parse_elevation_groups(high), Some(true));
+        assert_eq!(parse_elevation_groups(system), Some(true));
+        assert_eq!(parse_elevation_groups("unexpected output"), None);
+
+        assert!(should_auto_elevate(
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            Some(false)
+        ));
+        assert!(!should_auto_elevate(
+            false,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            Some(false)
+        ));
+        assert!(!should_auto_elevate(
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            Some(false)
+        ));
+        assert!(!should_auto_elevate(
+            true,
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            Some(false)
+        ));
+        assert!(!should_auto_elevate(
+            true,
+            true,
+            false,
+            true,
+            false,
+            false,
+            false,
+            Some(false)
+        ));
+        assert!(!should_auto_elevate(
+            true,
+            true,
+            false,
+            false,
+            true,
+            false,
+            false,
+            Some(false)
+        ));
+        assert!(!should_auto_elevate(
+            true,
+            true,
+            false,
+            false,
+            false,
+            true,
+            false,
+            Some(false)
+        ));
+        assert!(!should_auto_elevate(
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            true,
+            Some(false)
+        ));
+        assert!(!should_auto_elevate(
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            Some(true)
+        ));
+        assert!(!should_auto_elevate(
+            true, true, false, false, false, false, false, None
+        ));
     }
 }

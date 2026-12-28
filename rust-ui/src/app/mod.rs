@@ -22,6 +22,7 @@ mod speedtest;
 mod test_input;
 #[cfg(test)]
 mod tests;
+mod tray_popup;
 #[cfg(test)]
 mod tests_tray {
     use super::*;
@@ -167,7 +168,7 @@ use crate::{
     i18n::{self, Lang},
     journal::Journal,
     model::{Entry, Id, Level, Start},
-    platform::{self, Action, MenuState, Shell},
+    platform::{self, Action, MenuState, Shell, TrayEvent},
     preferences::{Options, Preferences},
     search::{Filter, ProfileIndex},
     state::{Effect, Phase, Purpose, Store},
@@ -224,9 +225,33 @@ pub fn run() -> eframe::Result {
         println!("{}", crate::preferences::USAGE);
         return Ok(());
     }
-    let mut options = Options::parse(args).map_err(|msg| eframe::Error::AppCreation(msg.into()))?;
+    let mut options =
+        Options::parse(args.clone()).map_err(|msg| eframe::Error::AppCreation(msg.into()))?;
     options.resolve_bundled_core();
     let prefs = Preferences::load(options.file().as_deref()).unwrap_or_default();
+    if platform::should_auto_elevate(
+        cfg!(windows),
+        prefs.prefer_admin,
+        options.elevated_attempt,
+        options.backend.demo(),
+        options.no_tray,
+        options.no_save,
+        options.preview.is_some(),
+        platform::is_elevated(),
+    ) {
+        if platform::relaunch_elevated(&args) {
+            return Ok(());
+        }
+        options.elevated_attempt = true;
+    } else if cfg!(windows)
+        && prefs.prefer_admin
+        && !options.backend.demo()
+        && !options.no_tray
+        && !options.no_save
+        && options.preview.is_none()
+    {
+        options.elevated_attempt = true;
+    }
     let initial_png = app_icon::resolve_png(prefs.app_icon, None, options.config_dir().as_deref());
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(window_title(
@@ -357,7 +382,7 @@ struct App {
     applied: StyleKey,
     viewport_theme: Option<egui::SystemTheme>,
     shell: Shell,
-    tray_cache: platform::TrayCache,
+    tray_popup: tray_popup::TrayPopup,
     files: Files,
     file_origin: u64,
     clipboard: Clipboard,
@@ -496,7 +521,7 @@ impl App {
             custom_rev: 0,
             theme_watcher,
             shell,
-            tray_cache: Default::default(),
+            tray_popup: Default::default(),
             files: Files::default(),
             file_origin: 0,
             clipboard: Clipboard::default(),
@@ -572,7 +597,7 @@ impl App {
                 self.prefs.route = self.store.link.desired.route_id;
             }
             self.store = Store::default();
-            self.tray_cache = Default::default();
+            self.tray_popup.close();
             self.catalog = catalog::Catalog::default();
             self.routing = routing::Routing::default();
             self.route_view = None;
@@ -931,23 +956,13 @@ impl App {
             self.apply_theme_now(ctx);
         }
         let link = &self.store.link;
-        let cap = &self.store.capabilities;
         if !self.shell.available() {
             return;
         }
         self.shell.sync(MenuState {
-            profiles: self.tray_cache.snapshot(&self.store, self.prefs.lang),
             lang: self.prefs.lang,
             demo: self.backend.demo(),
             phase: link.phase,
-            recovery_pending: link.runtime.recovery_pending,
-            has_profile: link.current().is_some(),
-            proxy: link.desired.system_proxy,
-            tun: link.desired.tun,
-            dns: link.desired.system_dns,
-            can_proxy: cap.system_proxy && self.store.settings.mixed_enabled,
-            can_tun: cap.privileged,
-            can_dns: cap.system_dns,
         });
     }
 
@@ -1484,8 +1499,21 @@ impl App {
                 self.close(ctx);
             }
         }
-        while let Some(action) = self.shell.poll() {
-            self.action(ctx, action);
+        while let Some(event) = self.shell.poll_event() {
+            match event {
+                TrayEvent::Action(action) => {
+                    self.tray_popup.close();
+                    self.action(ctx, action);
+                }
+                TrayEvent::Popup(anchor) => {
+                    if self.dialog.is_some() || self.quit_requested {
+                        self.tray_popup.close();
+                        self.show_window(ctx);
+                    } else {
+                        self.tray_popup.toggle(anchor);
+                    }
+                }
+            }
         }
         self.pump(ctx);
         if self.exiting {
@@ -1530,6 +1558,7 @@ impl App {
             self.modal(ctx);
             self.toast(ctx);
         }
+        self.show_tray_popup(ctx);
         if let Some(mut preview) = self.preview.take() {
             preview.step(self, ctx);
             self.preview = Some(preview);

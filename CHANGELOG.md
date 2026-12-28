@@ -2,6 +2,15 @@
 
 All notable changes to **Vaelis** are documented in this file.
 
+## [0.3.2] — 2026-12-28
+
+### Added
+- **Pre-Window UAC Auto-Elevation (Windows):** checks the current token mandatory level via `whoami /groups` (zero `unsafe`) and prompts UAC via `RunAs` before creating the main window or spawning `vaelis-core` when **Request administrator access on startup (for TUN)** is enabled (`prefer_admin` now defaults to `true`, honoring explicit `false`). Skipped safely for `--mock`, `--empty`, `--preview-dir`, `--no-tray`, `--no-save`, and `--elevated-attempt`; declining UAC opens Vaelis normally in non-elevated `Proxy` mode.
+- **Custom Theme-Matched System Tray Popup:** replaced the raw Win32 context menu with a frameless, always-on-top **Vaelis** popup card anchored to the tray icon (DPI-, zoom-, taskbar-edge-, and multi-monitor-aware) featuring the studio logo, live status pill, active/selected server card with offline full-color PNG flags and category icons, quick **`Proxy` / `TUN` / `DNS`** toggle tiles, unique non-archived **Favorites** and **Recent** lists, quick actions (**Switch server…**, **Route**, **Exception**), and footer controls (**Open Vaelis**, **Settings**, **Restart core**, **Quit**).
+
+### Fixed
+- **Elevated Relaunch Argument Quoting:** preserved spaces in forwarded `--core` / `--engine-dir` / `--data-dir` paths when passing `-ArgumentList` to PowerShell `Start-Process -Verb RunAs`.
+
 ## [0.3.1] — 2026-12-28
 
 ### Added

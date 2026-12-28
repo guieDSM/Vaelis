@@ -495,6 +495,13 @@ impl App {
                     ),
                     &mut prefs.prefer_admin,
                 );
+                c::caption(
+            ui,
+            l.t(
+                "Запрос UAC показывается до открытия окна. Без прав администратора доступен режим «Прокси», а TUN отключён.",
+                "Prompts UAC before the window opens. Without admin access, Proxy mode works while TUN stays disabled.",
+            ),
+        );
             }
             c::rule(ui);
             ui.add_enabled_ui(prefs.remember_selection, |ui| {
