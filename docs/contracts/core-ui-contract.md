@@ -125,7 +125,8 @@ cargo run --locked -p throne-ipc --features schema --example schema -- --check .
 | `history` | `from, subject, until` | `history` | До 16 384 корзин одного субъекта. Диапазон от from включительно до until исключительно. |
 | `traffic` | `from, limit, offset, scope, until` | `traffic` | Сводка по apps или profiles за тот же полуоткрытый диапазон, с has_more. |
 | `reset_traffic` | `profile_id` | `ok` | Сбрасывает накопленные байты и историю одного профиля. |
-| `test` | `ids, kind, url?` | `job` | Пакет tcp, url, download, upload или exit_ip. Для tcp URL запрещён, для url можно взять test_url, для остальных обязателен HTTPS URL. |
+| `test` | `ids, kind, url?` | `job` | Пакет tcp, url, download, upload или exit_ip. Для tcp URL запрещён, для url/download/upload используются встроенные адреса или test_url, для exit_ip обязателен HTTPS URL. |
+| `speed_compare` | `include_direct, profile_id, url?` | `job` | Сравнение скорости без VPN (привязка к физическому интерфейсу) и через выбранный профиль в одном задании. |
 | `cancel` | `job_id` | `ok` | Запрашивает отмену по job_id. Окончательный результат приходит в finished. |
 | `selector` | — | `selection` | Участники, измерения и выбор активного автоселектора. |
 | `selector_plan` | `profile_id` | `selector_plan` | План отбора с причинами исключения до запуска движка. |
@@ -161,6 +162,7 @@ cargo run --locked -p throne-ipc --features schema --example schema -- --check .
 | log | log | Локализует message и code. Поля at и level задают время и уровень. Сообщения started, stopped, engine_failure, recovery, refresh, rule_set, probe, storage, monitoring, capture не содержат вывода движков. |
 | stats | stats | При работающем движке и включённой статистике показывает очередной Stats примерно раз в секунду. Скорость равна delta × 1000 / elapsed_ms при ненулевой длительности. |
 | jobs | test | Обновляет строку профиля по result.profile_id. У отдельного теста своя ошибка в result.error. |
+| jobs | speed | Передаёт замер фазы `direct` или `vpn` (`SpeedSample`: задержка, скорость загрузки/отдачи, объём и ошибка) во время `speed_compare`. |
 | jobs | finished | Завершает индикацию по job_id. error содержит причину сбоя задания, changes при обновлении подписки перечисляет изменения. Успешное завершение пакета допускает неудачные отдельные тесты. |
 | jobs | update | Результат проверки обновлений (`UpdateInfo`: текущая/новая версия, наличие SHA-256 и тип пакета). |
 | jobs | update_ready | Проверенный по SHA-256 скачанный пакет обновления (`UpdatePackage`) в приватном каталоге ядра. |

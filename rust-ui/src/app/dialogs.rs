@@ -1,5 +1,26 @@
 use super::*;
 
+fn modal_shell(ctx: &Context, id: egui::Id) -> egui::Modal {
+    let style = ctx.style();
+    let rt = crate::design::themes::ThemeRuntime::get(ctx);
+    let dark = style.visuals.dark_mode;
+    let p = rt.active_palette(dark);
+    let frame = egui::Frame::window(&style)
+        .fill(p.panel)
+        .stroke(Stroke::new(1_f32, p.outline))
+        .shadow(egui::epaint::Shadow {
+            offset: [0, 6],
+            blur: 24,
+            spread: 0,
+            color: p.shadow,
+        })
+        .inner_margin(egui::Margin::symmetric(24, 22))
+        .corner_radius(rt.dialog_radius);
+    egui::Modal::new(id)
+        .frame(frame)
+        .backdrop_color(Color32::from_black_alpha(if dark { 150 } else { 96 }))
+}
+
 pub(super) enum Dialog {
     Server(Box<Picker>),
     Route(Box<Picker>),
@@ -27,6 +48,7 @@ pub(super) enum Dialog {
     Export(Box<transfer::Export>),
     Move(Vec<Id>, Id, bool),
     Test(Vec<Id>, dto::TestKind, String, Option<&'static str>),
+    SpeedTest(Id),
     RouteImport(Box<route_import::RouteImport>),
     Exception(Box<exceptions::Exceptions>),
 }
@@ -110,12 +132,15 @@ impl App {
         self.sync_catalog_context();
         // Keep the previous editor and the outstanding request token intact.
         if self.quit_requested {
-            let result = egui::Modal::new(egui::Id::new("quit")).show(ctx, |ui| {
-                ui.set_width(394.);
+            let result = modal_shell(ctx, egui::Id::new("quit")).show(ctx, |ui| {
+                ui.set_width((ctx.content_rect().width() - 80.).clamp(1., 410.));
                 self.confirm(ui, &Confirm::Quit)
             });
             if result.inner || result.should_close() {
                 self.quit_requested = false;
+                if !result.inner && result.should_close() {
+                    self.restart = None;
+                }
             }
             return;
         }
@@ -132,7 +157,8 @@ impl App {
         let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let asking = self.pause_question.is_some();
         let width: f32 = match &dialog {
-            Dialog::Confirm(_) => 394.,
+            Dialog::Confirm(_) => 410.,
+            Dialog::SpeedTest(_) => 580.,
             _ => 492.,
         };
         let compact = ctx.content_rect().height() < 600.;
@@ -144,86 +170,71 @@ impl App {
             100.
         };
         let limits = ctx.content_rect().size() - vec2(104., vertical_margin);
-        let style = ctx.style();
         let rt = crate::design::themes::ThemeRuntime::get(ctx);
-        let frame = egui::Frame::window(&style)
-            .inner_margin(if compact {
-                egui::Margin::symmetric(22, 15)
-            } else {
-                egui::Margin::same(22)
-            })
-            .corner_radius(rt.dialog_radius);
         let id = egui::Id::new(("dialog", key));
-        let area = egui::Modal::default_area(id).default_size(vec2(width + 44., limits.y + 44.));
-        let out = egui::Modal::new(id)
-            .area(area)
-            .frame(frame)
-            .backdrop_color(Color32::from_black_alpha(if style.visuals.dark_mode {
-                119
-            } else {
-                57
-            }))
-            .show(ctx, |ui| {
-                let width = width.min(limits.x);
-                ui.set_width(width);
-                ui.set_max_height(limits.y);
-                if compact {
-                    ui.spacing_mut().item_spacing.y = rt.item_gap[1] * 0.75;
-                }
-                let mut close = false;
-                let busy = self.waiting.is_some();
-                let pending = busy && !matches!(dialog, Dialog::Fetch);
-                ScrollArea::vertical()
-                    .id_salt(("body", key))
-                    .auto_shrink([false, true])
-                    .max_height(
-                        (ui.available_height()
-                            - if busy {
-                                ui.spacing().interact_size.y + ui.spacing().item_spacing.y
-                            } else {
-                                0.
-                            }
-                            - if self.dialog_issue.is_some() {
-                                2. * ui.text_style_height(&egui::TextStyle::Body)
-                                    + ui.spacing().item_spacing.y
-                            } else {
-                                0.
-                            })
-                        .max(80.),
-                    )
+        let area = egui::Modal::default_area(id)
+            .default_size(vec2(width.min(limits.x) + 50., limits.y + 46.));
+        let out = modal_shell(ctx, id).area(area).show(ctx, |ui| {
+            let width = width.min(limits.x);
+            ui.set_width(width);
+            ui.set_max_height(limits.y);
+            if compact {
+                ui.spacing_mut().item_spacing.y = rt.item_gap[1] * 0.75;
+            }
+            let mut close = false;
+            let busy = self.waiting.is_some();
+            let pending = busy && !matches!(dialog, Dialog::Fetch);
+            ScrollArea::vertical()
+                .id_salt(("body", key))
+                .auto_shrink([false, true])
+                .max_height(
+                    (ui.available_height()
+                        - if busy {
+                            ui.spacing().interact_size.y + ui.spacing().item_spacing.y
+                        } else {
+                            0.
+                        }
+                        - if self.dialog_issue.is_some() {
+                            2. * ui.text_style_height(&egui::TextStyle::Body)
+                                + ui.spacing().item_spacing.y
+                        } else {
+                            0.
+                        })
+                    .max(80.),
+                )
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add_enabled_ui(!pending, |ui| {
+                        close = if asking {
+                            self.confirm_pause(ui, &dialog)
+                        } else {
+                            self.dialog_body(ui, &mut dialog, busy)
+                        };
+                    });
+                });
+            if let Some(issue) = self.dialog_issue {
+                let p = Palette::get(ui);
+                ui.add_space(6.);
+                egui::Frame::new()
+                    .fill(p.panel)
+                    .corner_radius(rt.radius)
+                    .inner_margin(egui::Margin::symmetric(10, 7))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.add_enabled_ui(!pending, |ui| {
-                            close = if asking {
-                                self.confirm_pause(ui, &dialog)
-                            } else {
-                                self.dialog_body(ui, &mut dialog, busy)
-                            };
+                        ui.horizontal(|ui| {
+                            c::glyph(ui, icon::WARNING_CIRCLE, 16., p.error);
+                            ui.add(
+                                egui::Label::new(RichText::new(l.error(issue)).color(p.error))
+                                    .wrap(),
+                            );
                         });
                     });
-                if let Some(issue) = self.dialog_issue {
-                    let p = Palette::get(ui);
-                    ui.add_space(6.);
-                    egui::Frame::new()
-                        .fill(p.panel)
-                        .corner_radius(rt.radius)
-                        .inner_margin(egui::Margin::symmetric(10, 7))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                c::glyph(ui, icon::WARNING_CIRCLE, 16., p.error);
-                                ui.add(
-                                    egui::Label::new(RichText::new(l.error(issue)).color(p.error))
-                                        .wrap(),
-                                );
-                            });
-                        });
-                }
-                if busy {
-                    c::caption(ui, l.t("Ожидание ответа ядра…", "Waiting for core…"));
-                }
-                close
-            });
+            }
+            if busy {
+                c::caption(ui, l.t("Ожидание ответа ядра…", "Waiting for core…"));
+            }
+            close
+        });
         if self.dialog_id != key {
             return;
         }
@@ -313,6 +324,7 @@ impl App {
             Dialog::Test(ids, kind, url_input, url_error) => {
                 self.test_editor(ui, ids, kind, url_input, url_error)
             }
+            Dialog::SpeedTest(id) => self.speedtest_dialog(ui, *id),
             Dialog::RouteImport(form) => self.route_import_editor(ui, form),
             Dialog::Exception(form) => self.exception_editor(ui, form),
         }
@@ -349,7 +361,11 @@ impl App {
                 l.t("Переподключить", "Reconnect"),
             ),
             Confirm::Quit => (
-                l.t("Выйти из Vaelis?", "Quit Vaelis?"),
+                match self.restart {
+                    Some(Restart::Core) => l.t("Перезапустить ядро?", "Restart core?"),
+                    Some(Restart::App) => l.t("Перезапустить Vaelis?", "Restart Vaelis?"),
+                    None => l.t("Выйти из Vaelis?", "Quit Vaelis?"),
+                },
                 {
                     let mut text = Vec::new();
                     if self.store.link.running() && !self.backend.demo() {
@@ -363,7 +379,11 @@ impl App {
                     }
                     text.join(" ")
                 },
-                l.t("Выйти", "Quit"),
+                if self.restart.is_some() {
+                    l.t("Перезапустить", "Restart")
+                } else {
+                    l.t("Выйти", "Quit")
+                },
             ),
             Confirm::DeleteProfiles(ids) => (
                 l.t("Удалить профили?", "Delete profiles?"),
@@ -414,7 +434,7 @@ impl App {
                 l.t("Сбросить счётчики трафика?", "Reset traffic counters?"),
                 self.store
                     .profile(*id)
-                    .map(|p| p.name.clone())
+                    .map(|p| p.label(l).short_label)
                     .unwrap_or_default(),
                 l.t("Сбросить", "Reset"),
             ),
@@ -449,6 +469,7 @@ impl App {
             ),
         };
         c::section(ui, title);
+        ui.add_space(8.);
         c::secondary(ui, body);
         if let Confirm::Restart(plan) = action
             && let Some(profile) = self.store.profile(plan.profile_id)
@@ -510,7 +531,12 @@ impl App {
                 }
                 true
             }
-            Decision::Cancel => true,
+            Decision::Cancel => {
+                if matches!(action, Confirm::Quit) {
+                    self.restart = None;
+                }
+                true
+            }
             _ => false,
         }
     }
@@ -821,10 +847,12 @@ impl App {
 }
 
 pub(super) fn dialog_header(ui: &mut Ui, l: Lang, title: &str) -> bool {
-    c::line(ui, 32., |ui| {
+    let close = c::line(ui, 32., |ui| {
         c::section(ui, title);
         c::trailing(ui, |ui| c::tool(ui, icon::X, l.close()).clicked())
-    })
+    });
+    ui.add_space(8.);
+    close
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -841,9 +869,10 @@ pub(super) fn dialog_buttons(
     enabled: bool,
     danger: bool,
 ) -> Decision {
-    ui.add_space(10.);
+    ui.add_space(20.);
     c::line(ui, 32., |ui| {
         c::trailing(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 10.;
             let mut action = Decision::None;
             ui.add_enabled_ui(enabled, |ui| {
                 if c::button(

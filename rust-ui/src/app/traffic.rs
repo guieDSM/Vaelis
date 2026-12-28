@@ -117,7 +117,8 @@ fn subject_name(store: &Store, subject: &Subject, l: Lang) -> String {
             store
                 .profile(*id)
                 .filter(|p| p.id == *id)
-                .map(|p| p.name.as_str()),
+                .map(|p| p.label(l).short_label)
+                .as_deref(),
             l,
         ),
         Subject::App(app) => app.rsplit(['\\', '/']).next().unwrap_or(app).to_owned(),

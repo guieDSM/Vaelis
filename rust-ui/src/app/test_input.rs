@@ -3,13 +3,21 @@ use crate::{
     i18n::Lang,
 };
 
-/// An omitted URL for URL latency delegates to the core setting.
+pub(super) fn custom_label(l: Lang) -> &'static str {
+    l.t(
+        "Свой HTTPS URL (необязательно)",
+        "Custom HTTPS URL (optional)",
+    )
+}
+
+/// An omitted URL delegates latency and transfer endpoints to the core.
 pub(crate) fn validate_url(
     kind: TestKind,
     input: Option<&str>,
     lang: Lang,
 ) -> Result<Option<Secret>, &'static str> {
     match (kind, input) {
+        (TestKind::Download | TestKind::Upload, None | Some("")) => Ok(None),
         (TestKind::Tcp | TestKind::Url, None) => Ok(None),
         (TestKind::Tcp, Some(_)) => Err(lang.t(
             "Для TCP-проверки URL не используется.",
@@ -42,13 +50,9 @@ pub(crate) fn endpoint_hint(kind: TestKind, lang: Lang) -> Option<&'static str> 
             "Сервис получит внешний IP профиля и должен вернуть JSON с полем ip и необязательным полем country_code.",
             "The service receives the profile’s exit IP and must return JSON with ip and optional country_code.",
         ),
-        TestKind::Download => lang.t(
-            "Укажите HTTPS URL файла, доступного по GET.",
-            "Enter the HTTPS URL of a file available via GET.",
-        ),
-        TestKind::Upload => lang.t(
-            "Укажите HTTPS URL сервиса, принимающего POST с двоичными данными.",
-            "Enter the HTTPS URL of a service that accepts a POST with binary data.",
+        TestKind::Download | TestKind::Upload => lang.t(
+            "По умолчанию: Cloudflare Speed Test (можно оставить пустым)",
+            "Default: Cloudflare Speed Test (leave blank to use it)",
         ),
     })
 }
@@ -76,8 +80,12 @@ mod tests {
             assert!(validate_url(TestKind::Tcp, Some(url), lang).is_err());
             assert!(validate_url(TestKind::Tcp, Some(""), lang).is_err());
             assert!(validate_url(TestKind::Url, None, lang).unwrap().is_none());
-            for kind in [TestKind::ExitIp, TestKind::Download, TestKind::Upload] {
-                assert!(validate_url(kind, None, lang).is_err());
+            assert!(validate_url(TestKind::ExitIp, None, lang).is_err());
+            for kind in [TestKind::Download, TestKind::Upload] {
+                for input in [None, Some("")] {
+                    assert!(matches!(validate_url(kind, input, lang), Ok(None)));
+                }
+                assert!(endpoint_hint(kind, lang).is_some_and(|s| s.contains("Cloudflare")));
             }
             for kind in [
                 TestKind::Url,
@@ -88,13 +96,15 @@ mod tests {
                 assert_eq!(validate_url(kind, Some(url), lang).unwrap().unwrap().0, url);
                 assert!(validate_url(kind, Some("http://probe.test/"), lang).is_err());
                 assert!(validate_url(kind, Some("https://probe.test/ "), lang).is_err());
-                assert!(validate_url(kind, Some(""), lang).is_err());
+                if matches!(kind, TestKind::Url | TestKind::ExitIp) {
+                    assert!(validate_url(kind, Some(""), lang).is_err());
+                }
                 assert!(endpoint_hint(kind, lang).is_some());
             }
         }
         assert_ne!(
-            validate_url(TestKind::Upload, None, Lang::Ru).err(),
-            validate_url(TestKind::Upload, None, Lang::En).err(),
+            validate_url(TestKind::ExitIp, None, Lang::Ru).err(),
+            validate_url(TestKind::ExitIp, None, Lang::En).err(),
         );
     }
 

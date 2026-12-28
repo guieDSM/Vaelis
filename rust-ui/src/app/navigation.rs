@@ -162,11 +162,51 @@ impl App {
             r.on_hover_text(label);
         }
     }
+    pub(super) fn application_controls(&mut self, ui: &mut Ui, menu: bool) {
+        let l = self.prefs.lang;
+        let ready = self.store.link.ready() || self.store.link.phase == Phase::Offline;
+        let mut selected = None;
+        for (target, label) in [
+            (Restart::Core, l.t("Перезапустить ядро", "Restart core")),
+            (Restart::App, l.t("Перезапустить Vaelis", "Restart Vaelis")),
+        ] {
+            let enabled = ready && (target == Restart::Core || self.can_relaunch);
+            if ui
+                .add_enabled_ui(enabled, |ui| c::quiet(ui, label))
+                .inner
+                .clicked()
+            {
+                selected = Some(target);
+            }
+        }
+        if menu {
+            c::rule(ui);
+            if c::quiet(ui, l.settings()).clicked() {
+                ui.close();
+                self.go(Page::Settings);
+            }
+        }
+        if c::quiet(ui, l.t("Выйти", "Quit")).clicked() || selected.is_some() {
+            if menu {
+                ui.close();
+            }
+            if self.store.link.phase != Phase::Closing {
+                self.restart = selected;
+                self.close(ui.ctx());
+            }
+        }
+    }
+
     fn rail(&mut self, ui: &mut Ui, compact: bool) {
         let p = Palette::get(ui);
         let l = self.prefs.lang;
         ui.spacing_mut().item_spacing.y = 3.;
-        let (top, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.), Sense::hover());
+        let (top, brand) = ui.allocate_exact_size(vec2(ui.available_width(), 40.), Sense::click());
+        let brand = brand.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if brand.hovered() {
+            ui.painter().rect_filled(top, 8., p.hovered);
+        }
+        egui::Popup::menu(&brand).show(|ui| self.application_controls(ui, true));
         let logo = pos2(
             if compact {
                 top.center().x
@@ -188,6 +228,15 @@ impl App {
                 "Vaelis",
                 medium(18.),
                 p.text,
+            );
+        }
+        if !compact {
+            ui.painter().text(
+                top.right_center() - vec2(14., 0.),
+                Align2::CENTER_CENTER,
+                icon::CARET_DOWN,
+                icon_font(14.),
+                p.subtle,
             );
         }
         ui.add_space(18.);
@@ -344,7 +393,7 @@ impl App {
                         l.t("Нажмите, чтобы включить", "Click to enable")
                     };
                     r.on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(tip)
+                         .on_hover_text(format!("{} · {tip}", if symbol == icon::DESKTOP { l.proxy() } else { label }))
                         .clicked()
                 };
                 if ui
@@ -367,7 +416,7 @@ impl App {
                 }
                 if ui
                     .add_enabled_ui(can_proxy, |ui| {
-                        quick_mode(ui, icon::DESKTOP, l.proxy(), plan.system_proxy, false)
+                        quick_mode(ui, icon::DESKTOP, l.t("Прокси", "Proxy"), plan.system_proxy, false)
                     })
                     .inner
                 {
@@ -566,6 +615,7 @@ impl App {
                 return;
             }
             ctx.request_repaint_after(remaining);
+            let max_w = (ctx.content_rect().width() - 48.).clamp(220., 520.);
             egui::Area::new(egui::Id::new("notice"))
                 .order(egui::Order::Tooltip)
                 .anchor(Align2::CENTER_BOTTOM, vec2(0., -18.))
@@ -573,11 +623,28 @@ impl App {
                 .show(ctx, |ui| {
                     let p = Palette::get(ui);
                     egui::Frame::new()
-                        .fill(p.text)
+                        .fill(p.panel)
+                        .stroke(Stroke::new(1_f32, p.outline))
+                        .shadow(egui::epaint::Shadow {
+                            offset: [0, 3],
+                            blur: 12,
+                            spread: 0,
+                            color: p.shadow,
+                        })
                         .corner_radius(10)
-                        .inner_margin(egui::Margin::symmetric(16, 9))
+                        .inner_margin(egui::Margin::symmetric(14, 9))
                         .show(ui, |ui| {
-                            ui.label(RichText::new(text).color(p.canvas));
+                            ui.set_max_width(max_w);
+                            let font = medium(size::BODY);
+                            let fits = ui
+                                .painter()
+                                .layout_no_wrap(text.clone(), font.clone(), p.text)
+                                .size()
+                                .x
+                                <= max_w;
+                            let label =
+                                egui::Label::new(RichText::new(text).font(font).color(p.text));
+                            ui.add(if fits { label.extend() } else { label.wrap() });
                         });
                 });
         }

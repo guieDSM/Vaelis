@@ -319,13 +319,14 @@ impl App {
                     ),
                 );
             }
+            let labels: Vec<_> = self
+                .store
+                .profiles
+                .iter()
+                .map(|p| (Some(p.id), p.label(l).short_label))
+                .collect();
             let mut choices = vec![(None, l.t("Без профиля", "None"))];
-            choices.extend(
-                self.store
-                    .profiles
-                    .iter()
-                    .map(|p| (Some(p.id), p.name.as_str())),
-            );
+            choices.extend(labels.iter().map(|(id, name)| (*id, name.as_str())));
             ui.columns(2, |cols| {
                 c::field_label(&mut cols[0], l.t("Входной профиль", "Front profile"));
                 let w = cols[0].available_width();
@@ -476,7 +477,11 @@ impl App {
         if *kind != Tcp {
             let changed = c::field(
                 ui,
-                l.t("HTTPS URL проверки", "Test HTTPS URL"),
+                if matches!(*kind, Download | Upload) {
+                    test_input::custom_label(l)
+                } else {
+                    l.t("HTTPS URL проверки", "Test HTTPS URL")
+                },
                 url_input,
                 "https://...",
                 false,

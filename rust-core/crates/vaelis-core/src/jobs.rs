@@ -34,6 +34,36 @@ enum Fetched {
     Route(Box<Route>),
 }
 
+struct SpeedJob {
+    id: u64,
+    profile: Id,
+    cancel: Flag,
+    samples: std::sync::mpsc::Receiver<SpeedSample>,
+    worker: JoinHandle<Result<()>>,
+}
+
+fn compare(
+    include_direct: bool,
+    cancel: &AtomicBool,
+    mut measure: impl FnMut(SpeedPhase) -> SpeedSample,
+    mut emit: impl FnMut(SpeedSample),
+) -> Result<()> {
+    for phase in [SpeedPhase::Direct, SpeedPhase::Vpn] {
+        if phase == SpeedPhase::Direct && !include_direct {
+            continue;
+        }
+        if cancel.load(Ordering::Acquire) {
+            return Err(Error::Cancelled);
+        }
+        let sample = measure(phase);
+        if cancel.load(Ordering::Acquire) {
+            return Err(Error::Cancelled);
+        }
+        emit(sample);
+    }
+    Ok(())
+}
+
 struct Batch {
     route: Option<vaelis_engine::ProbeRoute>,
     id: u64,
@@ -74,6 +104,7 @@ pub(crate) struct Jobs {
     downloads: Vec<Fetch>,
     install: Option<Install>,
     tests: Option<Batch>,
+    speed: Option<SpeedJob>,
     sweep: Option<Sweep>,
     update_check: Option<UpdateCheckJob>,
     update_download: Option<UpdateDownloadJob>,
@@ -99,7 +130,10 @@ impl Jobs {
         Ok(self.next)
     }
     pub fn busy(&self) -> bool {
-        self.tests.is_some() || self.download_count() != 0 || self.sweep.is_some()
+        self.speed.is_some()
+            || self.tests.is_some()
+            || self.download_count() != 0
+            || self.sweep.is_some()
     }
 
     pub fn has_pending(&self) -> bool {
@@ -142,6 +176,9 @@ impl Jobs {
     }
 
     pub fn protect_tests(&self, protected: &mut HashSet<Id>) {
+        if let Some(job) = &self.speed {
+            protected.insert(job.profile);
+        }
         if let Some(t) = &self.tests {
             protected.extend(t.queue.iter().copied());
             protected.extend(t.running.iter().map(|(id, _)| *id));
@@ -179,6 +216,12 @@ impl Jobs {
                     .as_ref()
                     .filter(|t| t.id == id)
                     .map(|t| &t.cancel)
+            })
+            .or_else(|| {
+                self.speed
+                    .as_ref()
+                    .filter(|s| s.id == id)
+                    .map(|s| &s.cancel)
             })
             .or_else(|| {
                 self.tests
@@ -267,7 +310,7 @@ impl Jobs {
         members: &[Id],
         complete: bool,
     ) -> Result<u64> {
-        if self.sweep.is_some() || self.tests.is_some() {
+        if self.speed.is_some() || self.sweep.is_some() || self.tests.is_some() {
             return Err(Error::Busy);
         }
         let id = self.id()?;
@@ -363,6 +406,70 @@ impl Jobs {
         last_error.map_or(Ok(()), Err)
     }
 
+    pub fn speed(
+        &mut self,
+        db: &Store,
+        engines: &Engines,
+        profile: Id,
+        include_direct: bool,
+        url: Option<Secret>,
+        settings: &Settings,
+    ) -> Result<u64> {
+        if self.speed.is_some() || self.tests.is_some() || self.sweep.is_some() {
+            return Err(Error::Busy);
+        }
+        if profile < 0 {
+            return Err(Error::InvalidInput);
+        }
+        let mut vpn = Some(prepare_probe(
+            db,
+            profile,
+            TestKind::Download,
+            url.as_ref(),
+            settings,
+        )?);
+        let id = self.id()?;
+        let engines = engines.clone();
+        let direct = settings.dns.direct.clone();
+        let cancel = Flag::default();
+        let flag = cancel.clone();
+        let (tx, samples) = std::sync::mpsc::channel();
+        let worker = Builder::new()
+            .name("speed".into())
+            .spawn(move || {
+                compare(
+                    include_direct,
+                    &flag,
+                    |phase| {
+                        let plan = if phase == SpeedPhase::Vpn {
+                            vpn.take()
+                        } else {
+                            None
+                        };
+                        vaelis_engine::ProbePlan::speed(
+                            plan,
+                            &engines,
+                            &direct,
+                            url.as_ref(),
+                            &flag,
+                        )
+                    },
+                    |sample| {
+                        let _ = tx.send(sample);
+                    },
+                )
+            })
+            .map_err(|_| Error::Unavailable)?;
+        self.speed = Some(SpeedJob {
+            id,
+            profile,
+            cancel,
+            samples,
+            worker,
+        });
+        Ok(id)
+    }
+
     pub fn test(
         &mut self,
         ids: Vec<Id>,
@@ -370,7 +477,7 @@ impl Jobs {
         url: Option<Secret>,
         settings: &Settings,
     ) -> Result<u64> {
-        if self.tests.is_some() || self.sweep.is_some() {
+        if self.speed.is_some() || self.tests.is_some() || self.sweep.is_some() {
             return Err(Error::Busy);
         }
         if ids.is_empty() || ids.len() > MAX_PROFILES {
@@ -381,7 +488,7 @@ impl Jobs {
             return Err(Error::InvalidInput);
         }
         match (&url, kind) {
-            (None, TestKind::Tcp | TestKind::Url) => (),
+            (None, TestKind::Tcp | TestKind::Url | TestKind::Download | TestKind::Upload) => (),
             (Some(_), TestKind::Tcp) => return Err(Error::InvalidInput),
             (Some(u), _) => {
                 remote_url(&u.0)?;
@@ -413,6 +520,26 @@ impl Jobs {
         tun_active: bool,
     ) -> Vec<Event> {
         let mut events = Vec::new();
+        if let Some(job) = &self.speed {
+            let done = job.worker.is_finished();
+            events.extend(job.samples.try_iter().map(|sample| Event::Speed {
+                job_id: job.id,
+                sample,
+            }));
+            if done && let Some(job) = self.speed.take() {
+                let result = job.worker.join().unwrap_or(Err(Error::Internal));
+                let error = if job.cancel.load(Ordering::Acquire) {
+                    Some(Error::Cancelled)
+                } else {
+                    result.err()
+                };
+                events.push(Event::Finished {
+                    job_id: job.id,
+                    error,
+                    changes: None,
+                });
+            }
+        }
         if self
             .install
             .as_ref()
@@ -603,6 +730,10 @@ impl Jobs {
         if let Some(job) = self.update_download.take() {
             job.cancel.store(true, Ordering::Release);
         }
+        if let Some(job) = self.speed.take() {
+            job.cancel.store(true, Ordering::Release);
+            let _ = job.worker.join();
+        }
         self.stop_recheck();
         if let Some(sweep) = self.sweep.take() {
             let _ = sweep.worker.join();
@@ -714,6 +845,56 @@ impl Batch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speed_order_and_cancel() {
+        for direct in [true, false] {
+            let mut phases = vec![];
+            compare(
+                direct,
+                &AtomicBool::new(false),
+                |phase| SpeedSample {
+                    phase,
+                    error: Some(Error::Network),
+                    ..Default::default()
+                },
+                |sample| phases.push(sample.phase),
+            )
+            .unwrap();
+            assert_eq!(
+                phases,
+                if direct {
+                    vec![SpeedPhase::Direct, SpeedPhase::Vpn]
+                } else {
+                    vec![SpeedPhase::Vpn]
+                }
+            );
+        }
+        let cancel = AtomicBool::new(false);
+        assert_eq!(
+            compare(
+                true,
+                &cancel,
+                |phase| {
+                    assert_eq!(phase, SpeedPhase::Direct);
+                    SpeedSample::default()
+                },
+                |_| cancel.store(true, Ordering::Release)
+            ),
+            Err(Error::Cancelled)
+        );
+        for kind in [TestKind::Download, TestKind::Upload] {
+            assert!(
+                Jobs::default()
+                    .test(vec![1], kind, None, &Settings::default())
+                    .is_ok()
+            );
+        }
+        assert_eq!(
+            Jobs::default().test(vec![1], TestKind::ExitIp, None, &Settings::default()),
+            Err(Error::InvalidUrl)
+        );
+    }
 
     #[test]
     fn url_tests_keep_profiles_with_legacy_cleanup_enabled() {

@@ -270,6 +270,25 @@ impl App {
                         }
                     }
                 }
+                if tab == Dns {
+                    let mut enabled = self.current_plan().system_dns;
+                    c::surface(ui, |ui| {
+                        c::line(ui, 38., |ui| {
+                            ui.label(l.system_dns());
+                            home::mode_info(ui, Action::Dns, l);
+                            c::trailing(ui, |ui| {
+                                let available = self.store.ready_settings && self.store.link.ready()
+                                    && !self.store.link.runtime.recovery_pending && self.store.capabilities.system_dns;
+                                ui.add_enabled_ui(available, |ui| {
+                                    if c::toggle(ui, l.system_dns(), &mut enabled).changed() {
+                                        self.action(ui.ctx(), Action::Dns);
+                                    }
+                                });
+                            });
+                        });
+                        c::caption(ui, l.t("Направлять DNS-запросы Windows через Vaelis. Переключатель действует сразу.", "Route Windows DNS queries through Vaelis. This switch applies immediately."));
+                    });
+                }
                 match self.settings.tab {
                     General => self.general(ui),
                     Appearance => self.appearance_settings(ui),
@@ -635,6 +654,10 @@ impl App {
             crate::updater::open_release_page(&url);
         }
 
+        header(ui, l.t("Приложение", "Application"));
+        c::surface(ui, |ui| {
+            ui.horizontal_wrapped(|ui| self.application_controls(ui, false));
+        });
         if self.backend.demo() {
             ui.add_space(6.);
             c::caption(ui, l.demo_detail());
@@ -917,7 +940,7 @@ pub(super) fn dns_hint(l: Lang) -> &'static str {
 fn dns(ui: &mut Ui, dns: &mut dto::Dns, l: Lang) {
     use dto::DnsStrategy::*;
     header(ui, l.t("Серверы DNS", "DNS servers"));
-    c::caption(ui, dns_hint(l));
+
     c::surface(ui, |ui| {
         c::input(
             ui,

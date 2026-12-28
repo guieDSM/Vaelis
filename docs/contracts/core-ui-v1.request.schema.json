@@ -1120,6 +1120,38 @@
         {
           "type": "object",
           "properties": {
+            "include_direct": {
+              "type": "boolean"
+            },
+            "op": {
+              "type": "string",
+              "const": "speed_compare"
+            },
+            "profile_id": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "url": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "profile_id",
+            "include_direct"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
             "ids": {
               "type": "array",
               "items": {

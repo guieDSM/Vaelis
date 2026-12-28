@@ -426,6 +426,18 @@ impl Service {
                 self.db.reset_traffic(profile_id)?;
                 self.changed(Reply::Ok)
             }
+            C::SpeedCompare {
+                profile_id,
+                include_direct,
+                url,
+            } => Ok(Reply::Job(self.jobs.speed(
+                &self.db,
+                &self.engines,
+                profile_id,
+                include_direct,
+                url,
+                &self.settings,
+            )?)),
             C::Test { ids, kind, url } => Ok(Reply::Job(self.jobs.test(
                 ids,
                 kind,

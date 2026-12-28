@@ -307,6 +307,10 @@ fn millis(start: Instant) -> u32 {
     u32::try_from(start.elapsed().as_millis()).unwrap_or(u32::MAX)
 }
 
+pub const SPEED_DOWNLOAD: &str = "https://speed.cloudflare.com/__down?bytes=16000000";
+pub const SPEED_UPLOAD: &str = "https://speed.cloudflare.com/__up";
+pub const SPEED_LATENCY: &str = "https://speed.cloudflare.com/__down?bytes=0";
+
 const DOWNLOAD_LIMIT: u64 = 32 * 1024 * 1024;
 const UPLOAD_BYTES: usize = 1024 * 1024;
 const EXIT_IP_LIMIT: usize = 16 * 1024;
@@ -363,7 +367,17 @@ pub fn probe(
         .https_only(true)
         .build()
         .new_agent();
-    let start = Instant::now();
+    measure(&agent, id, kind, url.as_str(), cancel)
+}
+
+fn measure(
+    agent: &Agent,
+    id: Id,
+    kind: TestKind,
+    url: &str,
+    cancel: &AtomicBool,
+) -> Result<TestResult> {
+    let mut start = Instant::now();
     let mut result = TestResult {
         profile_id: id,
         ..TestResult::default()
@@ -372,7 +386,7 @@ pub fn probe(
     let response = if upload_bytes > 0 {
         let payload = vec![0u8; upload_bytes];
         let response = agent
-            .post(url.as_str())
+            .post(url)
             .header("Content-Type", "application/octet-stream")
             .send(&payload[..])
             .map_err(map_error)?;
@@ -380,7 +394,7 @@ pub fn probe(
         response
     } else {
         agent
-            .get(url.as_str())
+            .get(url)
             .header("Accept-Encoding", "identity")
             .call()
             .map_err(map_error)?
@@ -400,6 +414,7 @@ pub fn probe(
             result.country = country;
         }
         TestKind::Download => {
+            start = Instant::now();
             let mut stream = response.into_body().into_reader().take(download_limit);
             let mut buf = [0; 16384];
             loop {
@@ -428,6 +443,50 @@ pub fn probe(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speed_loopback_counts_body_and_post() {
+        use std::io::{BufRead, BufReader, Write};
+        for kind in [TestKind::Download, TestKind::Upload] {
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let url = format!("http://{}/", listener.local_addr().unwrap());
+            let server = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut reader = BufReader::new(&socket);
+                let mut line = String::new();
+                while !line.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                }
+                if kind == TestKind::Upload {
+                    assert!(line.starts_with("POST "));
+                    let mut data = vec![1; UPLOAD_BYTES];
+                    reader.read_exact(&mut data).unwrap();
+                    assert!(data.iter().all(|&b| b == 0));
+                    socket
+                        .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
+                        .unwrap();
+                } else {
+                    socket
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4096\r\n\r\n")
+                        .unwrap();
+                    std::thread::sleep(Duration::from_millis(25));
+                    socket.write_all(&[1; 4096]).unwrap();
+                }
+            });
+            let agent = config(Duration::from_secs(4)).build().new_agent();
+            let result = measure(&agent, 1, kind, &url, &AtomicBool::new(false)).unwrap();
+            server.join().unwrap();
+            if kind == TestKind::Download {
+                assert_eq!(result.bytes.down, 4096);
+            } else {
+                assert_eq!(result.bytes.up, UPLOAD_BYTES as u64);
+            }
+            assert!(result.elapsed_ms > 0);
+        }
+    }
 
     #[test]
     fn synthetic_answers_never_reach_the_physical_socket() {

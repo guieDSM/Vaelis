@@ -18,6 +18,7 @@ mod rule_editor;
 mod rule_sets;
 mod selector;
 mod settings;
+mod speedtest;
 mod test_input;
 #[cfg(test)]
 mod tests;
@@ -334,7 +335,15 @@ fn take_startup(pending: &mut Option<Id>, store: &Store) -> Option<Id> {
     .then_some(id)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Restart {
+    Core,
+    App,
+}
+
 struct App {
+    restart: Option<Restart>,
+    can_relaunch: bool,
     picker: app_picker::Picker,
     startup: Option<Id>,
     backend: Backend,
@@ -373,6 +382,7 @@ struct App {
     log: Journal,
     activity: activity::Activity,
     settings: settings::SettingsView,
+    speed_ui: speedtest::Comparison,
     catalog: catalog::Catalog,
     capturing: Option<String>,
     route_view: Option<(Id, Box<dto::Route>)>,
@@ -463,6 +473,11 @@ impl App {
             || options_no_save
             || options.preview.is_some();
         let mut app = Self {
+            restart: None,
+            can_relaunch: !cfg!(test)
+                && !options_no_save
+                && !options.backend.demo()
+                && options.preview.is_none(),
             picker: Default::default(),
             startup,
             backend: options.backend,
@@ -473,6 +488,7 @@ impl App {
             log: Journal::new(prefs.log_limit),
             activity: activity::Activity::default(),
             settings,
+            speed_ui: Default::default(),
             catalog: catalog::Catalog::default(),
             prefs,
             prefs_path,
@@ -944,6 +960,27 @@ impl App {
         while let Some(effect) = self.store.effects.pop_front() {
             match effect {
                 Effect::End => {
+                    match self.restart.take() {
+                        Some(Restart::Core) => {
+                            self.store.link.phase = Phase::Offline;
+                            self.reconnect(ctx);
+                            return;
+                        }
+                        Some(Restart::App) => {
+                            self.persist();
+                            let args: Vec<_> = std::env::args_os().skip(1).collect();
+                            if !self.can_relaunch || !platform::relaunch_self(&args) {
+                                self.store.link.phase = Phase::Offline;
+                                self.reconnect(ctx);
+                                self.flash(self.prefs.lang.t(
+                                    "Не удалось перезапустить Vaelis",
+                                    "Could not restart Vaelis",
+                                ));
+                                return;
+                            }
+                        }
+                        None => {}
+                    }
                     self.exiting = true;
                     ctx.send_viewport_cmd(Window::Close);
                 }
@@ -986,7 +1023,11 @@ impl App {
                 Effect::Changed => self.invalidate_route(),
             }
         }
+        self.send_speed_cancel();
         if self.store.link.phase == Phase::Offline {
+            if !self.quit_requested {
+                self.restart = None;
+            }
             self.client = None;
             self.activity.traffic.request = None;
             self.waiting = None;
@@ -1451,6 +1492,7 @@ impl App {
             return;
         }
         self.file_events(ctx);
+        self.send_speed_cancel();
         if self.hidden.get() {
             self.mask_secrets();
             self.cancel_theme_editor(ctx);

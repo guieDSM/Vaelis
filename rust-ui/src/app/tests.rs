@@ -810,18 +810,22 @@ fn startup_only_once_for_saved_active_server() {
 }
 
 #[test]
-fn speed_test_uses_current_server_and_waits_for_confirmation() {
+fn speed_test_compares_current_server_in_one_click() {
     let mut w = WindowTest::new("--mock");
-    let id = w.app.store.link.current().unwrap();
+    let id = w.app.store.link.current();
     w.click("Speed test");
-    w.text("Speed test — download speed");
+    w.until(|app| !app.store.speed.running && app.store.speed.vpn.is_some());
+    assert_eq!(w.app.store.speed.profile_id, id);
+    assert!(w.app.store.speed.include_direct);
+    w.text("184.5 Mbps");
+    w.text("141.2 Mbps");
+    w.text("77% of direct speed · +36 ms");
+    w.app.store.speed.vpn = None;
+    w.click("Run again");
+    w.until(|app| !app.store.speed.running && app.store.speed.vpn.is_some());
     w.app.prefs.lang = Lang::Ru;
-    w.text("Спидтест — скорость загрузки");
-    assert!(
-        matches!(&w.app.dialog,Some(Dialog::Test(ids,dto::TestKind::Download,..)) if ids==&[id])
-    );
-    assert!(!w.app.store.pending(Purpose::Test));
-    assert!(w.app.store.jobs.is_empty());
+    w.text("141.2 Мбит/с");
+    w.text("77% скорости канала · +36 мс");
 }
 
 #[test]
@@ -856,4 +860,142 @@ fn live_ping_is_visible_before_catalog_refresh() {
     assert_eq!(w.app.store.profile(7).unwrap().latency, old);
     w.click("Cancel");
     assert!(w.app.store.series.as_ref().unwrap().cancelled);
+}
+
+#[test]
+fn notice_stays_on_one_line() {
+    let mut w = WindowTest::new("--mock");
+    let message = "Установлена актуальная версия Vaelis";
+    for size in [vec2(1016., 704.), vec2(720., 520.)] {
+        w.size = size;
+        w.app.flash(message);
+        w.text(message);
+        let output = w.frame(vec![]);
+        assert!(output.shapes.iter().any(|item| matches!(&item.shape, egui::Shape::Text(t)
+            if t.galley.text() == message && t.galley.rows.len()==1 && t.galley.size().x>180. && t.galley.size().y+20.<52.)));
+    }
+}
+
+#[test]
+fn diagnostics_render_atlas_and_category_without_raw_emoji() {
+    let mut w = WindowTest::new("--mock");
+    w.size = vec2(1016., 704.);
+    w.app.open_tests();
+    let mut captions = Vec::new();
+    for (profile, (name, code)) in std::sync::Arc::make_mut(&mut w.app.store.profiles)
+        .iter_mut()
+        .zip([
+            ("🇪🇺 🤖 AI", "EU"),
+            ("🇩🇪 ⚡️ ULTRA", "DE"),
+            ("🇫🇷 ⚡️ ULTRA → [2]", "FR"),
+            ("🤖 AI", ""),
+        ])
+    {
+        profile.name = name.into();
+        profile.country.clear();
+        profile.host = format!("probe-{}.test", profile.id);
+        captions.push(profile.endpoint());
+        if !code.is_empty() {
+            assert!(crate::design::flags::lookup(code).is_some());
+        }
+        w.app.store.test_results.insert(
+            profile.id,
+            dto::TestResult {
+                profile_id: profile.id,
+                latency_ms: Some(32),
+                ..Default::default()
+            },
+        );
+    }
+    assert_eq!(captions.len(), 4);
+    for density in Density::ALL {
+        for scale in [85, 100, 130] {
+            w.app.prefs.density = density;
+            w.app.prefs.font_scale = scale;
+            w.frame(vec![]);
+            let output = w.frame(vec![]);
+            let mut flags = 0;
+            let mut ai = false;
+            let mut endpoints = 0;
+            for item in output.shapes {
+                match item.shape {
+                    egui::Shape::Mesh(mesh) if mesh.calc_bounds().size() == vec2(20., 14.) => {
+                        flags += 1
+                    }
+                    egui::Shape::Text(t) => {
+                        let text = t.galley.text();
+                        assert!(!text.contains(['🇪', '🇩', '🇫', '🤖', '⚡', '️']), "{text}");
+                        ai |= text
+                            == crate::design::category_icons::icon_glyph(
+                                crate::server_label::CategoryIcon::Ai,
+                            );
+                        if captions.iter().any(|s| s == text) {
+                            endpoints += 1;
+                            assert!(t.pos.y + t.galley.size().y <= item.clip_rect.bottom() + 1.);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(endpoints, 4);
+            assert_eq!(flags, 3);
+            assert!(ai);
+        }
+    }
+}
+
+#[test]
+fn application_menu_restarts_mock_core_without_exiting_or_spawning() {
+    let mut w = WindowTest::new("--mock");
+    assert!(!w.app.can_relaunch);
+    w.click("Vaelis");
+    w.click("Restart core");
+    w.until(|app| app.store.link.ready() && app.restart.is_none() && app.store.ready_settings);
+    assert!(!w.app.exiting);
+}
+
+#[test]
+fn home_modes_and_dns_settings_have_separate_help() {
+    let mut w = WindowTest::new("--mock");
+    w.size = vec2(1016., 704.);
+    for l in [Lang::En, Lang::Ru] {
+        w.app.prefs.lang = l;
+        w.app.go(Page::Home);
+        w.text(l.proxy());
+        w.text(l.t("Прокси", "Proxy"));
+        let output = w.frame(vec![]);
+        assert!(
+            !output
+                .shapes
+                .iter()
+                .any(|item| matches!(&item.shape,egui::Shape::Text(t)
+            if t.galley.text()==l.system_dns() || t.galley.text().contains("127.0.0.1:")))
+        );
+        w.click(icon::INFO);
+        w.frame(vec![]);
+        assert!(
+            w.frame(vec![])
+                .shapes
+                .iter()
+                .any(|item| matches!(&item.shape,egui::Shape::Text(t)
+            if t.galley.text().contains("Discord")))
+        );
+        egui::Popup::close_all(&w.ctx);
+        w.app.go(Page::Settings);
+        w.app.settings.tab = settings::Section::Dns;
+        w.text(l.system_dns());
+        w.click(icon::INFO);
+        w.text(settings::dns_hint(l));
+        egui::Popup::close_all(&w.ctx);
+    }
+}
+
+#[test]
+fn cancelling_restart_keeps_the_session_and_clears_the_request() {
+    let mut w = WindowTest::new("--mock");
+    w.app.restart = Some(Restart::Core);
+    w.app.quit_requested = true;
+    w.text("Restart core?");
+    w.click("Cancel");
+    assert!(w.app.restart.is_none() && !w.app.quit_requested && w.app.store.link.ready());
 }

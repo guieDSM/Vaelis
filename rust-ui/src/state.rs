@@ -134,6 +134,7 @@ pub enum Purpose {
     History,
     Selection,
     Test,
+    SpeedCompare,
     Refresh,
     Cancel,
     EditProfile(Id, bool),
@@ -200,6 +201,16 @@ pub struct Series {
     pub cancelled: bool,
     pub started: i64,
 }
+#[derive(Clone, Default)]
+pub struct SpeedState {
+    pub job: Option<u64>,
+    pub profile_id: Option<Id>,
+    pub include_direct: bool,
+    pub running: bool,
+    pub direct: Option<SpeedSample>,
+    pub vpn: Option<SpeedSample>,
+    pub error: Option<Issue>,
+}
 #[derive(Default)]
 pub struct Store {
     pub link: Link,
@@ -210,7 +221,9 @@ pub struct Store {
     positions: HashMap<Id, usize>,
     pub recent_profile_ids: Vec<Id>,
     pub series: Option<Series>,
+    pub speed: SpeedState,
     pending_test: Option<(u64, TestKind, BTreeSet<Id>)>,
+    pending_speed: Option<(u64, Id, bool)>,
     test_tail: VecDeque<Command>,
     continuing: Option<u64>,
     pub favorites: BTreeSet<Id>,
@@ -281,6 +294,20 @@ impl Store {
 
     pub fn queue(&mut self, mut command: Command, purpose: Purpose) -> u64 {
         self.id += 1;
+        if let Command::SpeedCompare {
+            profile_id,
+            include_direct,
+            ..
+        } = &command
+        {
+            self.pending_speed = Some((self.id, *profile_id, *include_direct));
+            self.speed = SpeedState {
+                profile_id: Some(*profile_id),
+                include_direct: *include_direct,
+                running: true,
+                ..Default::default()
+            };
+        }
         if let Command::Test { kind, ids, url } = &mut command {
             self.test_tail.clear();
             self.continuing = None;
@@ -527,6 +554,12 @@ impl Store {
         self.queue.clear();
         self.jobs.clear();
         self.series = None;
+        self.pending_speed = None;
+        if self.speed.running {
+            self.speed.job = None;
+            self.speed.running = false;
+            self.speed.error = Some(issue);
+        }
         self.pending_test = None;
         self.test_tail.clear();
         self.continuing = None;
@@ -628,6 +661,13 @@ impl Store {
                     Event::Finished { job_id, error, .. } => {
                         let silent = self.silent_jobs.remove(job_id);
                         self.jobs.remove(job_id);
+                        if self.speed.job == Some(*job_id) {
+                            self.speed.job = None;
+                            self.speed.running = false;
+                            if let Some(error) = error {
+                                self.speed.error = Some((*error).into());
+                            }
+                        }
                         if let Some(s) = self
                             .series
                             .as_mut()
@@ -660,6 +700,12 @@ impl Store {
                                 self.last_code = Some(*error);
                                 self.issue = Some((*error).into());
                             }
+                        }
+                    }
+                    Event::Speed { job_id, sample } if self.speed.job == Some(*job_id) => {
+                        match sample.phase {
+                            SpeedPhase::Direct => self.speed.direct = Some(sample.clone()),
+                            SpeedPhase::Vpn => self.speed.vpn = Some(sample.clone()),
                         }
                     }
                     Event::Test { result, job_id }
@@ -711,6 +757,12 @@ impl Store {
                     return Ok(());
                 }
                 match purpose {
+                    Purpose::SpeedCompare => {
+                        self.pending_speed = None;
+                        self.speed.running = false;
+                        self.speed.job = None;
+                        self.speed.error = Some(issue);
+                    }
                     Purpose::Test => {
                         self.test_tail.clear();
                         self.pending_test = None;
@@ -917,6 +969,18 @@ impl Store {
                     self.connections = std::mem::take(&mut self.staged_connections);
                     self.connection_version += 1;
                 }
+            }
+            (Purpose::SpeedCompare, Reply::Job(job)) => {
+                let (_, profile_id, include_direct) = self
+                    .pending_speed
+                    .take()
+                    .filter(|(token, ..)| *token == id)
+                    .ok_or(Issue::Protocol)?;
+                self.speed.job = Some(job);
+                self.speed.profile_id = Some(profile_id);
+                self.speed.include_direct = include_direct;
+                self.speed.running = true;
+                self.jobs.insert(job);
             }
             (Purpose::Test, Reply::Job(job)) => {
                 let (_, kind, targets) = self

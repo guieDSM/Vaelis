@@ -32,14 +32,6 @@ impl App {
             .and_then(|id| self.store.route(id))
             .map(|r| r.name.clone())
             .unwrap_or_else(|| l.t("По умолчанию", "Default").into());
-        let local = match phase {
-            Phase::Online => link.runtime.mixed_port,
-            Phase::Idle if self.store.settings.mixed_enabled => {
-                Some(self.store.settings.mixed_port)
-            }
-            _ => None,
-        }
-        .filter(|port| *port != 0);
         let exit = current
             .and_then(|profile| self.store.test_results.get(&profile.id))
             .filter(|result| result.error.is_none())
@@ -65,9 +57,6 @@ impl App {
                 .into(),
             Phase::Idle if !self.store.settings.mixed_enabled => l
                 .t("Локальный прокси выключен", "Local proxy disabled")
-                .into(),
-            Phase::Idle if local.is_none() => l
-                .t("Порт назначится при запуске", "Port assigned on start")
                 .into(),
             Phase::Offline => l
                 .t("Состояние сети неизвестно", "Network status unknown")
@@ -205,28 +194,11 @@ impl App {
                                 && c::plain(ui, l.t("Спидтест", "Speed test"), icon::PULSE)
                                     .clicked()
                             {
-                                self.show(Dialog::Test(
-                                    vec![id],
-                                    dto::TestKind::Download,
-                                    String::new(),
-                                    None,
-                                ));
+                                self.start_speedtest(id, true);
+                                self.show(Dialog::SpeedTest(id));
                             }
                             if let Some((_, latency, _)) = &server {
                                 c::caption(ui, latency);
-                            }
-                            if let Some(port) = local {
-                                let address = format!("127.0.0.1:{port}");
-                                if ui
-                                    .link(format!(
-                                        "{} · {address}",
-                                        l.t("Локальный прокси", "Local proxy")
-                                    ))
-                                    .on_hover_text(l.t("Скопировать адрес", "Copy address"))
-                                    .clicked()
-                                {
-                                    ui.ctx().copy_text(address);
-                                }
                             }
                         });
                         if let Some(address) = &exit {
@@ -270,13 +242,6 @@ impl App {
                                 "Route traffic through a virtual network interface",
                             ),
                         ),
-                        (
-                            Action::Dns,
-                            icon::TREE_STRUCTURE,
-                            modes.system_dns,
-                            caps.system_dns,
-                            settings::dns_hint(l),
-                        ),
                     ];
                     c::surface(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 1.;
@@ -292,6 +257,7 @@ impl App {
                                 ui.add_space(2.);
                                 ui.label(RichText::new(action.label(l)).size(size::LABEL))
                                     .on_hover_text(hint);
+                                mode_info(ui, action, l);
                                 c::trailing(ui, |ui| {
                                     ui.add_enabled_ui(enabled, |ui| {
                                         if c::toggle(ui, action.label(l), &mut on)
@@ -427,7 +393,7 @@ impl App {
                         target = Some(crate::search::Filter {
                             group: Some(profile.group),
                             favorites: true,
-                            text: profile.name.clone(),
+                            text: profile.label(l).short_label,
                             ..Default::default()
                         });
                     }
@@ -672,6 +638,35 @@ fn mask_exit(address: &str) -> String {
         Ok(std::net::IpAddr::V6(ip)) => format!("{:x}:…", ip.segments()[0]),
         Err(_) => "•••".into(),
     }
+}
+
+pub(super) fn mode_info(ui: &mut Ui, action: Action, l: Lang) {
+    let description = match action {
+        Action::Tun => l.t(
+            "Vaelis направляет системный трафик через виртуальный адаптер. Это работает и для игр, Discord, Telegram и приложений без настроек прокси. Можно задать правила для отдельных приложений и процессов. Нужны права администратора.",
+            "Vaelis routes system traffic through a virtual adapter, including games, Discord, Telegram and apps without proxy settings. You can set rules for individual apps and processes. Requires administrator access."),
+        Action::Proxy => l.t(
+            "Через Vaelis идут запросы браузеров и приложений, которые используют настройки прокси Windows. Этот режим требует меньше ресурсов и работает без прав администратора. Игры и многие программы подключаются напрямую.",
+            "Only browsers and apps that follow Windows proxy settings use Vaelis. This lightweight mode needs no administrator access. Games and many desktop apps connect directly."),
+        Action::Dns => settings::dns_hint(l),
+        _ => return,
+    };
+    let button = c::tool(ui, icon::INFO, l.t("Как это работает", "How it works"));
+    let p = Palette::get(ui);
+    egui::Popup::from_toggle_button_response(&button)
+        .frame(
+            egui::Frame::popup(ui.style())
+                .fill(p.panel)
+                .stroke(Stroke::new(1_f32, p.outline))
+                .corner_radius(10)
+                .inner_margin(16),
+        )
+        .show(|ui| {
+            ui.set_width((ui.ctx().content_rect().width() - 64.).clamp(200., 340.));
+            c::section(ui, action.label(l));
+            ui.add_space(4.);
+            ui.add(egui::Label::new(description).wrap());
+        });
 }
 
 #[cfg(test)]

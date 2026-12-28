@@ -58,6 +58,13 @@ pub(crate) fn logo_rgba(_variant: LogoVariant, png: &[u8]) -> image::RgbaImage {
     }
 }
 
+pub(crate) fn relaunch_self(args: &[std::ffi::OsString]) -> bool {
+    !cfg!(test)
+        && std::env::current_exe()
+            .and_then(|exe| std::process::Command::new(exe).args(args).spawn())
+            .is_ok()
+}
+
 #[cfg(windows)]
 pub(crate) fn relaunch_elevated(args: &[std::ffi::OsString]) -> bool {
     use std::os::windows::process::CommandExt;

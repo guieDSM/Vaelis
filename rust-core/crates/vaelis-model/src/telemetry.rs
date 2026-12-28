@@ -122,6 +122,29 @@ pub struct Bucket {
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpeedPhase {
+    #[default]
+    Direct,
+    Vpn,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpeedSample {
+    pub phase: SpeedPhase,
+    pub latency_ms: Option<u32>,
+    pub download_bps: Option<u64>,
+    pub upload_bps: Option<u64>,
+    pub download_bytes: u64,
+    pub upload_bytes: u64,
+    pub elapsed_ms: u64,
+    pub error: Option<Error>,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TestKind {

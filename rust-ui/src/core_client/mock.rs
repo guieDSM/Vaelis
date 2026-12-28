@@ -928,6 +928,49 @@ impl Peer {
                 from,
                 until,
             } => Reply::History(self.data.history(&subject, from, until)),
+            SpeedCompare {
+                profile_id,
+                include_direct,
+                url,
+            } => {
+                if profile_id < 0 {
+                    return Err(Error::InvalidInput);
+                }
+                if let Some(url) = url.as_ref() {
+                    remote_url(&url.0)?;
+                }
+                let job_id = self.job + 1;
+                if include_direct {
+                    self.events.push(Event::Speed {
+                        job_id,
+                        sample: SpeedSample {
+                            phase: SpeedPhase::Direct,
+                            latency_ms: Some(22),
+                            download_bps: Some(184_500_000),
+                            upload_bps: Some(92_300_000),
+                            download_bytes: 16_000_000,
+                            upload_bytes: 1_048_576,
+                            elapsed_ms: 920,
+                            error: None,
+                        },
+                    });
+                }
+                self.events.push(Event::Speed {
+                    job_id,
+                    sample: SpeedSample {
+                        phase: SpeedPhase::Vpn,
+                        latency_ms: Some(58),
+                        download_bps: Some(141_200_000),
+                        upload_bps: Some(74_800_000),
+                        download_bytes: 16_000_000,
+                        upload_bytes: 1_048_576,
+                        elapsed_ms: 1180,
+                        error: None,
+                    },
+                });
+                self.log(Log::Probe);
+                self.finish(None)
+            }
             Test { ids, kind, url } => {
                 if ids.is_empty() || ids.len() > MAX_PROFILES {
                     return Err(Error::LimitExceeded);
@@ -937,7 +980,10 @@ impl Peer {
                     return Err(Error::InvalidInput);
                 }
                 match (kind, url.as_ref()) {
-                    (TestKind::Tcp | TestKind::Url, None) => {}
+                    (
+                        TestKind::Tcp | TestKind::Url | TestKind::Download | TestKind::Upload,
+                        None,
+                    ) => {}
                     (TestKind::Tcp, Some(_)) => return Err(Error::InvalidInput),
                     (_, Some(url)) => {
                         remote_url(&url.0)?;
@@ -1140,6 +1186,9 @@ mod tests {
         assert!(run(&mut peer, TestKind::Tcp, None).is_ok());
         assert!(run(&mut peer, TestKind::Url, None).is_ok());
         assert!(run(&mut peer, TestKind::Url, url).is_ok());
+        for kind in [TestKind::Download, TestKind::Upload] {
+            assert!(run(&mut peer, kind, None).is_ok());
+        }
         let previous_latency = peer.data.latency.clone();
         let event_count = peer.events.len();
         let job = peer.job;
@@ -1147,9 +1196,10 @@ mod tests {
             run(&mut peer, TestKind::Tcp, url),
             Err(Error::InvalidInput)
         ));
-        for kind in [TestKind::ExitIp, TestKind::Download, TestKind::Upload] {
-            assert!(matches!(run(&mut peer, kind, None), Err(Error::InvalidUrl)));
-        }
+        assert!(matches!(
+            run(&mut peer, TestKind::ExitIp, None),
+            Err(Error::InvalidUrl)
+        ));
         for kind in [
             TestKind::Url,
             TestKind::ExitIp,

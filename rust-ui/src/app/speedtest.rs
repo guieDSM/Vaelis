@@ -1,0 +1,383 @@
+//! Presentation state for one comparison. The caller owns job IDs and cancellation.
+use super::*;
+use crate::server_label::ServerLabel;
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    #[default]
+    Direct,
+    Vpn,
+}
+
+#[derive(Default, Clone)]
+pub struct Sample {
+    /// Decimal bits per second. Missing measurements are distinct from zero.
+    pub download_bps: Option<u64>,
+    pub upload_bps: Option<u64>,
+    pub latency_ms: Option<u32>,
+    pub error: Option<Issue>,
+}
+
+pub enum Intent {
+    Start(Option<dto::Secret>),
+    Cancel,
+}
+
+#[derive(Default)]
+pub struct Comparison {
+    pub direct: Sample,
+    pub vpn: Sample,
+    pub running: Option<Phase>,
+    url: String,
+    cancel_pending: bool,
+}
+
+pub(super) fn speed(bps: Option<u64>, l: Lang) -> String {
+    bps.map_or_else(
+        || "—".into(),
+        |v| format!("{:.1} {}", v as f64 / 1_000_000., l.t("Мбит/с", "Mbps")),
+    )
+}
+
+fn fraction(value: Option<u64>, peer: Option<u64>) -> f32 {
+    let v = value.unwrap_or_default();
+    v as f32 / v.max(peer.unwrap_or_default()).max(1) as f32
+}
+
+fn summary(direct: &Sample, vpn: &Sample, l: Lang) -> String {
+    let mut parts = Vec::new();
+    if let (Some(base), Some(rate)) = (direct.download_bps, vpn.download_bps)
+        && base > 0
+    {
+        parts.push(format!(
+            "{:.0}% {}",
+            100. * rate as f64 / base as f64,
+            l.t("скорости канала", "of direct speed")
+        ));
+    }
+    if let (Some(a), Some(b)) = (direct.latency_ms, vpn.latency_ms) {
+        parts.push(format!(
+            "{:+} {}",
+            i64::from(b) - i64::from(a),
+            l.t("мс", "ms")
+        ));
+    }
+    parts.join(" · ")
+}
+
+fn metrics(ui: &mut Ui, l: Lang, sample: &Sample, peer: &Sample, color: Color32) {
+    let p = Palette::get(ui);
+    let ping = sample.latency_ms.map(u64::from);
+    for (i, (label, value, other)) in [
+        (
+            l.t("Скачивание", "Download"),
+            sample.download_bps,
+            peer.download_bps,
+        ),
+        (l.t("Отдача", "Upload"), sample.upload_bps, peer.upload_bps),
+        (l.t("Пинг", "Ping"), ping, peer.latency_ms.map(u64::from)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = if i == 2 {
+            value.map_or_else(|| "—".into(), |ms| format!("{ms} {}", l.t("мс", "ms")))
+        } else {
+            speed(value, l)
+        };
+        ui.add_space(6.);
+        c::caption(ui, label);
+        ui.label(
+            RichText::new(text)
+                .font(medium(19.))
+                .color(if value.is_some() { p.text } else { p.subtle }),
+        );
+        let fill = ui.ctx().animate_value_with_time(
+            ui.id().with(("metric", i)),
+            fraction(value, other),
+            0.32,
+        );
+        let (track, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.), Sense::hover());
+        ui.painter().rect_filled(track, 3., p.outline);
+        if fill > 0. {
+            let mut bar = track;
+            bar.set_width(track.width() * fill);
+            ui.painter().rect_filled(bar, 3., color);
+        }
+    }
+    if let Some(error) = sample.error {
+        ui.colored_label(p.error, l.error(error));
+    }
+}
+
+impl Comparison {
+    pub fn begin(&mut self) {
+        self.cancel_pending = false;
+        self.direct = Sample::default();
+        self.vpn = Sample::default();
+        self.running = Some(Phase::Direct);
+    }
+
+    /// Accept a completed leg. Keep partial results visible on cancellation or failure.
+    pub fn record(&mut self, phase: Phase, sample: Sample) {
+        match phase {
+            Phase::Direct => {
+                self.direct = sample;
+                self.running = Some(Phase::Vpn);
+            }
+            Phase::Vpn => {
+                self.vpn = sample;
+                self.running = None;
+            }
+        }
+    }
+
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        l: Lang,
+        server: &ServerLabel,
+        high_contrast: bool,
+    ) -> Option<Intent> {
+        let p = Palette::get(ui);
+        let rt = ThemeRuntime::get(ui.ctx());
+        let cards = |index: usize, ui: &mut Ui| {
+            let direct = index == 0;
+            let (sample, peer, color, title) = if direct {
+                (
+                    &self.direct,
+                    &self.vpn,
+                    p.positive,
+                    l.t("Без VPN", "Without VPN"),
+                )
+            } else {
+                (&self.vpn, &self.direct, p.tint, l.t("С VPN", "With VPN"))
+            };
+            ui.push_id(index, |ui| {
+                c::surface(ui, |ui| {
+                    ui.label(
+                        RichText::new(title)
+                            .color(color)
+                            .font(medium(rt.label_size)),
+                    );
+                    ui.allocate_ui_with_layout(
+                        vec2(
+                            ui.available_width(),
+                            if high_contrast {
+                                rt.server_height(true)
+                            } else {
+                                rt.control
+                            },
+                        ),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            if direct {
+                                c::line(ui, rt.control, |ui| {
+                                    c::glyph(ui, icon::DESKTOP, 18., p.subtle);
+                                    c::caption(ui, l.t("Напрямую", "Direct connection"));
+                                });
+                            } else {
+                                c::server_identity(ui, server, l, None, high_contrast);
+                            }
+                        },
+                    );
+                    metrics(ui, l, sample, peer, color);
+                })
+            });
+        };
+        if ui.available_width() >= 410. {
+            ui.columns(2, |cols| {
+                for (index, col) in cols.iter_mut().enumerate() {
+                    cards(index, col);
+                }
+            });
+        } else {
+            cards(0, ui);
+            cards(1, ui);
+        }
+        ui.add_space(8.);
+        let badge = summary(&self.direct, &self.vpn, l);
+        if !badge.is_empty() {
+            egui::Frame::new()
+                .fill(p.selected)
+                .corner_radius(8)
+                .inner_margin(8)
+                .show(ui, |ui| {
+                    ui.label(RichText::new(badge).color(p.tint).strong());
+                });
+        }
+        if let Some(phase) = self.running {
+            let cancel = ui
+                .horizontal_wrapped(|ui| {
+                    ui.spinner();
+                    ui.label(match phase {
+                        Phase::Direct => l.t("Измерение без VPN…", "Testing without VPN…"),
+                        Phase::Vpn => l.t("Измерение через VPN…", "Testing through VPN…"),
+                    });
+                    c::plain(ui, l.cancel(), "").clicked()
+                })
+                .inner;
+            return cancel.then_some(Intent::Cancel);
+        }
+        let kind = dto::TestKind::Download;
+        ui.collapsing(test_input::custom_label(l), |ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.url)
+                    .password(true)
+                    .hint_text("https://…")
+                    .desired_width(f32::INFINITY),
+            );
+            if let Some(hint) = test_input::endpoint_hint(kind, l) {
+                c::caption(ui, hint);
+            }
+        });
+        let url = test_input::validate_url(kind, Some(&self.url), l);
+        if let Err(message) = &url {
+            ui.colored_label(p.error, *message);
+        }
+        if ui
+            .add_enabled_ui(url.is_ok(), |ui| {
+                c::primary(ui, l.t("Запустить заново", "Run again"), icon::PULSE)
+            })
+            .inner
+            .clicked()
+        {
+            return url.ok().map(Intent::Start);
+        }
+        None
+    }
+}
+
+impl From<&dto::SpeedSample> for Sample {
+    fn from(sample: &dto::SpeedSample) -> Self {
+        Self {
+            download_bps: sample.download_bps,
+            upload_bps: sample.upload_bps,
+            latency_ms: sample.latency_ms,
+            error: sample.error.map(Into::into),
+        }
+    }
+}
+
+impl App {
+    pub(super) fn start_speedtest(&mut self, profile_id: Id, include_direct: bool) {
+        if self.store.speed.running {
+            return;
+        }
+        self.speed_ui.url.clear();
+        self.queue_comparison(profile_id, include_direct, None);
+    }
+
+    fn queue_comparison(&mut self, profile_id: Id, include_direct: bool, url: Option<dto::Secret>) {
+        self.speed_ui.begin();
+        self.store.queue(
+            Op::SpeedCompare {
+                profile_id,
+                include_direct,
+                url,
+            },
+            Purpose::SpeedCompare,
+        );
+    }
+
+    pub(super) fn send_speed_cancel(&mut self) {
+        if !self.store.speed.running {
+            self.speed_ui.cancel_pending = false;
+        } else if self.speed_ui.cancel_pending
+            && let Some(job_id) = self.store.speed.job
+        {
+            self.store.queue(Op::Cancel { job_id }, Purpose::Cancel);
+            self.speed_ui.cancel_pending = false;
+        }
+    }
+
+    pub(super) fn speedtest_dialog(&mut self, ui: &mut Ui, id: Id) -> bool {
+        let l = self.prefs.lang;
+        if dialog_header(ui, l, l.t("Спидтест", "Speed test")) {
+            return true;
+        }
+        let state = &self.store.speed;
+        let id = state.profile_id.unwrap_or(id);
+        let Some(profile) = self.store.profile(id) else {
+            c::secondary(ui, l.t("Профиль удалён", "Profile deleted"));
+            return false;
+        };
+        if let Some(sample) = &state.direct {
+            self.speed_ui.record(Phase::Direct, sample.into());
+        }
+        if let Some(sample) = &state.vpn {
+            self.speed_ui.record(Phase::Vpn, sample.into());
+        }
+        self.speed_ui.running =
+            state
+                .running
+                .then_some(if state.include_direct && state.direct.is_none() {
+                    Phase::Direct
+                } else {
+                    Phase::Vpn
+                });
+        if let Some(error) = state.error {
+            ui.colored_label(Palette::get(ui).error, l.error(error));
+        }
+        let intent = ui
+            .add_enabled_ui(self.store.link.ready(), |ui| {
+                self.speed_ui.show(
+                    ui,
+                    l,
+                    &profile.label(l),
+                    c::server_high_contrast(&self.prefs.theme_preset),
+                )
+            })
+            .inner;
+        match intent {
+            Some(Intent::Start(url)) => self.queue_comparison(id, true, url),
+            Some(Intent::Cancel) => self.speed_ui.cancel_pending = true,
+            None => {}
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rates_and_bars_share_a_scale() {
+        assert_eq!(speed(Some(142_500_000), Lang::Ru), "142.5 Мбит/с");
+        assert_eq!(speed(Some(0), Lang::En), "0.0 Mbps");
+        assert_eq!(speed(None, Lang::Ru), "—");
+        assert_eq!(fraction(None, Some(0)), 0.);
+        assert_eq!(fraction(Some(2), Some(8)), 0.25);
+        assert_eq!(fraction(Some(8), Some(2)), 1.);
+    }
+    #[test]
+    fn partial_measurements_survive_and_do_not_divide_by_zero() {
+        let mut view = Comparison::default();
+        view.begin();
+        view.record(
+            Phase::Direct,
+            Sample {
+                download_bps: Some(100),
+                latency_ms: Some(9),
+                ..Default::default()
+            },
+        );
+        assert!(view.running == Some(Phase::Vpn));
+        view.record(
+            Phase::Vpn,
+            Sample {
+                download_bps: Some(78),
+                latency_ms: Some(41),
+                error: Some(Issue::Timeout),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            summary(&view.direct, &view.vpn, Lang::Ru),
+            "78% скорости канала · +32 мс"
+        );
+        view.vpn.download_bps = Some(0);
+        assert_eq!(summary(&view.vpn, &view.direct, Lang::En), "-32 ms");
+        assert!(view.running.is_none());
+    }
+}

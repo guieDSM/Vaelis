@@ -42,6 +42,8 @@ pub fn prepare_probe(
     } else {
         let url = match (url, kind) {
             (Some(s), _) => s.clone(),
+            (None, TestKind::Download) => Secret(vaelis_net::SPEED_DOWNLOAD.into()),
+            (None, TestKind::Upload) => Secret(vaelis_net::SPEED_UPLOAD.into()),
             (None, TestKind::Url) => Secret(settings.test_url.clone()),
             _ => return Err(Error::InvalidUrl),
         };
@@ -179,7 +181,108 @@ fn resolver_plan(dns: serde_json::Value, interface: &str) -> Result<Prepared> {
     })
 }
 
+fn direct_speed(direct: &str) -> Result<(Prepared, MixedAuth)> {
+    let iface = ProbeInterface::current()?;
+    let dns = vaelis_config::probe_dns(direct, || iface.dns_server())?;
+    let mut prepared = resolver_plan(dns, iface.name())?;
+    let port = prepared.reservations.reserve(0)?;
+    let auth = MixedAuth {
+        username: Secret("speed".into()),
+        password: prepared.reservations.secret()?,
+    };
+    let plan = &mut prepared.plan;
+    plan.mixed_port = Some(port);
+    plan.sing["inbounds"] = json!([{"type":"mixed","listen":"127.0.0.1","listen_port":port,
+        "users":[{"username":auth.username.0,"password":auth.password.0}]}]);
+    plan.sing["outbounds"][0]["bind_interface"] = iface.name().into();
+    plan.sing["route"]["default_domain_resolver"] = "dns-direct".into();
+    plan.sing["route"]["rules"] =
+        json!([{"action":"resolve"},{"ip_is_private":true,"action":"reject"}]);
+    Ok((prepared, auth))
+}
+
+fn bps(bytes: u64, ms: u64) -> u64 {
+    bytes.saturating_mul(8000) / ms.max(1)
+}
+
+fn record_speed(sample: &mut SpeedSample, kind: TestKind, result: Result<TestResult>) {
+    match result {
+        Err(e) => {
+            sample.error.get_or_insert(e);
+        }
+        Ok(r) => match kind {
+            TestKind::Url => sample.latency_ms = r.latency_ms,
+            TestKind::Download => {
+                sample.download_bytes = r.bytes.down;
+                sample.download_bps = Some(bps(r.bytes.down, r.elapsed_ms));
+            }
+            TestKind::Upload => {
+                sample.upload_bytes = r.bytes.up;
+                sample.upload_bps = Some(bps(r.bytes.up, r.elapsed_ms));
+            }
+            _ => unreachable!(),
+        },
+    }
+}
+
 impl ProbePlan {
+    pub fn speed(
+        vpn: Option<Self>,
+        engines: &Engines,
+        direct: &str,
+        custom: Option<&Secret>,
+        cancel: &AtomicBool,
+    ) -> SpeedSample {
+        let start = Instant::now();
+        let deadline = start + Duration::from_secs(20);
+        let phase = if vpn.is_some() {
+            SpeedPhase::Vpn
+        } else {
+            SpeedPhase::Direct
+        };
+        let id = vpn.as_ref().map_or(0, |p| p.id);
+        let mut sample = SpeedSample {
+            phase,
+            ..Default::default()
+        };
+        let result = (|| -> Result<()> {
+            remaining(deadline, cancel)?;
+            let (prepared, auth) = match vpn {
+                None => direct_speed(direct)?,
+                Some(plan) => {
+                    let Target::ThroughProxy(mut p, _, auth) = plan.target else {
+                        return Err(Error::Internal);
+                    };
+                    let iface = ProbeInterface::current()?;
+                    bind_config(&mut p.plan, iface.name());
+                    (*p, auth)
+                }
+            };
+            let proxy = engines.start_until(prepared, cancel, Some(deadline))?;
+            let port = proxy.port().ok_or(Error::Internal)?;
+            for (kind, default) in [
+                (TestKind::Url, vaelis_net::SPEED_LATENCY),
+                (TestKind::Download, vaelis_net::SPEED_DOWNLOAD),
+                (TestKind::Upload, vaelis_net::SPEED_UPLOAD),
+            ] {
+                let timeout = remaining(deadline, cancel)?;
+                let auth = auth.clone();
+                let url = custom.map_or(default, |s| s.0.as_str()).to_owned();
+
+                let measured = interruptible(cancel, timeout, move |flag| {
+                    vaelis_net::probe(port, &auth, id, kind, &url, timeout, flag)
+                });
+                record_speed(&mut sample, kind, measured);
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            sample.error = Some(e);
+        }
+        sample.elapsed_ms = start.elapsed().as_millis() as u64;
+        sample
+    }
+
     pub fn on_route(mut self, route: Option<&ProbeRoute>) -> Self {
         if let (Some(iface), Target::ThroughProxy(p, _, _)) = (route, &mut self.target) {
             bind_config(&mut p.plan, iface.interface.name());
@@ -332,6 +435,65 @@ mod tests {
         fn members(&self, _group: Id) -> Result<Vec<ProfileInfo>> {
             Ok(vec![])
         }
+    }
+
+    #[test]
+    fn speed_rates_and_partial_failure() {
+        let mut sample = SpeedSample::default();
+        let mut result = TestResult {
+            elapsed_ms: 250,
+            ..Default::default()
+        };
+        result.bytes.down = 1_000_000;
+        result.bytes.up = 500_000;
+        record_speed(&mut sample, TestKind::Download, Ok(result.clone()));
+        record_speed(&mut sample, TestKind::Upload, Err(Error::Network));
+        assert_eq!(sample.download_bps, Some(32_000_000));
+        assert_eq!(sample.download_bytes, 1_000_000);
+        assert_eq!(sample.upload_bps, None);
+        assert_eq!(sample.error, Some(Error::Network));
+        let mut second = SpeedSample::default();
+        record_speed(&mut second, TestKind::Upload, Ok(result));
+        assert_eq!(second.upload_bps, Some(16_000_000));
+    }
+
+    #[test]
+    fn speed_defaults_and_url_policy() {
+        let db=SingleCatalog{group:Group::default(),profile:vaelis_config::from_value(json!({
+            "type":"socks","tag":"Test","server":"speed.example.test","server_port":443,"version":"5"
+        })).unwrap()};
+        let settings = Settings::default();
+        for (kind, expected) in [
+            (TestKind::Download, vaelis_net::SPEED_DOWNLOAD),
+            (TestKind::Upload, vaelis_net::SPEED_UPLOAD),
+        ] {
+            let plan = prepare_probe(&db, 1, kind, None, &settings).unwrap();
+            let Target::ThroughProxy(_, url, _) = plan.target else {
+                panic!()
+            };
+            assert_eq!(url.0, expected);
+        }
+        for url in [
+            "http://speed.example.test",
+            "https://speed.example.test/a b",
+            "https://me@speed.example.test",
+            "https://10.0.0.1",
+        ] {
+            assert!(matches!(
+                prepare_probe(
+                    &db,
+                    1,
+                    TestKind::Download,
+                    Some(&Secret(url.into())),
+                    &settings
+                ),
+                Err(Error::InvalidUrl)
+            ));
+        }
+        assert!(matches!(
+            prepare_probe(&db, 1, TestKind::ExitIp, None, &settings),
+            Err(Error::InvalidUrl)
+        ));
     }
 
     #[test]

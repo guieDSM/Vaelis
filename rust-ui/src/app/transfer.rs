@@ -247,7 +247,7 @@ impl App {
                         c::clipped(
                             ui,
                             c::column(rect, 0., rect.width() - 122.),
-                            &row.name,
+                            &crate::server_label::parse_server_label(&row.name, l).short_label,
                             medium(size::BODY),
                             p.text,
                             Align::LEFT,

@@ -201,6 +201,11 @@ pub enum Command {
     ResetTraffic {
         profile_id: Id,
     },
+    SpeedCompare {
+        profile_id: Id,
+        include_direct: bool,
+        url: Option<Secret>,
+    },
     Test {
         ids: Vec<Id>,
         kind: TestKind,
@@ -372,6 +377,10 @@ pub enum Event {
         code: Option<Error>,
     },
     Stats(Stats),
+    Speed {
+        job_id: u64,
+        sample: SpeedSample,
+    },
     Test {
         job_id: u64,
         result: TestResult,
@@ -398,7 +407,8 @@ impl Event {
             Self::State(_) => Topic::State,
             Self::Log { .. } => Topic::Log,
             Self::Stats(_) => Topic::Stats,
-            Self::Test { .. }
+            Self::Speed { .. }
+            | Self::Test { .. }
             | Self::Finished { .. }
             | Self::Update { .. }
             | Self::UpdateReady { .. } => Topic::Jobs,

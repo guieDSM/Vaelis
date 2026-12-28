@@ -634,6 +634,38 @@
                   "format": "uint64",
                   "minimum": 0
                 },
+                "sample": {
+                  "$ref": "#/$defs/SpeedSample"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "job_id",
+                "sample"
+              ]
+            },
+            "kind": {
+              "type": "string",
+              "const": "speed"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "data": {
+              "type": "object",
+              "properties": {
+                "job_id": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0
+                },
                 "result": {
                   "$ref": "#/$defs/TestResult"
                 }
@@ -2839,6 +2871,77 @@
         "name",
         "url",
         "route"
+      ]
+    },
+    "SpeedPhase": {
+      "type": "string",
+      "enum": [
+        "direct",
+        "vpn"
+      ]
+    },
+    "SpeedSample": {
+      "type": "object",
+      "properties": {
+        "download_bps": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "download_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "elapsed_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Error"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "latency_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "phase": {
+          "$ref": "#/$defs/SpeedPhase"
+        },
+        "upload_bps": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "upload_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "phase",
+        "download_bytes",
+        "upload_bytes",
+        "elapsed_ms"
       ]
     },
     "Stack": {

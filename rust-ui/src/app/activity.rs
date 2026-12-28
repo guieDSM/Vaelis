@@ -334,55 +334,75 @@ impl App {
         }
         c::secondary(ui, l.profiles(count));
         c::rule(ui);
+        let rt = crate::design::themes::ThemeRuntime::get(ui.ctx());
+        let hc = c::server_high_contrast(&self.prefs.theme_preset);
+        let caption_h = (rt.caption_size * 1.5).ceil();
+        let row_h = rt.server_height(hc) + caption_h;
         ScrollArea::vertical()
             .auto_shrink([false, false])
             .id_salt("tests")
-            .show_rows(ui, layout::ROW, count, |ui, range| {
+            .show_rows(ui, row_h, count, |ui, range| {
                 for n in range {
                     let id = self.activity.results[n];
                     let Some(result) = self.store.test_results.get(&id) else {
                         continue;
                     };
                     let profile = self.store.profile(id);
-                    let name = profile.map(|p| p.name.as_str()).unwrap_or_default();
-                    let (rect, _) = ui.allocate_exact_size(
-                        vec2(ui.available_width(), layout::ROW),
-                        Sense::hover(),
-                    );
+
+                    let (rect, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::hover());
                     let summary = if let Some(e) = result.error {
                         l.error(e.into()).to_string()
                     } else if let Some(ip) = &result.exit_ip {
                         format!("{}  {ip}", result.country.as_deref().unwrap_or_default())
                     } else if result.bytes.down > 0 || result.bytes.up > 0 {
-                        let rate = |bytes: u64| {
-                            l.speed(
-                                bytes
-                                    .saturating_mul(1000)
-                                    .checked_div(result.elapsed_ms)
-                                    .unwrap_or_default(),
-                            )
-                        };
-                        format!(
-                            "↓ {}     ↑ {}",
-                            rate(result.bytes.down),
-                            rate(result.bytes.up)
-                        )
+                        [("↓", result.bytes.down), ("↑", result.bytes.up)]
+                            .into_iter()
+                            .filter(|(_, bytes)| *bytes > 0)
+                            .map(|(arrow, bytes)| {
+                                let bps = bytes.saturating_mul(8000).checked_div(result.elapsed_ms);
+                                format!("{arrow} {}", speedtest::speed(bps, l))
+                            })
+                            .collect::<Vec<_>>()
+                            .join("   ")
                     } else {
                         l.latency(result.latency_ms, false)
                     };
-                    let w = rect.width() * 0.45;
-                    c::pair(
-                        ui,
-                        c::column(rect, 0., w - 12.),
-                        name,
-                        &profile.map(|p| p.endpoint()).unwrap_or_default(),
-                        false,
-                    );
+                    let w = rect.width() * 0.53;
+                    let area = c::column(rect, 0., (w - 12.).max(0.));
+                    if let Some(profile) = profile {
+                        let group = self.store.group(profile.group).map(|g| g.name.as_str());
+                        let mut identity = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(area.shrink2(vec2(0., 4.)))
+                                .layout(Layout::top_down(Align::Min)),
+                        );
+                        identity.set_clip_rect(ui.clip_rect().intersect(area));
+                        identity.spacing_mut().item_spacing.y = 2.;
+                        c::server_identity(&mut identity, &profile.label(l), l, group, hc);
+                        identity.add(
+                            egui::Label::new(
+                                RichText::new(profile.endpoint())
+                                    .size(rt.caption_size)
+                                    .color(p.subtle),
+                            )
+                            .truncate(),
+                        );
+                    } else {
+                        c::clipped(
+                            ui,
+                            area,
+                            &format!("#{id}"),
+                            body(rt.body_size),
+                            p.subtle,
+                            Align::LEFT,
+                        );
+                    }
                     c::clipped(
                         ui,
                         c::column(rect, w, rect.width() - w - 8.),
                         &summary,
-                        medium(size::BODY),
+                        medium(rt.body_size),
                         if result.error.is_some() {
                             p.error
                         } else {

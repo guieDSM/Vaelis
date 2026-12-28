@@ -2,6 +2,18 @@
 
 All notable changes to **Vaelis** are documented in this file.
 
+## [0.3.1] — 2026-12-28
+
+### Added
+- **One-Click Dual Speed Test (`Without VPN` vs `With VPN`):** added IPC `speed_compare` / `speed` event with built-in **Cloudflare Speed Test** defaults (no manual URL input needed; custom HTTPS URL available under a collapsed expander), measuring latency, download, and upload directly via the physical interface (bypassing active TUN) and then through the selected server in a side-by-side `Mbps` comparison modal with live progress bars, percentage retained, and ping delta.
+- **Application Menu & Restart Controls:** added a clickable **Vaelis** menu at the top-left of the sidebar and an **Application** card in **Settings → General** with **Restart core**, **Restart Vaelis**, and **Quit**.
+- **Mode Info Popovers (`i`):** added clean theme-matched popup cards explaining **TUN**, **System proxy**, and **System DNS** in plain RU/EN.
+
+### Fixed
+- **Full-Color Flags in Diagnostics → Tests:** replaced raw profile names in `activity.rs::tests()` (and audited `dialogs.rs`, `editors.rs`, `traffic.rs`, `transfer.rs`, `home.rs`) with `server_identity()` / `short_label` using the offline PNG flag atlas and category icons so regional-indicator/emoji glyphs no longer render as tofu boxes.
+- **Toast Notification Wrapping & Styling:** fixed `toast()` anchoring and max width so notices render cleanly on a single line in a calm theme-matched card (`panel` + `1px outline` + soft shadow) instead of a narrow inverted white box.
+- **Home Cleanup & Sidebar Polish:** removed the `Local proxy · 127.0.0.1:...` copy-link from the Home server card, moved the **System DNS** switch from Home to **Settings → DNS**, shortened the narrow rail label to **Proxy**, and gave all modal dialogs generous padding, clearer vertical spacing, and a stronger backdrop dim.
+
 ## [0.3.0] — 2026-12-28
 
 ### Added
