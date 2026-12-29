@@ -11,11 +11,14 @@ use crate::{i18n::Lang, server_label::FlagCode};
 
 const PNG: &[u8] = include_bytes!("../../assets/flags/atlas.png");
 const WIDTH: u32 = 264;
-const HEIGHT: u32 = 128;
+const HEIGHT: u32 = 416;
 const COLUMNS: u32 = 6;
-const CODES: [&str; 21] = [
+const CODES: [&str; 73] = [
     "EU", "FR", "DE", "NL", "PL", "GB", "NG", "RU", "ES", "CH", "AL", "US", "JP", "SG", "TR", "FI",
-    "SE", "CA", "IN", "NO", "IT",
+    "SE", "CA", "IN", "NO", "IT", "HK", "AE", "MD", "BR", "KZ", "LT", "EG", "LV", "EE", "BY", "UA",
+    "GE", "AM", "AZ", "UZ", "AT", "BE", "BG", "CZ", "DK", "GR", "HU", "IE", "IL", "PT", "RO", "RS",
+    "SK", "SI", "HR", "LU", "IS", "CY", "MT", "KR", "TW", "AU", "NZ", "TH", "VN", "ID", "MY", "PH",
+    "MX", "AR", "CL", "CO", "ZA", "SA", "QA", "PK", "BD",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -61,7 +64,7 @@ fn decode_atlas(bytes: &[u8]) -> Option<egui::ColorImage> {
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(WIDTH);
     limits.max_image_height = Some(HEIGHT);
-    limits.max_alloc = Some(512 * 1024);
+    limits.max_alloc = Some(2 * 1024 * 1024);
     reader.limits(limits);
     let image = reader.decode().ok()?;
     if image.width() != WIDTH || image.height() != HEIGHT {
@@ -152,10 +155,8 @@ mod tests {
     #[test]
     fn all_places_have_disjoint_tiles() {
         let mut tiles = vec![neutral_tile().uv];
-        // PLACES is private. Exercise its codes through the public label parser.
-        for code in
-            "EU FR DE NL PL GB NG RU ES CH AL US JP SG TR FI SE CA IN NO IT".split_whitespace()
-        {
+        // PLACES is private. Exercise every code in CODES through the public label parser.
+        for code in CODES {
             let emoji: String = code
                 .bytes()
                 .filter_map(|byte| char::from_u32(0x1f1e6 + u32::from(byte - b'A')))
@@ -180,8 +181,8 @@ mod tests {
     fn embedded_atlas_decodes_within_budget() {
         assert!(PNG.len() < 512 * 1024);
         let image = decode_atlas(PNG).expect("embedded PNG");
-        assert_eq!(image.size, [264, 128]);
-        assert_eq!(image.pixels.len() * 4, 135_168);
+        assert_eq!(image.size, [WIDTH as usize, HEIGHT as usize]);
+        assert_eq!(image.pixels.len() * 4, (WIDTH * HEIGHT * 4) as usize);
         assert!(decode_atlas(&PNG[..PNG.len() / 2]).is_none());
     }
 

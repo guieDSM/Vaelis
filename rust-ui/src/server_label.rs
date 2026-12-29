@@ -46,6 +46,58 @@ const PLACES: &[(&str, &str, &str)] = &[
     ("IN", "India", "Индия"),
     ("NO", "Norway", "Норвегия"),
     ("IT", "Italy", "Италия"),
+    ("HK", "Hong Kong", "Гонконг"),
+    ("AE", "UAE", "ОАЭ"),
+    ("MD", "Moldova", "Молдова"),
+    ("BR", "Brazil", "Бразилия"),
+    ("KZ", "Kazakhstan", "Казахстан"),
+    ("LT", "Lithuania", "Литва"),
+    ("EG", "Egypt", "Египет"),
+    ("LV", "Latvia", "Латвия"),
+    ("EE", "Estonia", "Эстония"),
+    ("BY", "Belarus", "Беларусь"),
+    ("UA", "Ukraine", "Украина"),
+    ("GE", "Georgia", "Грузия"),
+    ("AM", "Armenia", "Армения"),
+    ("AZ", "Azerbaijan", "Азербайджан"),
+    ("UZ", "Uzbekistan", "Узбекистан"),
+    ("AT", "Austria", "Австрия"),
+    ("BE", "Belgium", "Бельгия"),
+    ("BG", "Bulgaria", "Болгария"),
+    ("CZ", "Czechia", "Чехия"),
+    ("DK", "Denmark", "Дания"),
+    ("GR", "Greece", "Греция"),
+    ("HU", "Hungary", "Венгрия"),
+    ("IE", "Ireland", "Ирландия"),
+    ("IL", "Israel", "Израиль"),
+    ("PT", "Portugal", "Португалия"),
+    ("RO", "Romania", "Румыния"),
+    ("RS", "Serbia", "Сербия"),
+    ("SK", "Slovakia", "Словакия"),
+    ("SI", "Slovenia", "Словения"),
+    ("HR", "Croatia", "Хорватия"),
+    ("LU", "Luxembourg", "Люксембург"),
+    ("IS", "Iceland", "Исландия"),
+    ("CY", "Cyprus", "Кипр"),
+    ("MT", "Malta", "Мальта"),
+    ("KR", "South Korea", "Южная Корея"),
+    ("TW", "Taiwan", "Тайвань"),
+    ("AU", "Australia", "Австралия"),
+    ("NZ", "New Zealand", "Новая Зеландия"),
+    ("TH", "Thailand", "Таиланд"),
+    ("VN", "Vietnam", "Вьетнам"),
+    ("ID", "Indonesia", "Индонезия"),
+    ("MY", "Malaysia", "Малайзия"),
+    ("PH", "Philippines", "Филиппины"),
+    ("MX", "Mexico", "Мексика"),
+    ("AR", "Argentina", "Аргентина"),
+    ("CL", "Chile", "Чили"),
+    ("CO", "Colombia", "Колумбия"),
+    ("ZA", "South Africa", "Южная Африка"),
+    ("SA", "Saudi Arabia", "Саудовская Аравия"),
+    ("QA", "Qatar", "Катар"),
+    ("PK", "Pakistan", "Пакистан"),
+    ("BD", "Bangladesh", "Бангладеш"),
 ];
 fn code(text: &str) -> Option<FlagCode> {
     let text = if text.eq_ignore_ascii_case("UK") {
@@ -365,16 +417,42 @@ fn place(
     if let Some(flag) = flag(word) {
         return Some((flag, EmojiFlag, 1));
     }
-    if lower == "united" {
-        match next {
-            "kingdom" => return Some((FlagCode("GB"), CountryName, 2)),
-            "states" => return Some((FlagCode("US"), CountryName, 2)),
-            _ => {}
+    match (lower, next) {
+        ("united", "kingdom") => return Some((FlagCode("GB"), CountryName, 2)),
+        ("united", "states") => return Some((FlagCode("US"), CountryName, 2)),
+        ("hong", "kong") => return Some((FlagCode("HK"), CountryName, 2)),
+        ("south", "korea") | ("южная", "корея") => {
+            return Some((FlagCode("KR"), CountryName, 2));
         }
+        ("new", "zealand") | ("новая", "зеландия") => {
+            return Some((FlagCode("NZ"), CountryName, 2));
+        }
+        ("south", "africa") | ("южная", "африка") => {
+            return Some((FlagCode("ZA"), CountryName, 2));
+        }
+        ("saudi", "arabia") | ("саудовская", "аравия") => {
+            return Some((FlagCode("SA"), CountryName, 2));
+        }
+        ("czech", "republic") | ("чешская", "республика") => {
+            return Some((FlagCode("CZ"), CountryName, 2));
+        }
+        _ => {}
     }
     match lower {
         "еу" | "ес" => return Some((FlagCode("EU"), CountryName, 1)),
         "frantsiya" => return Some((FlagCode("FR"), CountryName, 1)),
+        "uae" | "оаэ" | "emirates" | "эмираты" => {
+            return Some((FlagCode("AE"), CountryName, 1));
+        }
+        "hongkong" | "гонконг" | "гонконга" => {
+            return Some((FlagCode("HK"), CountryName, 1));
+        }
+        "moldavia" | "молдавия" => return Some((FlagCode("MD"), CountryName, 1)),
+        "brasil" => return Some((FlagCode("BR"), CountryName, 1)),
+        "belorussia" | "белоруссия" => return Some((FlagCode("BY"), CountryName, 1)),
+        "czech" | "chechia" => return Some((FlagCode("CZ"), CountryName, 1)),
+        "korea" | "корея" => return Some((FlagCode("KR"), CountryName, 1)),
+        "türkiye" | "turkiye" => return Some((FlagCode("TR"), CountryName, 1)),
         _ => {}
     }
     for &(id, en, ru) in PLACES {
@@ -382,7 +460,11 @@ fn place(
             return Some((FlagCode(id), CountryName, 1));
         }
         if (word == id || word == "UK" && id == "GB")
-            && (code_position || !matches!(id, "IN" | "NO" | "IT" | "US"))
+            && (code_position
+                || !matches!(
+                    id,
+                    "IN" | "NO" | "IT" | "US" | "AT" | "AM" | "BE" | "BY" | "ID" | "IS" | "MY"
+                ))
         {
             return Some((FlagCode(id), AsciiCode, 1));
         }

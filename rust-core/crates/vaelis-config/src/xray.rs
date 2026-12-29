@@ -4,16 +4,89 @@ use uuid::Uuid;
 use vaelis_model::host;
 
 pub(super) fn validate(v: &Value, full: bool) -> Result<()> {
-    object(v, "protocol settings streamSettings mux")?;
+    object(
+        v,
+        "protocol settings streamSettings mux proxySettings sendThrough domainStrategy",
+    )?;
+    optional_fields(v, "sendThrough", |x| {
+        x.as_str().is_some_and(|s| s.is_empty() || host(s).is_ok())
+    })?;
+    optional_fields(v, "domainStrategy", |x| {
+        matches!(
+            x.as_str(),
+            Some("AsIs" | "UseIP" | "UseIPv4" | "UseIPv6" | "ForceIP" | "ForceIPv4" | "ForceIPv6")
+        )
+    })?;
+    if let Some(proxy) = v.get("proxySettings") {
+        object(proxy, "tag")?;
+        if !full || string(proxy, "tag")?.len() > 128 {
+            return Err(BAD);
+        }
+    }
     let protocol = string(v, "protocol")?;
     let settings = &v["settings"];
     match protocol {
-        "blackhole" | "freedom" => {
+        "blackhole" => {
             if v.get("settings").is_some() {
-                object(settings, "")?;
+                object(settings, "response")?;
+                if let Some(resp) = settings.get("response") {
+                    object(resp, "type")?;
+                    optional_fields(resp, "type", |x| {
+                        matches!(x.as_str(), Some("none" | "http"))
+                    })?;
+                }
             }
             if v.get("streamSettings").is_some() || v.get("mux").is_some() {
                 return Err(BAD);
+            }
+            return Ok(());
+        }
+        "freedom" => {
+            if v.get("settings").is_some() {
+                object(
+                    settings,
+                    "domainStrategy redirect userLevel fragment noises",
+                )?;
+                optional_fields(settings, "domainStrategy", |x| {
+                    matches!(
+                        x.as_str(),
+                        Some(
+                            "AsIs"
+                                | "UseIP"
+                                | "UseIPv4"
+                                | "UseIPv6"
+                                | "ForceIP"
+                                | "ForceIPv4"
+                                | "ForceIPv6"
+                        )
+                    )
+                })?;
+                optional_fields(settings, "redirect", Value::is_string)?;
+                optional_fields(settings, "userLevel", |x| {
+                    x.as_u64().is_some_and(|n| n <= 65535)
+                })?;
+                if let Some(frag) = settings.get("fragment") {
+                    object(frag, "packets length interval maxSplit")?;
+                    optional_fields(frag, "packets length interval maxSplit", Value::is_string)?;
+                }
+                if let Some(noises) = settings.get("noises") {
+                    for noise in noises.as_array().filter(|a| a.len() <= 32).ok_or(BAD)? {
+                        object(noise, "type packet delay applyTo")?;
+                        optional_fields(noise, "type packet applyTo", Value::is_string)?;
+                        optional_fields(noise, "delay", |x| {
+                            x.is_string() || x.as_u64().is_some_and(|n| n <= 60_000)
+                        })?;
+                    }
+                }
+            }
+            if v.get("mux").is_some() {
+                return Err(BAD);
+            }
+            if let Some(s) = v.get("streamSettings") {
+                if !full {
+                    return Err(BAD);
+                }
+                stream(s, full)?;
             }
             return Ok(());
         }
@@ -97,23 +170,61 @@ fn validate_user(protocol: &str, user: &Value) -> Result<()> {
 fn stream(s: &Value, full: bool) -> Result<()> {
     object(
         s,
-        "network method security tlsSettings realitySettings wsSettings httpupgradeSettings grpcSettings xhttpSettings splithttpSettings sockopt",
+        "network method security tlsSettings realitySettings tcpSettings rawSettings kcpSettings httpSettings quicSettings wsSettings httpupgradeSettings grpcSettings xhttpSettings splithttpSettings sockopt",
     )?;
     if let Some(sock) = s.get("sockopt") {
-        object(sock, "dialerProxy")?;
-        if !full || string(sock, "dialerProxy")?.len() > 128 {
-            return Err(BAD);
+        object(
+            sock,
+            "dialerProxy tcpFastOpen tcpKeepAliveInterval tcpKeepAliveIdle tcpNoDelay domainStrategy tcpCongestion tcpMptcp happyEyeballs tcpMaxSeg tcpUserTimeout tcpWindowClamp V6Only penetrate",
+        )?;
+        if let Some(dialer) = sock.get("dialerProxy") {
+            let tag = dialer.as_str().ok_or(BAD)?;
+            if !full || text(tag, 128).is_err() {
+                return Err(BAD);
+            }
         }
+        optional_fields(
+            sock,
+            "tcpFastOpen tcpNoDelay tcpMptcp V6Only penetrate",
+            Value::is_boolean,
+        )?;
+        optional_fields(
+            sock,
+            "tcpKeepAliveInterval tcpKeepAliveIdle tcpMaxSeg tcpUserTimeout tcpWindowClamp",
+            |x| x.as_u64().is_some_and(|n| n <= 86400),
+        )?;
+        optional_fields(sock, "domainStrategy tcpCongestion", Value::is_string)?;
     }
-    // Xray gives method precedence over network. Reject ambiguous declarations.
+    // Xray gives method precedence over network. Reject ambiguous declarations
+    // unless one is the canonical raw/tcp or xhttp/splithttp alias pair.
+    let same_transport = |a: &str, b: &str| {
+        a == b
+            || matches!(
+                (a, b),
+                ("raw", "tcp") | ("tcp", "raw") | ("xhttp", "splithttp") | ("splithttp", "xhttp")
+            )
+    };
     let network = s.get("method").unwrap_or(&s["network"]);
-    if s.get("network").is_some() && network != &s["network"] {
+    if let (Some(n), Some(m)) = (s.get("network"), s.get("method"))
+        && (n.as_str().zip(m.as_str())).is_none_or(|(a, b)| !same_transport(a, b))
+    {
         return Err(BAD);
     }
     optional_fields(s, "network method", |v| {
         matches!(
             v.as_str(),
-            Some("raw" | "tcp" | "ws" | "httpupgrade" | "grpc" | "xhttp" | "splithttp")
+            Some(
+                "raw"
+                    | "tcp"
+                    | "kcp"
+                    | "http"
+                    | "quic"
+                    | "ws"
+                    | "httpupgrade"
+                    | "grpc"
+                    | "xhttp"
+                    | "splithttp"
+            )
         )
     })?;
     optional_fields(s, "security", |v| {
@@ -127,28 +238,38 @@ fn stream(s: &Value, full: bool) -> Result<()> {
     if let Some(t) = s.get("tlsSettings") {
         object(
             t,
-            "serverName allowInsecure alpn fingerprint minVersion maxVersion rejectUnknownSni pinnedPeerCertificateChainSha256",
+            "serverName allowInsecure alpn fingerprint minVersion maxVersion rejectUnknownSni pinnedPeerCertificateChainSha256 verifyPeerCertInNames echConfigList echForceQuery",
         )?;
         if t.get("allowInsecure").is_some_and(|x| x != false) {
             return Err(BAD);
         }
         optional_fields(
             t,
-            "serverName fingerprint minVersion maxVersion",
+            "serverName fingerprint minVersion maxVersion echConfigList echForceQuery",
             Value::is_string,
         )?;
-        optional_fields(t, "alpn pinnedPeerCertificateChainSha256", strings)?;
+        optional_fields(
+            t,
+            "alpn pinnedPeerCertificateChainSha256 verifyPeerCertInNames",
+            strings,
+        )?;
         if let Some(name) = t.get("serverName") {
-            host(name.as_str().ok_or(BAD)?)?;
+            let name = name.as_str().ok_or(BAD)?;
+            if !name.is_empty() {
+                host(name)?;
+            }
         }
     }
     if s["security"] == "reality" {
         let r = &s["realitySettings"];
         object(
             r,
-            "serverName fingerprint publicKey password shortId spiderX show",
+            "serverName serverNames fingerprint publicKey password shortId shortIds spiderX show mldsa65Verify pqv maxTimeDiff",
         )?;
-        host(string(r, "serverName")?)?;
+        let sni = r["serverName"].as_str().ok_or(BAD)?;
+        if !sni.is_empty() {
+            host(sni)?;
+        }
         let pk = string(r, "publicKey").or_else(|_| string(r, "password"))?;
         let sid = r["shortId"].as_str().unwrap_or("");
         if !key32(pk)
@@ -159,8 +280,16 @@ fn stream(s: &Value, full: bool) -> Result<()> {
         {
             return Err(BAD);
         }
+        optional_fields(r, "serverNames shortIds", strings)?;
+        optional_fields(r, "mldsa65Verify pqv", Value::is_string)?;
+        optional_fields(r, "maxTimeDiff", |x| x.as_u64().is_some_and(|n| n <= 3600))?;
     }
     for key in [
+        "tcpSettings",
+        "rawSettings",
+        "kcpSettings",
+        "httpSettings",
+        "quicSettings",
         "wsSettings",
         "httpupgradeSettings",
         "grpcSettings",
@@ -170,18 +299,71 @@ fn stream(s: &Value, full: bool) -> Result<()> {
         let Some(t) = s.get(key) else {
             continue;
         };
-        if network != key.trim_end_matches("Settings") {
+        let expected = key.trim_end_matches("Settings");
+        if !network
+            .as_str()
+            .is_some_and(|n| same_transport(n, expected))
+        {
             return Err(BAD);
         }
         match key {
+            "tcpSettings" | "rawSettings" => {
+                object(t, "header acceptProxyProtocol")?;
+                optional_fields(t, "acceptProxyProtocol", Value::is_boolean)?;
+                if let Some(h) = t.get("header") {
+                    object(h, "type request response")?;
+                    optional_fields(h, "type", |x| matches!(x.as_str(), Some("none" | "http")))?;
+                    if let Some(req) = h.get("request") {
+                        object(req, "version method path headers")?;
+                        optional_fields(req, "version method", Value::is_string)?;
+                        optional_fields(req, "path", strings)?;
+                        if let Some(hdrs) = req.get("headers") {
+                            headers(hdrs)?;
+                        }
+                    }
+                    if let Some(resp) = h.get("response") {
+                        object(resp, "version status reason headers")?;
+                        optional_fields(resp, "version status reason", Value::is_string)?;
+                        if let Some(hdrs) = resp.get("headers") {
+                            headers(hdrs)?;
+                        }
+                    }
+                }
+            }
+            "kcpSettings" => {
+                object(
+                    t,
+                    "mtu tti uplinkCapacity downlinkCapacity congestion readBufferSize writeBufferSize header seed",
+                )?;
+                optional_fields(t, "congestion", Value::is_boolean)?;
+                optional_fields(t, "seed", Value::is_string)?;
+            }
+            "httpSettings" => {
+                object(
+                    t,
+                    "host path method headers read_idle_timeout health_check_timeout",
+                )?;
+                optional_fields(t, "host", strings)?;
+                optional_fields(t, "path method", Value::is_string)?;
+            }
+            "quicSettings" => {
+                object(t, "security key header")?;
+                optional_fields(t, "security key", Value::is_string)?;
+            }
             "grpcSettings" => {
                 object(
                     t,
-                    "authority serviceName multiMode idle_timeout health_check_timeout permit_without_stream initial_windows_size",
+                    "authority serviceName multiMode idle_timeout health_check_timeout permit_without_stream initial_windows_size user_agent",
                 )?;
+                optional_fields(t, "user_agent", Value::is_string)?;
             }
             "wsSettings" | "httpupgradeSettings" => {
-                object(t, "path host headers heartbeatPeriod")?;
+                object(
+                    t,
+                    "path host headers heartbeatPeriod ed acceptProxyProtocol",
+                )?;
+                optional_fields(t, "acceptProxyProtocol", Value::is_boolean)?;
+                optional_fields(t, "ed", |x| x.as_u64().is_some_and(|n| n <= 65536))?;
             }
             _ => {
                 object(
@@ -282,12 +464,33 @@ pub(super) fn egress(port: u16, key: &str) -> Value {
         "users":[{"user":"throne","pass":key}]}]}})
 }
 
-// Client listeners are never run. Recognize local HTTP/SOCKS listeners only,
+fn prune_nulls(v: &mut Value) {
+    match v {
+        Value::Object(m) => {
+            m.retain(|_, val| !val.is_null());
+            for val in m.values_mut() {
+                prune_nulls(val);
+            }
+        }
+        Value::Array(a) => {
+            for item in a {
+                prune_nulls(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+// Client listeners are never run. Recognize local HTTP/SOCKS/mixed listeners only,
 // and leave inbound-dependent routing to the strict routing validator.
 pub(super) fn strip_client_fields(v: &mut Value) -> Result<()> {
+    prune_nulls(v);
     let m = v.as_object_mut().ok_or(BAD)?;
     m.remove("dns");
     m.remove("meta");
+    m.remove("fakedns");
+    m.remove("comment");
+    m.remove("description");
     if let Some(log) = m.remove("log") {
         object(&log, "loglevel access error dnsLog maskAddress")?;
         optional_fields(&log, "access error", |x| {
@@ -296,7 +499,7 @@ pub(super) fn strip_client_fields(v: &mut Value) -> Result<()> {
         optional_fields(&log, "loglevel", |x| {
             matches!(
                 x.as_str(),
-                Some("none" | "error" | "warning" | "info" | "debug")
+                Some("" | "none" | "error" | "warning" | "info" | "debug")
             )
         })?;
         optional_fields(&log, "dnsLog", Value::is_boolean)?;
@@ -306,15 +509,18 @@ pub(super) fn strip_client_fields(v: &mut Value) -> Result<()> {
     }
     if let Some(list) = m.remove("inbounds") {
         for inbound in list.as_array().filter(|a| a.len() <= 16).ok_or(BAD)? {
-            object(inbound, "tag listen port protocol settings sniffing")?;
-            if !matches!(string(inbound, "protocol")?, "http" | "socks") {
+            object(
+                inbound,
+                "tag listen port protocol settings sniffing allocate streamSettings",
+            )?;
+            if !matches!(string(inbound, "protocol")?, "http" | "socks" | "mixed") {
                 return Err(BAD);
             }
             port(inbound, "port")?;
             optional_fields(inbound, "listen", |v| {
                 matches!(
                     v.as_str(),
-                    Some("127.0.0.1" | "::1" | "localhost" | "0.0.0.0" | "::")
+                    Some("" | "127.0.0.1" | "::1" | "localhost" | "0.0.0.0" | "::")
                 )
             })?;
             optional_fields(inbound, "tag", |v| {
@@ -341,6 +547,39 @@ pub(super) fn strip_client_fields(v: &mut Value) -> Result<()> {
                 )?;
                 optional_fields(sniff, "enabled metadataOnly routeOnly", Value::is_boolean)?;
                 optional_fields(sniff, "destOverride domainsExcluded", strings)?;
+            }
+        }
+    }
+    if let Some(route) = m.get_mut("routing").and_then(Value::as_object_mut) {
+        if let Some(balancers) = route.get_mut("balancers").and_then(Value::as_array_mut) {
+            for b in balancers {
+                if let Some(obj) = b.as_object_mut()
+                    && obj.get("fallbackTag").and_then(Value::as_str) == Some("")
+                {
+                    obj.remove("fallbackTag");
+                }
+            }
+        }
+        if let Some(rules) = route.get_mut("rules").and_then(Value::as_array_mut) {
+            for r in rules {
+                if let Some(obj) = r.as_object_mut() {
+                    if obj.get("outboundTag").and_then(Value::as_str) == Some("")
+                        && obj
+                            .get("balancerTag")
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| !s.is_empty())
+                    {
+                        obj.remove("outboundTag");
+                    }
+                    if obj.get("balancerTag").and_then(Value::as_str) == Some("")
+                        && obj
+                            .get("outboundTag")
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| !s.is_empty())
+                    {
+                        obj.remove("balancerTag");
+                    }
+                }
             }
         }
     }

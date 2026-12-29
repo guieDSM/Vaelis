@@ -16,7 +16,7 @@ pub const MAX_PROFILES: usize = 10_000;
 pub const MAX_RULES: usize = 4096;
 pub const MAX_NODES: usize = 250_000;
 pub const MAX_DEPTH: usize = 32;
-pub const MAX_PROFILE: usize = 256 * 1024;
+pub const MAX_PROFILE: usize = 512 * 1024;
 #[cfg(windows)]
 const WIN_EXTENDED_THRESHOLD: usize = 180;
 #[cfg(windows)]

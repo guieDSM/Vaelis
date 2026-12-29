@@ -140,6 +140,7 @@ fn decode(input: &str, remote: bool) -> Result<Vec<Profile>> {
     use SubscriptionShape::*;
     let raw = decode_outer(input)?;
     let mut json = None;
+    let mut multi_array = false;
     let shape = if raw.starts_with("[Interface]")
         || (raw.starts_with('#') && raw.contains("[Interface]") && raw.contains("[Peer]"))
     {
@@ -147,6 +148,7 @@ fn decode(input: &str, remote: bool) -> Result<Vec<Profile>> {
     } else if raw.starts_with(['{', '[']) {
         let v = strict_json(raw.as_bytes(), MAX_DOCUMENT)?;
         let shape = json_shape(&v);
+        multi_array = v.as_array().is_some_and(|a| a.len() > 1);
         json = Some(v);
         shape
     } else if raw.lines().any(|l| l.trim_start().starts_with("proxies:")) {
@@ -202,14 +204,23 @@ fn decode(input: &str, remote: bool) -> Result<Vec<Profile>> {
         return Err(BAD);
     }
     if remote {
-        for entry in &out {
-            validate_remote_entry(entry).map_err(|e| {
-                if entry.kind == Protocol::XrayConfig {
-                    BAD
-                } else {
-                    e
+        let mut kept = Vec::with_capacity(out.len());
+        for entry in out {
+            match validate_remote_entry(&entry) {
+                Ok(()) => kept.push(entry),
+                Err(Error::Unsupported) if multi_array && entry.kind == Protocol::XrayConfig => {}
+                Err(e) => {
+                    return Err(if entry.kind == Protocol::XrayConfig {
+                        BAD
+                    } else {
+                        e
+                    });
                 }
-            })?;
+            }
+        }
+        out = kept;
+        if out.is_empty() {
+            return Err(BAD);
         }
     }
     Ok(out)

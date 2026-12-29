@@ -22,7 +22,7 @@ use vaelis_sys::{ProcessGroup, RunDir, StateDir, checked_file, owns_listener};
 use zeroize::Zeroizing;
 
 pub use assets::PendingRuleSet;
-pub use probe::{ProbePlan, ProbeRoute, prepare_probe};
+pub use probe::{ProbePlan, ProbeRoute, direct_listener, prepare_probe};
 
 #[derive(Default)]
 struct Reservations(HashMap<u16, TcpListener>);

@@ -27,12 +27,14 @@ fn redirect(current: &Url, location: &str) -> Result<Url> {
 
 const SUBSCRIPTION_USER_AGENT: &str =
     concat!("Vaelis/", env!("CARGO_PKG_VERSION"), " (Throne/1.0.0)");
+pub const THRONE_COMPAT_USER_AGENT: &str = "Throne/1.0.0";
 
 fn subscription_request(
     agent: &ureq::Agent,
     url: &Url,
     initial_origin: &url::Origin,
     remaining: Duration,
+    user_agent: &str,
     hwid: Option<&Secret>,
     device: Option<&vaelis_sys::DeviceInfo>,
 ) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
@@ -42,7 +44,7 @@ fn subscription_request(
         .timeout_global(Some(remaining))
         .build()
         .header("Accept-Encoding", "gzip, deflate, identity")
-        .header("User-Agent", SUBSCRIPTION_USER_AGENT);
+        .header("User-Agent", user_agent);
     // Never leak device HWID across a cross-origin redirect.
     if &url.origin() == initial_origin {
         let effective_hwid = hwid.or_else(|| device.map(|d| &d.hwid));
@@ -59,11 +61,14 @@ fn subscription_request(
     request
 }
 
-fn fetch(
+fn fetch_once(
     source: &Secret,
+    via: Option<(u16, &MixedAuth)>,
+    user_agent: &str,
     hwid: Option<&Secret>,
     device: Option<&vaelis_sys::DeviceInfo>,
     cancel: &AtomicBool,
+    budget: Duration,
 ) -> Result<ureq::http::Response<ureq::Body>> {
     let mut url = remote_url(&source.0)?;
     let initial_origin = url.origin();
@@ -72,22 +77,35 @@ fn fetch(
     {
         return Err(Error::InvalidInput);
     }
-    let budget = Duration::from_secs(25);
     let start = Instant::now();
-    let agent = remote(budget);
+    let agent = match via {
+        Some((port, auth)) => crate::proxy_agent(port, auth, budget)?,
+        None => remote(budget),
+    };
     for _ in 0..=5 {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
         let remaining = budget.checked_sub(start.elapsed()).ok_or(Error::Timeout)?;
-        let request = subscription_request(&agent, &url, &initial_origin, remaining, hwid, device);
+        let request = subscription_request(
+            &agent,
+            &url,
+            &initial_origin,
+            remaining,
+            user_agent,
+            hwid,
+            device,
+        );
         let response = request.call().map_err(map_error)?;
         let header = |key: &str| response.headers().get(key).and_then(|h| h.to_str().ok());
         if matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
             url = redirect(&url, header("location").ok_or(Error::InvalidUrl)?)?;
             continue;
         }
-        if response.status().as_u16() != 200 {
+        let status = response.status().as_u16();
+        let hwid_notice = header("x-hwid-not-supported").is_some_and(truthy)
+            || header("x-hwid-limit").is_some_and(truthy);
+        if status != 200 && !(status == 403 && hwid_notice) {
             return Err(Error::Network);
         }
         return Ok(response);
@@ -95,8 +113,39 @@ fn fetch(
     Err(Error::LimitExceeded)
 }
 
+fn fetch(
+    source: &Secret,
+    via: Option<(u16, &MixedAuth)>,
+    user_agent: &str,
+    hwid: Option<&Secret>,
+    device: Option<&vaelis_sys::DeviceInfo>,
+    cancel: &AtomicBool,
+) -> Result<ureq::http::Response<ureq::Body>> {
+    let first = fetch_once(
+        source,
+        via,
+        user_agent,
+        hwid,
+        device,
+        cancel,
+        Duration::from_secs(16),
+    );
+    if via.is_none() && matches!(first, Err(Error::Timeout | Error::Network)) {
+        return fetch_once(
+            source,
+            None,
+            user_agent,
+            hwid,
+            device,
+            cancel,
+            Duration::from_secs(14),
+        );
+    }
+    first
+}
+
 pub fn download_asset(source: &Secret, cancel: &AtomicBool) -> Result<Vec<u8>> {
-    let response = fetch(source, None, None, cancel)?;
+    let response = fetch(source, None, SUBSCRIPTION_USER_AGENT, None, None, cancel)?;
     let data = body(response, MAX_ASSET)?;
     if cancel.load(Ordering::Acquire) {
         return Err(Error::Cancelled);
@@ -149,8 +198,23 @@ fn content_disposition_title(raw: &str) -> Option<String> {
 }
 
 pub fn download(source: &Secret, hwid: Option<&Secret>, cancel: &AtomicBool) -> Result<Downloaded> {
+    download_with(source, hwid, None, false, cancel)
+}
+
+pub fn download_with(
+    source: &Secret,
+    hwid: Option<&Secret>,
+    via: Option<(u16, &MixedAuth)>,
+    compat_ua: bool,
+    cancel: &AtomicBool,
+) -> Result<Downloaded> {
+    let ua = if compat_ua {
+        THRONE_COMPAT_USER_AGENT
+    } else {
+        SUBSCRIPTION_USER_AGENT
+    };
     let device = hwid.and_then(|_| vaelis_sys::device_info());
-    let mut response = fetch(source, hwid, device.as_ref(), cancel)?;
+    let mut response = fetch(source, via, ua, hwid, device.as_ref(), cancel)?;
     let needs_hwid = response
         .headers()
         .get("x-hwid-not-supported")
@@ -163,7 +227,7 @@ pub fn download(source: &Secret, hwid: Option<&Secret>, cancel: &AtomicBool) -> 
         && needs_hwid
         && let Some(auto_dev) = vaelis_sys::device_info()
     {
-        response = fetch(source, None, Some(&auto_dev), cancel)?;
+        response = fetch(source, via, ua, None, Some(&auto_dev), cancel)?;
     }
     let header = |key: &str| response.headers().get(key).and_then(|h| h.to_str().ok());
     if header("x-hwid-limit").is_some_and(truthy)
@@ -171,9 +235,11 @@ pub fn download(source: &Secret, hwid: Option<&Secret>, cancel: &AtomicBool) -> 
     {
         return Err(Error::InvalidSubscription);
     }
+    if response.status().as_u16() != 200 {
+        return Err(Error::Network);
+    }
     let usage = header("subscription-userinfo")
-        .map(quota)
-        .transpose()?
+        .and_then(|raw| quota(raw).ok())
         .unwrap_or_default();
     let title = header("profile-title")
         .and_then(|raw| {
@@ -213,6 +279,7 @@ mod tests {
                 &url,
                 &origin,
                 Duration::from_secs(1),
+                SUBSCRIPTION_USER_AGENT,
                 Some(&Secret("synthetic".into())),
                 None,
             );
@@ -280,5 +347,20 @@ mod tests {
             Some("Name.yaml")
         );
         assert!(content_disposition_title("attachment; filename=\"bad\x00name\"").is_none());
+    }
+
+    #[test]
+    fn compat_ua_and_cancelled_download_with() {
+        assert!(THRONE_COMPAT_USER_AGENT.starts_with("Throne/"));
+        assert!(matches!(
+            download_with(
+                &Secret("https://sub.example/".into()),
+                None,
+                None,
+                true,
+                &AtomicBool::new(true)
+            ),
+            Err(Error::Cancelled)
+        ));
     }
 }

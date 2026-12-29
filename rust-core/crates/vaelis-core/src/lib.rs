@@ -426,10 +426,14 @@ impl Service {
         }
         if clock >= self.refresh_at {
             self.refresh_at = clock + Duration::from_secs(30);
-            if let Err(e) = self
-                .jobs
-                .automatic(&self.db, &self.settings, self.active_route())
-            {
+            let tun = self.active.as_ref().is_some_and(|a| a.start.tun);
+            if let Err(e) = self.jobs.automatic(
+                &self.db,
+                &self.engines,
+                &self.settings,
+                self.active_route(),
+                tun,
+            ) {
                 self.log(Level::Warn, Log::Refresh, Some(e));
             }
         }

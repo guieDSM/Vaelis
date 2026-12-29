@@ -10,7 +10,7 @@ pub use diagnostics::{
     SPEED_UPLOAD, TransferIssue, UploadSize, probe, probe_with_agent, proxy_agent,
     speed_download_attempt, speed_upload_sized, tcp_latency, tcp_latency_on,
 };
-pub use subscription::{Downloaded, download, download_asset, quota};
+pub use subscription::{Downloaded, download, download_asset, download_with, quota};
 
 use flate2::read::{GzDecoder, ZlibDecoder};
 use std::{io::Read, time::Duration};

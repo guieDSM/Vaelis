@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 const POPUP_WIDTH: f32 = 336.0;
 const MIN_HEIGHT: f32 = 248.0;
-const MAX_HEIGHT: f32 = 580.0;
+const MAX_HEIGHT: f32 = 640.0;
 const EDGE_MARGIN: f32 = 8.0;
 const TOGGLE_DEBOUNCE: Duration = Duration::from_millis(200);
 
@@ -442,22 +442,33 @@ fn draw_utility_icon(ui: &mut Ui, glyph: Icon, hint: &str, enabled: bool, danger
     );
     if ui.is_rect_visible(rect) {
         let hovered = enabled && resp.hovered();
-        if hovered {
-            let fill = if danger {
-                p.danger.linear_multiply(0.16)
-            } else {
-                p.hovered
-            };
-            ui.painter().rect_filled(rect, rt.radius, fill);
-        }
+        let fill = if !enabled {
+            p.field.linear_multiply(0.55)
+        } else if hovered && danger {
+            p.danger.linear_multiply(0.18)
+        } else if hovered {
+            p.hovered
+        } else {
+            p.field
+        };
+        let stroke = if hovered && danger {
+            p.danger.linear_multiply(0.6)
+        } else {
+            p.line
+        };
+        ui.painter().rect(
+            rect,
+            rt.radius,
+            fill,
+            Stroke::new(1_f32, stroke),
+            StrokeKind::Inside,
+        );
         let color = if !enabled {
             p.subtle.linear_multiply(0.5)
         } else if danger && hovered {
             p.danger
-        } else if hovered {
-            p.text
         } else {
-            p.subtle
+            p.text
         };
         icons::paint(
             ui.painter(),
@@ -768,7 +779,7 @@ fn render_body(
         ui.add_space(6.0);
         c::vertical_scroll()
             .id_salt("tray-popup-profiles")
-            .max_height(206.0)
+            .max_height(176.0)
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
@@ -940,18 +951,33 @@ fn render_body(
         }
     });
 
-    ui.add_space(8.0);
-    c::rule(ui);
-    ui.add_space(4.0);
+    command
+}
 
-    // Footer bar: Open Vaelis + Settings + Restart core + Quit (with safe right padding).
+fn render_footer(
+    ui: &mut Ui,
+    app: &App,
+    p: Palette,
+    rt: ThemeRuntime,
+    blocked: bool,
+) -> Option<TrayCommand> {
+    let l = app.prefs.lang;
+    let link = &app.store.link;
+    let ready = !blocked && link.ready();
+    let mut command = None;
+
+    ui.add_space(6.0);
+    c::rule(ui);
+    ui.add_space(6.0);
+
+    // Footer bar: Open Vaelis + Settings + Restart core + Quit (always pinned at bottom).
     let footer_w = ui.available_width();
     ui.allocate_ui_with_layout(
         vec2(footer_w, 30.0),
         Layout::left_to_right(Align::Center),
         |ui| {
             ui.set_width(footer_w);
-            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.spacing_mut().item_spacing.x = 4.0;
             if ui
                 .add(
                     egui::Button::new(
@@ -968,7 +994,7 @@ fn render_body(
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(2.0);
-                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.spacing_mut().item_spacing.x = 4.0;
                 if draw_utility_icon(
                     ui,
                     Icon::Quit,
@@ -995,6 +1021,50 @@ fn render_body(
     );
 
     command
+}
+
+fn render_popup_panels(
+    popup_ctx: &Context,
+    app: &App,
+    p: Palette,
+    rt: ThemeRuntime,
+    high_contrast: bool,
+) -> (Option<TrayCommand>, f32) {
+    let blocked = app.dialog.is_some() || app.quit_requested;
+    let mut body_cmd = None;
+    let mut footer_cmd = None;
+    let inner = egui::CentralPanel::default()
+        .frame(
+            Frame::new()
+                .fill(p.panel)
+                .stroke(Stroke::new(1_f32, p.outline))
+                .inner_margin(Margin::same(12))
+                .corner_radius(CornerRadius::ZERO),
+        )
+        .show(popup_ctx, |ui| {
+            let footer_h = egui::TopBottomPanel::bottom("tray-popup-footer")
+                .show_separator_line(false)
+                .frame(Frame::NONE)
+                .show_inside(ui, |ui| {
+                    let start = ui.cursor().top();
+                    footer_cmd = render_footer(ui, app, p, rt, blocked);
+                    ui.min_rect().bottom() - start
+                })
+                .inner;
+            let body_h = egui::CentralPanel::default()
+                .frame(Frame::NONE)
+                .show_inside(ui, |ui| {
+                    ui.set_clip_rect(ui.available_rect_before_wrap());
+                    ui.set_width(ui.available_width());
+                    let start = ui.cursor().top();
+                    body_cmd = render_body(ui, app, p, rt, high_contrast);
+                    ui.min_rect().bottom() - start
+                })
+                .inner;
+            body_h + footer_h + 24.0
+        })
+        .inner;
+    (body_cmd.or(footer_cmd), inner)
 }
 
 impl App {
@@ -1035,6 +1105,9 @@ impl App {
             .with_inner_size(initial_size)
             .with_position(position);
         let mut cmd: Option<TrayCommand> = None;
+        let max_height = monitor_size.map_or(MAX_HEIGHT, |m| {
+            (m.y / ppp - 48.0).clamp(MIN_HEIGHT, MAX_HEIGHT)
+        });
         let mut measured_height = initial_size.y;
         let mut popup_focused = None;
         let mut escape = false;
@@ -1050,22 +1123,9 @@ impl App {
             popup_focused = popup_ctx.input(|i| i.viewport().focused);
             escape = popup_ctx.input(|i| i.key_pressed(Key::Escape));
             close_req = popup_ctx.input(|i| i.viewport().close_requested());
-            let inner = egui::CentralPanel::default()
-                .frame(
-                    Frame::new()
-                        .fill(p.panel)
-                        .stroke(Stroke::new(1_f32, p.outline))
-                        .inner_margin(Margin::same(12))
-                        .corner_radius(CornerRadius::ZERO),
-                )
-                .show(popup_ctx, |ui| {
-                    ui.set_width(ui.available_width());
-                    let start = ui.cursor().top();
-                    cmd = render_body(ui, self, p, rt, high_contrast);
-                    ui.min_rect().bottom() - start + 24.0
-                })
-                .inner;
-            measured_height = inner.clamp(MIN_HEIGHT, MAX_HEIGHT);
+            let (next_cmd, inner) = render_popup_panels(popup_ctx, self, p, rt, high_contrast);
+            cmd = next_cmd;
+            measured_height = inner.clamp(MIN_HEIGHT, max_height);
         });
         if (measured_height - self.tray_popup.size.y).abs() > 2.0 {
             self.tray_popup.size = vec2(POPUP_WIDTH, measured_height);
@@ -1228,9 +1288,7 @@ mod tests {
             let p = Palette::from_ctx(&ctx);
             let rt = ThemeRuntime::get(&ctx);
             let out = ctx.run(Default::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    let _ = render_body(ui, &app, p, rt, preset.starts_with("high-contrast"));
-                });
+                let _ = render_popup_panels(ctx, &app, p, rt, preset.starts_with("high-contrast"));
             });
             text = out
                 .shapes
@@ -1265,5 +1323,85 @@ mod tests {
         );
         assert_eq!(pos.x, (1000.0 - 156.0_f32).round());
         assert_eq!(pos.y, 900.0 - 400.0 - EDGE_MARGIN);
+    }
+
+    #[test]
+    fn tray_popup_keeps_quit_and_restart_footer_visible_when_height_clamped() {
+        let ctx = Context::default();
+        let options = Options::parse(["--mock", "--no-save", "--no-tray"].map(Into::into)).unwrap();
+        let mut app = App::new(
+            &ctx,
+            options,
+            Rc::new(Cell::new(false)),
+            platform::RootWake::fallback(&ctx),
+        );
+        let end = Instant::now() + Duration::from_secs(6);
+        while app.store.catalog_version == 0 || !app.store.ready_settings || app.store.loading() {
+            assert!(Instant::now() < end);
+            app.pump(&ctx);
+            std::thread::yield_now();
+        }
+        let ids: Vec<Id> = app
+            .store
+            .profiles
+            .iter()
+            .filter(|p| p.protocol != "autoselector")
+            .take(6)
+            .map(|p| p.id)
+            .collect();
+        for id in &ids {
+            app.store.favorites.insert(*id);
+        }
+        app.store.recent_profile_ids = ids;
+        app.prefs.font_scale = 130;
+        app.apply_theme_now(&ctx);
+        let p = Palette::from_ctx(&ctx);
+        let rt = ThemeRuntime::get(&ctx);
+        let clamped_h = 490.0_f32;
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    Pos2::ZERO,
+                    vec2(POPUP_WIDTH, clamped_h),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                let _ = render_popup_panels(ctx, &app, p, rt, false);
+            },
+        );
+        let open_item = out.shapes.iter().find_map(|item| {
+            if let egui::Shape::Text(t) = &item.shape
+                && (t.galley.text() == "Открыть Vaelis" || t.galley.text() == "Open Vaelis")
+            {
+                Some((
+                    t.pos,
+                    Rect::from_min_size(t.pos, t.galley.size()),
+                    item.clip_rect,
+                ))
+            } else {
+                None
+            }
+        });
+        let (pos, rect, clip) = open_item.expect("footer Open Vaelis button must be rendered");
+        assert!(rect.bottom() <= clamped_h + 1.0 && clip.bottom() >= rect.center().y);
+        assert!(pos.y >= clamped_h - 60.0);
+        // Restart core and Quit framed icon pills sit on the same footer band at the right edge.
+        let right_pills = out
+            .shapes
+            .iter()
+            .filter(|item| {
+                matches!(&item.shape, egui::Shape::Rect(r)
+                    if (r.rect.width() - 30.0).abs() < 1.0
+                        && (r.rect.height() - 30.0).abs() < 1.0
+                        && r.rect.left() > POPUP_WIDTH * 0.5
+                        && r.rect.center().y >= clamped_h - 56.0
+                        && r.rect.bottom() <= clamped_h)
+            })
+            .count();
+        assert!(
+            right_pills >= 3,
+            "expected Settings, Restart core, and Quit buttons visible in clamped footer, found {right_pills}"
+        );
     }
 }

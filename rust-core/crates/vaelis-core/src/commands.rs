@@ -272,7 +272,15 @@ impl Service {
             }
             C::Export { ids, format } => self.export_profiles(&ids, format),
             C::Refresh { group_id } => {
-                Ok(Reply::Job(self.jobs.refresh(&self.db, false, group_id)?))
+                let tun = self.active.as_ref().is_some_and(|a| a.start.tun);
+                Ok(Reply::Job(self.jobs.refresh(
+                    &self.db,
+                    &self.engines,
+                    &self.settings,
+                    tun,
+                    false,
+                    group_id,
+                )?))
             }
 
             C::Routes {} => Ok(Reply::Routes(self.db.routes()?)),
@@ -328,7 +336,15 @@ impl Service {
             C::ExportRoute { id, link } => Ok(Reply::Export(self.db.export_route(id, link)?)),
             C::RefreshRoute { id } => {
                 self.editable_route(id)?;
-                Ok(Reply::Job(self.jobs.refresh(&self.db, true, id)?))
+                let tun = self.active.as_ref().is_some_and(|a| a.start.tun);
+                Ok(Reply::Job(self.jobs.refresh(
+                    &self.db,
+                    &self.engines,
+                    &self.settings,
+                    tun,
+                    true,
+                    id,
+                )?))
             }
             C::Explain { route_id, probe } => Ok(Reply::Decision(vaelis_routing::explain(
                 &self.db.get_route(route_id)?,

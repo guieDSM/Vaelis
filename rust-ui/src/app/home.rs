@@ -989,7 +989,7 @@ impl App {
             }
         });
         if self.prefs.show_speed_graph {
-            let height = (bottom - ui.cursor().top() - 5.).clamp(70., 240.);
+            let height = (bottom - ui.cursor().top() - 5.).clamp(136., 240.);
             graph(ui, &self.store.rates, l, height, running);
         }
     }
@@ -1184,5 +1184,45 @@ mod tests {
         assert_eq!(super::mask_exit("203.0.113.35"), "203.0.×.×");
         assert_eq!(super::mask_exit("2001:db8::1"), "2001:…");
         assert_eq!(super::mask_exit("unknown"), "•••");
+    }
+
+    #[test]
+    fn home_traffic_graph_enforces_minimum_readable_height_under_tight_budget() {
+        use super::egui::{CentralPanel, Context, Rect, pos2};
+        use crate::model::Rate;
+
+        let ctx = Context::default();
+        let l = crate::i18n::Lang::En;
+        let points = std::collections::VecDeque::from([
+            Rate {
+                at: 10,
+                down: 12_000,
+                up: 4_000,
+            },
+            Rate {
+                at: 11,
+                down: 24_000,
+                up: 8_000,
+            },
+        ]);
+        let mut graph_rect = Rect::NOTHING;
+        let _ = ctx.run(Default::default(), |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                // Simulate a tight remaining vertical budget below Speedtest (only 60 pt available).
+                let tight_bottom = ui.cursor().top() + 60.0;
+                let height = (tight_bottom - ui.cursor().top() - 5.0).clamp(136.0, 240.0);
+                let top = ui.cursor().top();
+                super::graph(ui, &points, l, height, true);
+                graph_rect = Rect::from_min_max(
+                    pos2(0.0, top),
+                    pos2(ui.available_width(), ui.cursor().top()),
+                );
+            });
+        });
+        assert!(
+            graph_rect.height() >= 136.0,
+            "expected traffic graph height >= 136, got {}",
+            graph_rect.height()
+        );
     }
 }

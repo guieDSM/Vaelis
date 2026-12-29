@@ -49,12 +49,27 @@ fn optional_fields(v: &Value, keys: &str, predicate: impl Fn(&Value) -> bool) ->
     Ok(())
 }
 
-fn strings(v: &Value) -> bool {
+fn strings_bounded(v: &Value, max_items: usize, allow_empty: bool) -> bool {
     v.as_array().is_some_and(|a| {
-        a.len() <= 256
-            && a.iter()
-                .all(|s| s.as_str().is_some_and(|s| text(s, 4096).is_ok()))
+        a.len() <= max_items
+            && a.iter().all(|s| {
+                s.as_str().is_some_and(|s| {
+                    if allow_empty && s.is_empty() {
+                        true
+                    } else {
+                        text(s, 4096).is_ok()
+                    }
+                })
+            })
     })
+}
+
+fn strings(v: &Value) -> bool {
+    strings_bounded(v, 256, false)
+}
+
+pub(crate) fn routing_strings(v: &Value) -> bool {
+    strings_bounded(v, 4096, false)
 }
 
 fn headers(v: &Value) -> Result<()> {
@@ -72,7 +87,10 @@ fn headers(v: &Value) -> Result<()> {
                 k.to_ascii_lowercase().as_str(),
                 "transfer-encoding" | "content-length" | "proxy-authorization"
             )
-            || !(v.as_str().is_some_and(|s| text(s, 2048).is_ok()) || strings(v))
+            || !(v
+                .as_str()
+                .is_some_and(|s| s.is_empty() || text(s, 2048).is_ok())
+                || strings_bounded(v, 256, true))
         {
             return Err(BAD);
         }

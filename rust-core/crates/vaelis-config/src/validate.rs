@@ -636,12 +636,17 @@ fn burst(v: &Value) -> Result<()> {
     )?;
     remote_url(string(ping, "destination")?)?;
     if let Some(url) = ping.get("connectivity") {
-        remote_url(url.as_str().ok_or(BAD)?)?;
+        let s = url.as_str().ok_or(BAD)?;
+        if !s.is_empty() {
+            remote_url(s)?;
+        }
     }
     optional_fields(ping, "httpMethod", |v| {
         matches!(v.as_str(), Some("GET" | "HEAD"))
     })?;
-    optional_fields(ping, "interval timeout", duration)?;
+    optional_fields(ping, "interval timeout", |v| {
+        v.as_str() == Some("") || duration(v)
+    })?;
     optional_fields(ping, "sampling", |v| {
         v.as_u64().is_some_and(|n| (1..=64).contains(&n))
     })
@@ -741,7 +746,10 @@ fn full(v: &Value, xray: bool) -> Result<()> {
     if xray {
         let mut links = std::collections::HashMap::new();
         for node in items {
-            if let Some(target) = node["streamSettings"]["sockopt"]["dialerProxy"].as_str() {
+            if let Some(target) = node["streamSettings"]["sockopt"]["dialerProxy"]
+                .as_str()
+                .or_else(|| node["proxySettings"]["tag"].as_str())
+            {
                 if !seen.contains(target) {
                     return Err(BAD);
                 }
@@ -809,7 +817,7 @@ fn full(v: &Value, xray: bool) -> Result<()> {
         burst(obs)?;
     }
     if let Some(route) = v.get("routing") {
-        object(route, "rules domainStrategy balancers")?;
+        object(route, "rules domainStrategy domainMatcher balancers")?;
         let mut balancers = HashSet::new();
         if let Some(list) = route.get("balancers") {
             for b in list.as_array().filter(|a| a.len() <= 128).ok_or(BAD)? {
@@ -831,29 +839,41 @@ fn full(v: &Value, xray: bool) -> Result<()> {
         optional_fields(route, "domainStrategy", |s| {
             matches!(s.as_str(), Some("AsIs" | "IPIfNonMatch" | "IPOnDemand"))
         })?;
-        for rule in route["rules"].as_array().ok_or(BAD)? {
-            object(
-                rule,
-                "type domain ip port network protocol outboundTag balancerTag",
-            )?;
-            match (rule.get("outboundTag"), rule.get("balancerTag")) {
-                (Some(t), None) if t.as_str().is_some_and(|s| seen.contains(s)) => {}
-                (None, Some(t)) if t.as_str().is_some_and(|s| balancers.contains(s)) => {}
-                _ => return Err(BAD),
-            }
-            optional_fields(rule, "protocol", safe_labels)?;
-            optional_fields(rule, "type", |v| v == "field")?;
-            optional_fields(rule, "network", Value::is_string)?;
-            optional_fields(rule, "port", |v| {
-                v.is_string() || v.as_u64().is_some_and(|n| (1..=65535).contains(&n))
-            })?;
-            optional_fields(rule, "domain ip", strings)?;
-            for k in ["domain", "ip"] {
-                if let Some(list) = rule[k].as_array() {
-                    for s in list {
-                        let s = s.as_str().ok_or(BAD)?;
-                        if s.contains(['/', '\\']) && s.parse::<IpNet>().is_err() {
-                            return Err(BAD);
+        optional_fields(route, "domainMatcher", |s| {
+            matches!(s.as_str(), Some("hybrid" | "mph" | "linear" | "asis"))
+        })?;
+        if let Some(rules) = route.get("rules") {
+            for rule in rules.as_array().ok_or(BAD)? {
+                object(
+                    rule,
+                    "type domain ip port network protocol outboundTag balancerTag ruleTag source sourcePort localPort user attrs",
+                )?;
+                match (rule.get("outboundTag"), rule.get("balancerTag")) {
+                    (Some(t), None) if t.as_str().is_some_and(|s| seen.contains(s)) => {}
+                    (None, Some(t)) if t.as_str().is_some_and(|s| balancers.contains(s)) => {}
+                    _ => return Err(BAD),
+                }
+                optional_fields(rule, "protocol user", safe_labels)?;
+                optional_fields(rule, "type", |v| v == "field")?;
+                optional_fields(
+                    rule,
+                    "network sourcePort localPort ruleTag attrs",
+                    Value::is_string,
+                )?;
+                optional_fields(rule, "port", |v| {
+                    v.is_string() || v.as_u64().is_some_and(|n| (1..=65535).contains(&n))
+                })?;
+                optional_fields(rule, "domain ip source", routing_strings)?;
+                for k in ["domain", "ip"] {
+                    if let Some(list) = rule[k].as_array() {
+                        for s in list {
+                            let s = s.as_str().ok_or(BAD)?;
+                            if !s.starts_with("regexp:")
+                                && s.contains(['/', '\\'])
+                                && s.parse::<IpNet>().is_err()
+                            {
+                                return Err(BAD);
+                            }
                         }
                     }
                 }

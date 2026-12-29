@@ -531,47 +531,18 @@ impl App {
                                 };
                                 let caption =
                                     IconStyle::on_surface(&p, p.subtle, surface, hc).foreground;
-                                let side = (rt.caption_size * 1.6).ceil().max(24.);
-                                let badge = Rect::from_center_size(
-                                    pos2(rect.left() + side / 2. + 5., rect.center().y),
-                                    Vec2::splat(side),
-                                );
-                                ui.painter().rect_filled(
-                                    badge,
-                                    6,
-                                    if active { p.panel } else { p.field },
-                                );
-                                ui.painter().rect_stroke(
-                                    badge,
-                                    6,
-                                    Stroke::new(1_f32, p.line),
-                                    egui::StrokeKind::Inside,
-                                );
-                                let initial: String =
-                                    name.chars().next().unwrap_or('•').to_uppercase().collect();
-                                ui.painter().with_clip_rect(badge).text(
-                                    badge.center(),
-                                    Align2::CENTER_CENTER,
-                                    initial,
-                                    medium(rt.caption_size),
-                                    if active { p.tint } else { p.text },
-                                );
                                 let right_reserve =
-                                    if show_refresh { refresh_side + 7. } else { 6. };
+                                    if show_refresh { refresh_side + 12. } else { 8. };
                                 let count_galley = ui.painter().layout_no_wrap(
                                     count.to_string(),
                                     body(rt.caption_size),
                                     caption,
                                 );
-                                let count_w = count_galley.size().x + 6.;
-                                let text_left = badge.right() + 6.;
+                                let count_w = count_galley.size().x + 8.;
+                                let text_left = rect.left() + 8.;
                                 let text_right =
                                     (rect.right() - right_reserve - count_w).max(text_left);
-                                let count_y = if quota.is_empty() {
-                                    rect.center().y
-                                } else {
-                                    rect.top() + height * 0.28
-                                };
+                                let count_y = rect.center().y;
                                 ui.painter().galley(
                                     pos2(
                                         rect.right() - right_reserve - count_galley.size().x,
@@ -604,7 +575,7 @@ impl App {
                                     );
                                     let bot_area = Rect::from_min_max(
                                         pos2(text_left, rect.center().y - 1.),
-                                        pos2(rect.right() - right_reserve, rect.bottom() - 4.),
+                                        pos2(text_right, rect.bottom() - 4.),
                                     );
                                     c::clipped(
                                         ui,
@@ -1802,59 +1773,10 @@ impl App {
                 }
                 c::rule(ui);
                 let selected = self.catalog.selection.len();
-                let archived = self
-                    .catalog
-                    .filter
-                    .group
-                    .is_some_and(|g| self.catalog.archived_groups.contains(&g));
-                let test_count = if archived {
-                    0
-                } else if selected == 0 {
-                    count
-                } else {
-                    selected
-                };
-                let test_ids = |selection: &BTreeSet<Id>| {
-                    self.catalog
-                        .index
-                        .rows
-                        .iter()
-                        .map(|&i| &source[i])
-                        .filter(|p| {
-                            !self.catalog.archived_groups.contains(&p.group)
-                                && (selected == 0 || selection.contains(&p.id))
-                        })
-                        .map(|p| p.id)
-                        .collect()
-                };
-                let test_label = format!(
-                    "{} ({})",
-                    if selected == 0 {
-                        l.t("Проверить показанные", "Test shown")
-                    } else {
-                        l.t("Проверить выбранные", "Test selected")
-                    },
-                    test_count
-                );
-                let test = |ui: &mut Ui| {
-                    ui.add_enabled_ui(ready && test_count > 0, |ui| {
-                        c::plain(ui, &test_label, Some(Icon::Activity)).clicked()
-                    })
-                    .inner
-                };
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.;
                     if selected == 0 {
                         c::secondary(ui, l.profiles(count));
-                        let space = ui.available_width()
-                            - c::button_width(ui, &test_label, true)
-                            - ui.spacing().item_spacing.x;
-                        if space > 0. {
-                            ui.add_space(space);
-                        }
-                        if test(ui) {
-                            action = Some((ItemAction::Test, test_ids(&self.catalog.selection)));
-                        }
                     } else {
                         if c::tool(ui, Icon::Close, l.t("Снять выделение", "Clear selection"))
                             .clicked()
@@ -1898,10 +1820,6 @@ impl App {
                                 .clicked()
                             {
                                 do_action(ItemAction::Copy);
-                            }
-                            if test(ui) {
-                                action =
-                                    Some((ItemAction::Test, test_ids(&self.catalog.selection)));
                             }
                         }
                     }

@@ -635,22 +635,38 @@ fn catalog_tests_exact_shown_and_selected_snapshots() {
     assert!(w.app.catalog.index.position(archived).is_none());
     w.app.catalog.filter = Filter::default();
     w.app.catalog.filter.text = "London".into();
-    w.click("Test shown (1)");
+    let out = w.frame(vec![]);
+    let rendered: Vec<String> = out
+        .shapes
+        .iter()
+        .filter_map(|item| match &item.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !rendered
+            .iter()
+            .any(|t| t.contains("Test shown") || t.contains("Проверить показанные")),
+        "redundant bottom Test shown button should be removed"
+    );
+    w.click_id(egui::Id::new("more_tests"));
     assert!(matches!(&w.app.dialog, Some(Dialog::Test(ids, ..)) if ids == &[7]));
     w.app.dismiss();
+
     w.app.catalog.filter.text.clear();
     w.frame(vec![]);
     w.app.catalog.selection.extend([7, 9]);
-    w.click("Test selected (2)");
-    assert!(matches!(&w.app.dialog, Some(Dialog::Test(ids, ..)) if ids == &[7, 9]));
-    w.app.dismiss();
+    let out = w.frame(vec![]);
+    assert!(!out.shapes.iter().any(|item| match &item.shape {
+        egui::Shape::Text(t) => t.galley.text().contains("Test selected"),
+        _ => false,
+    }));
+
     w.app.catalog.filter.group = Some(4);
     w.frame(vec![]);
     assert!(w.app.catalog.index.position(archived).is_some());
-    w.click("Test shown (0)");
-    assert!(w.app.dialog.is_none());
-    w.app.catalog.selection.insert(archived);
-    w.click("Test selected (0)");
+    w.click_id(egui::Id::new("more_tests"));
     assert!(w.app.dialog.is_none());
 
     w.app.request_start(Start {
@@ -1180,7 +1196,7 @@ fn advanced_test_dialog_stays_on_profiles() {
     w.click_id(egui::Id::new("more_tests"));
     assert!(matches!(
         w.app.dialog,
-        Some(Dialog::Test(_, dto::TestKind::Tcp, ..))
+        Some(Dialog::Test(_, dto::TestKind::Url, ..))
     ));
     w.click("Run test");
     assert!(w.app.dialog.is_none());
@@ -1445,7 +1461,23 @@ fn ping_mode_setting_persists_and_initializes_test_dialog() {
     let mut w = WindowTest::new("--mock");
     w.size = vec2(1016., 1280.);
     w.app.prefs_path = Some(prefs_path.clone());
+    assert_eq!(w.app.prefs.ping_mode, crate::preferences::PingMode::Url);
+
+    w.app.go(Page::Settings);
+    w.app.settings.tab = settings::Section::General;
+    w.click("TCP");
     assert_eq!(w.app.prefs.ping_mode, crate::preferences::PingMode::Tcp);
+    let saved = Preferences::load(Some(&prefs_path)).unwrap();
+    assert_eq!(saved.ping_mode, crate::preferences::PingMode::Tcp);
+
+    w.app.go(Page::Profiles);
+    w.app.catalog.filter.group = Some(2);
+    w.click_id(egui::Id::new("more_tests"));
+    assert!(matches!(
+        w.app.dialog,
+        Some(Dialog::Test(_, dto::TestKind::Tcp, ..))
+    ));
+    w.key(Key::Escape, Modifiers::NONE);
 
     w.app.go(Page::Settings);
     w.app.settings.tab = settings::Section::General;
@@ -1455,19 +1487,12 @@ fn ping_mode_setting_persists_and_initializes_test_dialog() {
     assert_eq!(saved.ping_mode, crate::preferences::PingMode::Url);
 
     w.app.go(Page::Profiles);
+    w.app.catalog.filter.group = Some(2);
     w.click_id(egui::Id::new("more_tests"));
     assert!(matches!(
         w.app.dialog,
         Some(Dialog::Test(_, dto::TestKind::Url, ..))
     ));
-    w.key(Key::Escape, Modifiers::NONE);
-
-    w.app.go(Page::Settings);
-    w.app.settings.tab = settings::Section::General;
-    w.click("TCP");
-    assert_eq!(w.app.prefs.ping_mode, crate::preferences::PingMode::Tcp);
-    let saved = Preferences::load(Some(&prefs_path)).unwrap();
-    assert_eq!(saved.ping_mode, crate::preferences::PingMode::Tcp);
 }
 
 #[test]
@@ -1581,6 +1606,7 @@ fn vpn_only_rerun_keeps_mode_and_upload_sample_indicator() {
 fn composite_profile_switches_effective_ping_and_preserves_previous_measurement() {
     let mut w = WindowTest::new("--mock");
     w.size = vec2(1280., 850.);
+    w.app.prefs.ping_mode = crate::preferences::PingMode::Tcp;
     let profiles = std::sync::Arc::make_mut(&mut w.app.store.profiles);
     let p = profiles.iter_mut().find(|p| p.id == 2).unwrap();
     p.name = "🇪🇺 Wi-Fi | Зарубежный | Авто".to_owned();
@@ -1874,5 +1900,56 @@ fn hidden_scrollbar_keeps_mouse_wheel_scrolling_working() {
             scrolled_top != first_top || w.app.catalog.visible_rows.len() > 2,
             "expected scroll offset change at {size:?}: before={first_top}, after={scrolled_top}"
         );
+    }
+}
+
+#[test]
+fn parse_server_label_recognizes_expanded_countries_and_guards_ambiguous_words() {
+    use crate::design::flags::lookup_flag;
+    use crate::server_label::parse_server_label;
+
+    for (raw, expected) in [
+        ("Hong Kong", "HK"),
+        ("UAE", "AE"),
+        ("Moldova", "MD"),
+        ("Brazil", "BR"),
+        ("Kazakhstan", "KZ"),
+        ("Lithuania", "LT"),
+        ("Egypt", "EG"),
+        ("South Korea", "KR"),
+        ("🇭🇰 Hong Kong", "HK"),
+        ("🇦🇪 Dubai", "AE"),
+        ("🇲🇩 Chisinau", "MD"),
+        ("🇧🇷 Sao Paulo", "BR"),
+        ("Гонконг", "HK"),
+        ("ОАЭ", "AE"),
+        ("Молдова", "MD"),
+        ("Бразилия", "BR"),
+        ("LT-01", "LT"),
+        ("KZ-01", "KZ"),
+        ("EG-01", "EG"),
+        ("🇱🇹 Vilnius", "LT"),
+        ("🇰🇿 Almaty", "KZ"),
+        ("🇪🇬 Cairo", "EG"),
+    ] {
+        let label = parse_server_label(raw, Lang::En);
+        let code = label
+            .declared_country
+            .and_then(lookup_flag)
+            .and_then(|t| t.code);
+        assert_eq!(
+            code,
+            Some(expected),
+            "expected {expected} for {raw:?}, got {label:?}"
+        );
+    }
+
+    for (raw, rejected) in [("Node AT Night", "AT"), ("Relay BY Fast", "BY")] {
+        let label = parse_server_label(raw, Lang::En);
+        let code = label
+            .declared_country
+            .and_then(lookup_flag)
+            .and_then(|t| t.code);
+        assert_ne!(code, Some(rejected), "false positive {rejected} on {raw:?}");
     }
 }

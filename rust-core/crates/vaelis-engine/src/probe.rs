@@ -208,6 +208,21 @@ fn direct_speed(direct: &str) -> Result<(Prepared, MixedAuth)> {
     Ok((prepared, auth))
 }
 
+/// Start an ephemeral authenticated local listener bound directly to the
+/// physical interface so subscription updates can bypass an active VPN tunnel.
+pub fn direct_listener(
+    engines: &Engines,
+    direct: &str,
+    cancel: &AtomicBool,
+) -> Result<(Running, u16, MixedAuth)> {
+    let deadline = Instant::now() + Duration::from_secs(12);
+    remaining(deadline, cancel)?;
+    let (prepared, auth) = direct_speed(direct)?;
+    let proxy = engines.start_until(prepared, cancel, Some(deadline))?;
+    let port = proxy.port().ok_or(Error::Internal)?;
+    Ok((proxy, port, auth))
+}
+
 fn bps(bytes: u64, ms: u64) -> u64 {
     bytes.saturating_mul(8000) / ms.max(1)
 }

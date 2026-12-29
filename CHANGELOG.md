@@ -2,6 +2,15 @@
 
 All notable changes to **Vaelis** are documented in this file.
 
+## [0.4.0] — 2026-12-29
+
+### Fixed & Improved
+- **Subscription Refresh & Xray Panel Compatibility:** added resilient direct-network retry (bypassing active TUN via the physical adapter) and `"Throne/1.0.0"` User-Agent fallback for subscription refreshes, ignored malformed `Subscription-UserInfo` header tokens cleanly, skipped informational `freedom`-only banner items inside multi-element Xray JSON arrays while keeping security validation strict, raised max single-profile payload to `512 KiB`, pruned JSON `null` fields and harmless panel metadata (`fakedns`, `proxySettings: null`, empty `serverName: ""` / `connectivity: ""` / `fallbackTag: ""`, `freedom` `domainStrategy`/`fragment`/`noises`, `blackhole` `response`, `tcpSettings`/`raw` transport, safe `sockopt` TCP fields, `regexp:` backslashes, and expanded routing lists).
+- **Accurate Default Ping Mode (`URL`) & One-Time Migration:** changed default group ping mode from `TCP` to `URL` so CDN-fronted nodes behind shared TCP relays report real end-to-end exit latency, and added a one-time `prefs_version` (`4`) migration in `Preferences::load` while preserving user choices thereafter.
+- **Expanded Country Flag Atlas & Name Recognition:** expanded `assets/flags/atlas.png` from 21 to **73 countries/regions + neutral icon** (`Hong Kong`, `UAE`, `Moldova`, `Brazil`, `Kazakhstan`, `Lithuania`, `Egypt`, `South Korea`, and 44 more) with RU/EN/emoji/code parsing in `server_label.rs` and word-ambiguity guards (`AT`, `BY`, `AM`, `ID`, `IS`, `BE`, `MY`).
+- **Cleaner Subscription Sidebar & Profile Footer:** removed redundant single-letter subscription badges, aligned profile counts vertically on the refresh-button axis without colliding with quota captions, and removed the redundant bottom `"Проверить показанные"` / `"Проверить выбранные"` buttons in favor of the top **Пинг** / `…` controls.
+- **Home, Accent Picker & Tray Popup Polish:** guaranteed a readable minimum height (`136 pt`) for the **Home** traffic graph when the inline **Speedtest** card is open, widened the HSV accent **HEX** field so `#5b53c4` renders without clipping, and pinned the **Tray Popup** footer (`Открыть Vaelis`, **Settings**, **Restart core**, **Quit**) in a dedicated bottom panel with refined framed controls so Quit and Restart remain visible even on height-constrained viewports.
+
 ## [0.3.7] — 2026-12-29
 
 ### Fixed & Improved

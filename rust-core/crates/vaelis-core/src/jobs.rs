@@ -335,7 +335,15 @@ impl Jobs {
         });
         Ok(id)
     }
-    pub fn refresh(&mut self, db: &Store, route: bool, id: Id) -> Result<u64> {
+    pub fn refresh(
+        &mut self,
+        db: &Store,
+        engines: &Engines,
+        settings: &Settings,
+        tun_active: bool,
+        route: bool,
+        id: Id,
+    ) -> Result<u64> {
         if self.download_count() >= MAX_DOWNLOADS {
             return Err(Error::Busy);
         }
@@ -349,18 +357,52 @@ impl Jobs {
         let job = self.id()?;
         let cancel = Flag::default();
         let flag = cancel.clone();
+        let engines = engines.clone();
+        let direct_dns = settings.dns.direct.clone();
         let worker = Builder::new()
             .name("refresh".into())
             .spawn(move || {
-                let data = vaelis_net::download(&source, hwid.as_ref(), &flag)?;
-                if route {
-                    Ok(Fetched::Route(Box::new(vaelis_routing::from_share(
-                        &data.data.0,
-                    )?)))
-                } else {
-                    let profiles = vaelis_subscription::parse_remote(&data.data.0)?;
-                    Ok(Fetched::Servers(profiles, data.quota))
+                let try_fetch = |via: Option<(u16, &MixedAuth)>, compat_ua: bool| {
+                    let data =
+                        vaelis_net::download_with(&source, hwid.as_ref(), via, compat_ua, &flag)?;
+                    if route {
+                        Ok(Fetched::Route(Box::new(vaelis_routing::from_share(
+                            &data.data.0,
+                        )?)))
+                    } else {
+                        let profiles = vaelis_subscription::parse_remote(&data.data.0)?;
+                        Ok(Fetched::Servers(profiles, data.quota))
+                    }
+                };
+                let mut outcome = try_fetch(None, false);
+                if !route && matches!(outcome, Err(Error::InvalidSubscription | Error::Network)) {
+                    let compat = try_fetch(None, true);
+                    if compat.is_ok() {
+                        outcome = compat;
+                    }
                 }
+                if tun_active
+                    && matches!(
+                        outcome,
+                        Err(Error::Network | Error::Timeout | Error::InvalidSubscription)
+                    )
+                    && let Ok((_guard, port, auth)) =
+                        vaelis_engine::direct_listener(&engines, &direct_dns, &flag)
+                {
+                    let mut direct_res = try_fetch(Some((port, &auth)), false);
+                    if !route
+                        && matches!(direct_res, Err(Error::InvalidSubscription | Error::Network))
+                    {
+                        let compat = try_fetch(Some((port, &auth)), true);
+                        if compat.is_ok() {
+                            direct_res = compat;
+                        }
+                    }
+                    if direct_res.is_ok() {
+                        outcome = direct_res;
+                    }
+                }
+                outcome
             })
             .map_err(|_| Error::Unavailable)?;
         let key = (route, id);
@@ -376,8 +418,10 @@ impl Jobs {
     pub fn automatic(
         &mut self,
         db: &Store,
+        engines: &Engines,
         settings: &Settings,
         active_route: Option<Id>,
+        tun_active: bool,
     ) -> Result<()> {
         self.attempts.retain(|_, v| v.elapsed() < RETRY);
         if settings.refresh_minutes == 0 && settings.route_refresh_minutes == 0 {
@@ -398,7 +442,7 @@ impl Jobs {
             {
                 continue;
             }
-            if let Err(e) = self.refresh(db, route, id) {
+            if let Err(e) = self.refresh(db, engines, settings, tun_active, route, id) {
                 self.attempts.insert((route, id), Instant::now());
                 last_error = Some(e);
             }

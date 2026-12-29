@@ -121,11 +121,12 @@ fn accent_circles(ui: &mut Ui, l: Lang, current: Color32) -> Option<String> {
 }
 
 fn hex_width(ui: &Ui) -> f32 {
-    c::text_width(
-        ui,
-        "#FFFFFF",
-        egui::TextStyle::Monospace.resolve(ui.style()),
-    ) + 12.
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    let sample = ["#FFFFFF", "#5b53c4", "#WWWWWW"]
+        .into_iter()
+        .map(|s| c::text_width(ui, s, font.clone()))
+        .fold(0.0_f32, f32::max);
+    sample + ui.spacing().button_padding.x * 2. + 24.
 }
 
 #[derive(Default)]
@@ -1872,6 +1873,36 @@ mod tests {
             );
             assert_ne!(ThemeRuntime::get(&ctx).light.canvas, before);
             assert!(app.settings.theme_editor.theme.is_none());
+        }
+    }
+
+    #[test]
+    fn hex_input_width_fits_sample_hex_without_clipping() {
+        let ctx = Context::default();
+        tokens::install_fonts(&ctx);
+        for scale in [85, 100, 130] {
+            let rt = ThemeRuntime::from_parts(
+                Palette::LIGHT,
+                Palette::DARK,
+                None,
+                Density::Standard,
+                CornerStyle::Apple,
+                scale,
+            );
+            tokens::install_runtime(&ctx, tokens::Appearance::Dark, rt, false);
+            let _ = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let font = egui::TextStyle::Monospace.resolve(ui.style());
+                    let text_w = c::text_width(ui, "#5b53c4", font);
+                    let min_required = text_w + ui.spacing().button_padding.x * 2. + 16.;
+                    assert!(
+                        hex_width(ui) >= min_required,
+                        "hex_width {} < required {} at scale {scale}",
+                        hex_width(ui),
+                        min_required
+                    );
+                });
+            });
         }
     }
 }

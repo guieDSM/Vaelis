@@ -29,12 +29,17 @@ pub enum Scope {
     Group(Id),
 }
 pub const MAX_RECENT: usize = 24;
+pub const PREFS_VERSION: u8 = 4;
+
+fn default_legacy_prefs_version() -> u8 {
+    0
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PingMode {
-    #[default]
     Tcp,
+    #[default]
     Url,
 }
 
@@ -91,6 +96,8 @@ fn default_sources_width() -> u16 {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Preferences {
+    #[serde(default = "default_legacy_prefs_version")]
+    pub prefs_version: u8,
     pub lang: Lang,
     #[serde(default)]
     pub ping_mode: PingMode,
@@ -150,6 +157,7 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            prefs_version: PREFS_VERSION,
             lang: Lang::Ru,
             ping_mode: PingMode::default(),
             window: WindowGeometry::default(),
@@ -484,6 +492,10 @@ impl Preferences {
             prefs.system_proxy = false;
             prefs.system_dns = false;
         }
+        if prefs.prefs_version < PREFS_VERSION {
+            prefs.ping_mode = PingMode::Url;
+            prefs.prefs_version = PREFS_VERSION;
+        }
         Ok(prefs)
     }
 
@@ -576,7 +588,8 @@ mod tests {
             fs::write(&file, r#"{"lang":"en","theme":"dark","log_limit":500}"#).unwrap();
             let loaded = Preferences::load(Some(&file)).unwrap();
             assert_eq!(loaded.last_scope, None);
-            assert_eq!(loaded.ping_mode, PingMode::Tcp);
+            assert_eq!(loaded.prefs_version, PREFS_VERSION);
+            assert_eq!(loaded.ping_mode, PingMode::Url);
             assert_eq!(loaded.window, WindowGeometry::default());
             assert_eq!(loaded.window.restore_size(), [1016., 704.]);
             assert_eq!(loaded.extension_setup_version, None);
@@ -590,6 +603,21 @@ mod tests {
             assert!(!loaded.compact_sidebar);
             assert!(loaded.accent_override.is_none());
         }
+    }
+
+    #[test]
+    fn legacy_tcp_ping_mode_migrates_once_to_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("ui.json");
+        fs::write(&file, r#"{"lang":"ru","theme":"dark","ping_mode":"tcp"}"#).unwrap();
+        let mut migrated = Preferences::load(Some(&file)).unwrap();
+        assert_eq!(migrated.prefs_version, PREFS_VERSION);
+        assert_eq!(migrated.ping_mode, PingMode::Url);
+        migrated.ping_mode = PingMode::Tcp;
+        migrated.save(&file).unwrap();
+        let reloaded = Preferences::load(Some(&file)).unwrap();
+        assert_eq!(reloaded.prefs_version, PREFS_VERSION);
+        assert_eq!(reloaded.ping_mode, PingMode::Tcp);
     }
 
     #[test]
