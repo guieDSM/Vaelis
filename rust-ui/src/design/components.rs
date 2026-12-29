@@ -294,12 +294,43 @@ pub fn button_sized(
     corner_radius: Option<u8>,
     explicit_id: Option<Id>,
 ) -> Response {
+    let rt = super::themes::ThemeRuntime::get(ui.ctx());
+    button_with_height(
+        ui,
+        label,
+        symbol,
+        kind,
+        min_size,
+        min_size.y.max(rt.control),
+        pad_x,
+        font_pt,
+        icon_pt,
+        gap,
+        corner_radius,
+        explicit_id,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn button_with_height(
+    ui: &mut Ui,
+    label: &str,
+    symbol: Option<Icon>,
+    kind: Kind,
+    min_size: Vec2,
+    height: f32,
+    pad_x: f32,
+    font_pt: f32,
+    icon_pt: f32,
+    gap: f32,
+    corner_radius: Option<u8>,
+    explicit_id: Option<Id>,
+) -> Response {
     let is_icon = label.is_empty();
     let p = Palette::get(ui);
     let rt = super::themes::ThemeRuntime::get(ui.ctx());
     let hc = high_contrast_palette(&p);
     let radius = corner_radius.unwrap_or(rt.radius);
-    let height = min_size.y.max(rt.control);
     let galley = ui
         .painter()
         .layout_no_wrap(label.into(), medium(font_pt), p.text);
@@ -524,6 +555,24 @@ pub fn plain(ui: &mut Ui, label: &str, symbol: Option<Icon>) -> Response {
 }
 pub fn quiet(ui: &mut Ui, label: &str) -> Response {
     button(ui, label, None, Kind::Quiet)
+}
+pub fn inline_quiet(ui: &mut Ui, label: &str) -> Response {
+    let rt = super::themes::ThemeRuntime::get(ui.ctx());
+    let height = (rt.body_size + 10.).max(24.);
+    button_with_height(
+        ui,
+        label,
+        None,
+        Kind::Quiet,
+        Vec2::ZERO,
+        height,
+        6.,
+        rt.body_size,
+        layout::ICON,
+        6.,
+        None,
+        None,
+    )
 }
 pub fn tool(ui: &mut Ui, symbol: Icon, label: &str) -> Response {
     let r = button(ui, "", Some(symbol), Kind::Quiet);

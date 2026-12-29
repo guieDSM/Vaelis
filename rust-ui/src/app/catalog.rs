@@ -24,6 +24,8 @@ pub(super) struct Catalog {
     anchor: Option<usize>,
     pub(super) inspected: Option<Id>,
     pub(super) reveal: Option<Id>,
+    header_height: f32,
+    reset_scroll: bool,
     best: Option<(u64, u64, Id, u32)>,
     recommendation_key: Option<(u64, u64, Id)>,
     candidate: Option<(Id, u32)>,
@@ -769,20 +771,21 @@ impl App {
         (true, wide)
     }
 
-    fn source_header(&mut self, ui: &mut Ui) {
+    fn source_header(&mut self, ui: &mut Ui, show_group_name: bool) {
         let l = self.prefs.lang;
-        if let Some(g) = self
+        let sub = self
             .catalog
             .filter
             .group
             .and_then(|id| self.store.group(id))
             .filter(|g| g.subscribed && !g.archived)
-        {
-            let id = g.id;
-            let name = g.name.clone();
-            let quota = summary(g, l);
-            ui.horizontal_wrapped(|ui| {
-                c::section(ui, &name);
+            .map(|g| (g.id, g.name.clone(), summary(g, l)));
+        let sub_id = sub.as_ref().map(|(id, _, _)| *id);
+        ui.horizontal_wrapped(|ui| {
+            if let Some((id, name, quota)) = sub {
+                if show_group_name {
+                    c::section(ui, &name);
+                }
                 if !quota.is_empty() {
                     c::secondary(ui, quota);
                 }
@@ -803,45 +806,7 @@ impl App {
                     self.store
                         .queue(Op::Refresh { group_id: id }, Purpose::Refresh);
                 }
-            });
-            ui.horizontal_wrapped(|ui| {
-                let now = dto::now();
-                let series = self.store.series.as_ref().filter(|s| {
-                    s.finished
-                        && !s.cancelled
-                        && !self.store.pending(Purpose::Test)
-                        && (0..=crate::state::FRESH_SECONDS)
-                            .contains(&now.saturating_sub(s.started))
-                });
-                let key = series.map(|s| (s.job, self.store.catalog_version, id));
-                if key != self.catalog.recommendation_key {
-                    self.catalog.recommendation_key = key;
-                    self.catalog.candidate = key.and_then(|_| self.store.best_now(id, now));
-                    self.catalog.best = None;
-                }
-                if let Some((job, version, pid, ms)) = self.catalog.best
-                    && version == self.store.catalog_version
-                    && series.is_some_and(|s| s.job == job)
-                    && let Some(p) = self.store.profile(pid).filter(|p| p.group == id)
-                {
-                    let title = format!(
-                        "{} · {} · {}",
-                        l.t("Лучший сейчас", "Best now"),
-                        p.label(l).short_label,
-                        l.latency(Some(ms), false)
-                    );
-                    if c::quiet(ui, &title).clicked() {
-                        self.reveal_server(pid, id);
-                    }
-                } else if let Some((pid, ms)) = self.catalog.candidate
-                    && let Some(s) = series
-                    && c::quiet(ui, l.t("Лучший сейчас", "Best now")).clicked()
-                {
-                    self.catalog.best = Some((s.job, self.store.catalog_version, pid, ms));
-                }
-            });
-        }
-        ui.horizontal_wrapped(|ui| {
+            }
             if let Some(s) = self.store.series.as_ref().filter(|s| !s.finished) {
                 let job_id = s.job;
                 ui.spinner();
@@ -891,12 +856,18 @@ impl App {
                         "URL website latency test through each server",
                     )
                 };
-                let ping = ui.add_enabled_ui(enabled, |ui| {
-                    c::plain(ui, l.t("Пинг", "Ping"), Some(Icon::Latency))
-                        .on_hover_text(ping_tip)
-                        .clicked()
-                }).inner;
-                let mode_tag = if default_kind == dto::TestKind::Tcp { "TCP" } else { "URL" };
+                let ping = ui
+                    .add_enabled_ui(enabled, |ui| {
+                        c::plain(ui, l.t("Пинг", "Ping"), Some(Icon::Latency))
+                            .on_hover_text(ping_tip)
+                            .clicked()
+                    })
+                    .inner;
+                let mode_tag = if default_kind == dto::TestKind::Tcp {
+                    "TCP"
+                } else {
+                    "URL"
+                };
                 let p = Palette::get(ui);
                 Frame::new()
                     .fill(p.field)
@@ -908,14 +879,17 @@ impl App {
                     })
                     .response
                     .on_hover_text(ping_tip);
-                let advanced = ui.add_enabled_ui(enabled, |ui| {
-                    c::tool_with_id(
-                        ui,
-                        egui::Id::new("more_tests"),
-                        Icon::More,
-                        l.t("Другие проверки", "More tests"),
-                    ).clicked()
-                }).inner;
+                let advanced = ui
+                    .add_enabled_ui(enabled, |ui| {
+                        c::tool_with_id(
+                            ui,
+                            egui::Id::new("more_tests"),
+                            Icon::More,
+                            l.t("Другие проверки", "More tests"),
+                        )
+                        .clicked()
+                    })
+                    .inner;
                 if ping || advanced {
                     let ids = shown.map(|p| p.id).collect();
                     if ping {
@@ -933,6 +907,41 @@ impl App {
                 }
             }
         });
+        if let Some(id) = sub_id {
+            let now = dto::now();
+            let series = self.store.series.as_ref().filter(|s| {
+                s.finished
+                    && !s.cancelled
+                    && !self.store.pending(Purpose::Test)
+                    && (0..=crate::state::FRESH_SECONDS).contains(&now.saturating_sub(s.started))
+            });
+            let key = series.map(|s| (s.job, self.store.catalog_version, id));
+            if key != self.catalog.recommendation_key {
+                self.catalog.recommendation_key = key;
+                self.catalog.candidate = key.and_then(|_| self.store.best_now(id, now));
+                self.catalog.best = None;
+            }
+            if let Some((job, version, pid, ms)) = self.catalog.best
+                && version == self.store.catalog_version
+                && series.is_some_and(|s| s.job == job)
+                && let Some(p) = self.store.profile(pid).filter(|p| p.group == id)
+            {
+                let title = format!(
+                    "{} · {} · {}",
+                    l.t("Лучший сейчас", "Best now"),
+                    p.label(l).short_label,
+                    l.latency(Some(ms), false)
+                );
+                if c::quiet(ui, &title).clicked() {
+                    self.reveal_server(pid, id);
+                }
+            } else if let Some((pid, ms)) = self.catalog.candidate
+                && let Some(s) = series
+                && c::quiet(ui, l.t("Лучший сейчас", "Best now")).clicked()
+            {
+                self.catalog.best = Some((s.job, self.store.catalog_version, pid, ms));
+            }
+        }
         if let Some(active) = self
             .store
             .link
@@ -1052,6 +1061,10 @@ impl App {
                 let viewport = ui.available_rect_before_wrap().intersect(ui.clip_rect());
                 ui.set_width(viewport.width().floor());
                 let rt = ThemeRuntime::get(ui.ctx());
+                let compact_h = viewport.height() < 560.;
+                if compact_h {
+                    ui.spacing_mut().item_spacing.y = rt.item_gap[1].min(4.);
+                }
                 let actions_width = c::button_width(ui, l.add(), true)
                     + c::button_width(ui, l.import(), true)
                     + ui.spacing().item_spacing.x;
@@ -1072,12 +1085,11 @@ impl App {
                         });
                     });
                 });
-                ui.add_space(9.);
+                ui.add_space(if compact_h { 2. } else { 9. });
 
                 self.catalog.refresh_groups(&self.store);
                 self.catalog.filter.active = self.store.link.runtime.profile_id;
                 self.catalog.refresh(&source, filter_changed);
-                self.source_header(ui);
                 ui.push_id("catalog_controls", |ui| {
                     ui.horizontal_wrapped(|ui| {
                         let filter = &mut self.catalog.filter;
@@ -1098,7 +1110,7 @@ impl App {
                             + 12.;
                         let remaining =
                             width - sort_width - rt.control - 2. * ui.spacing().item_spacing.x;
-                        let search_width = if remaining < 152. * rt.scale {
+                        let search_width = if remaining < 100. * rt.scale {
                             width
                         } else {
                             remaining
@@ -1135,75 +1147,19 @@ impl App {
                     });
                 });
                 let hc = c::server_high_contrast(&self.prefs.theme_preset);
-                ui.horizontal_wrapped(|ui| {
-                    let f = &mut self.catalog.filter;
-                    let failed = self.catalog.index.failed;
-                    let collapse = match l {
-                        Lang::Ru => format!("Свернуть без ответа ({failed})"),
-                        Lang::En => format!("Hide unresponsive ({failed})"),
-                    };
-                    if ui.checkbox(&mut f.hide_failed, collapse).changed() {
-                        filter_changed = true;
-                    }
-                    if c::quiet(ui, l.t("Сбросить фильтры", "Clear filters")).clicked()
-                    {
-                        f.clear_filters();
-                        filter_changed = true;
-                    }
-                    if f.scope() != Scope::All
-                        && c::quiet(ui, l.t("Искать во всех", "Search all")).clicked()
-                    {
-                        f.change_scope(Scope::All, &[]);
-                        filter_changed = true;
-                    }
-                });
                 if filter_changed {
                     self.catalog.refresh(&source, true);
                 }
-                ui.add_space(4.);
-                let count = self.catalog.index.rows.len();
-                if count == 0 {
-                    if self.store.loading() {
-                        c::secondary(ui, l.t("Загрузка профилей…", "Loading profiles…"));
-                        return;
-                    }
-                    let empty = source.is_empty();
-                    c::empty(
-                        ui,
-                        Icon::Profiles,
-                        if empty {
-                            l.t("Добавьте первый профиль", "Add your first profile")
-                        } else {
-                            l.t("Нет подходящих профилей", "No matching profiles")
-                        },
-                        if empty {
-                            l.t(
-                                "Вставьте ссылку, откройте файл или создайте профиль вручную.",
-                                "Paste a link, open a file or create a profile manually.",
-                            )
-                        } else {
-                            l.t(
-                                "Измените запрос или выберите другую группу.",
-                                "Change your search or choose another group.",
-                            )
-                        },
-                    );
-                    ui.vertical_centered(|ui| {
-                        if empty
-                            && c::plain(
-                                ui,
-                                l.t("Вставить из буфера", "Paste from clipboard"),
-                                Some(Icon::Clipboard),
-                            )
-                            .clicked()
-                        {
-                            self.paste(Destination::Auto);
-                        }
-                    });
+                ui.add_space(if compact_h { 2. } else { 4. });
+                let initial_count = self.catalog.index.rows.len();
+                if initial_count == 0 && self.store.loading() {
+                    c::secondary(ui, l.t("Загрузка профилей…", "Loading profiles…"));
                     return;
                 }
                 let mut action = None;
-                if let Some(id) = self.catalog.inspected {
+                if initial_count > 0
+                    && let Some(id) = self.catalog.inspected
+                {
                     if let Some(row) = self.store.profile(id) {
                         let active = self.store.link.runtime.profile_id == Some(id);
                         let mut close = false;
@@ -1453,14 +1409,16 @@ impl App {
                 } else {
                     2. * rt.control + ui.spacing().item_spacing.y
                 };
+                let max_h = if initial_count == 0 {
+                    ui.available_height()
+                } else {
+                    (ui.available_height() - footer_h - 2. * rt.item_gap[1] - 3.).max(row_height)
+                };
                 let mut list = c::vertical_scroll()
                     .id_salt("catalog")
                     .auto_shrink([false, false])
-                    .max_height(
-                        (ui.available_height() - footer_h - 2. * rt.item_gap[1] - 3.)
-                            .max(row_height),
-                    );
-                if filter_changed {
+                    .max_height(max_h);
+                if filter_changed || std::mem::take(&mut self.catalog.reset_scroll) {
                     list = list.vertical_scroll_offset(0.);
                 }
                 if let Some(id) = self.catalog.reveal.take()
@@ -1471,260 +1429,377 @@ impl App {
                         .iter()
                         .position(|&i| source[i].id == id)
                 {
-                    list = list.vertical_scroll_offset(n as f32 * row_height);
+                    list = list
+                        .vertical_scroll_offset(self.catalog.header_height + n as f32 * row_height);
                 }
-                ui.push_id("profile_rows", |ui| {
-                    ui.spacing_mut().item_spacing.y = 0.;
-                    list.show_rows(ui, row_height, count, |ui, range| {
-                        for n in range {
-                            let row = &source[self.catalog.index.rows[n]];
-                            let id = row.id;
-                            let selected = self.catalog.selection.contains(&id);
-                            let current = self.store.link.selected == Some(id);
-                            let active = self.store.link.runtime.profile_id == Some(id);
-                            let group = self
-                                .catalog
-                                .filter
-                                .group
-                                .is_none()
-                                .then(|| self.catalog.groups.get(&row.group).map(String::as_str))
-                                .flatten();
-                            let series = self.store.series.as_ref().filter(|s| {
-                                matches!(s.kind, dto::TestKind::Tcp | dto::TestKind::Url)
-                                    && s.targets.contains(&id)
-                            });
-                            let result = series.and_then(|_| self.store.test_results.get(&id));
-                            let previous = l.latency(row.latency, row.unavailable);
-                            let (latency, tip) = match (series, result) {
-                                (Some(s), Some(r)) if r.error.is_none() => (
-                                    l.latency(r.latency_ms, false),
-                                    if s.kind == dto::TestKind::Tcp {
-                                        "TCP"
-                                    } else {
-                                        "URL"
-                                    }
-                                    .to_owned(),
-                                ),
-                                (_, Some(r)) if r.error.is_some() => {
-                                    let error = r
-                                        .error
-                                        .map(Issue::from_operation)
-                                        .unwrap_or(Issue::Unsupported);
-                                    let value = if matches!(
-                                        error,
-                                        Issue::Network | Issue::OperationTimeout
-                                    ) {
-                                        l.latency(None, true)
-                                    } else if row.latency.is_some() {
-                                        previous
-                                    } else {
-                                        unsupported.to_owned()
-                                    };
-                                    (
-                                        value,
-                                        format!(
-                                            "{} · {}",
-                                            l.t("Последняя проверка", "Last test"),
-                                            l.error(error)
-                                        ),
-                                    )
-                                }
-                                (Some(s), None) if !s.finished => {
-                                    ("…".into(), l.t("Проверяется", "Testing").to_owned())
-                                }
-                                _ => (
-                                    previous,
-                                    l.t(
-                                        "Предыдущий замер · тип неизвестен",
-                                        "Previous measurement · type unknown",
-                                    )
-                                    .to_owned(),
-                                ),
+                list.show_viewport(ui, |ui, scroll_viewport| {
+                    ui.set_width(viewport.width().floor());
+                    if compact_h {
+                        ui.spacing_mut().item_spacing.y = rt.item_gap[1].min(4.);
+                    }
+                    let content_top = ui.cursor().min.y;
+                    self.source_header(ui, wide_sources || !compact_h);
+                    let mut list_filter_changed = false;
+                    ui.scope(|ui| {
+                        ui.spacing_mut().interact_size.y = (rt.body_size + 10.).max(24.);
+                        ui.horizontal_wrapped(|ui| {
+                            let f = &mut self.catalog.filter;
+                            let failed = self.catalog.index.failed;
+                            let collapse = match l {
+                                Lang::Ru => format!("Свернуть без ответа ({failed})"),
+                                Lang::En => format!("Hide unresponsive ({failed})"),
                             };
-                            let label = row.label(l);
-                            let inspect = ui
-                                .push_id(("profile", id), |ui| {
-                                    let bounds = viewport.intersect(ui.clip_rect());
-                                    let (_, mut row_rect) =
-                                        ui.allocate_space(vec2(bounds.width().floor(), row_height));
-                                    row_rect.min.x = bounds.left();
-                                    row_rect.max.x = bounds.left() + bounds.width().floor();
-                                    let slots = metrics.slots(row_rect);
-                                    let area = slots.identity;
-                                    let r =
-                                        ui.interact(area, ui.id().with("identity"), Sense::click());
-                                    let bg = c::row_background(
-                                        ui,
-                                        &r,
-                                        selected || self.catalog.inspected == Some(id),
-                                    );
-                                    r.widget_info(|| {
-                                        egui::WidgetInfo::selected(
-                                            egui::WidgetType::SelectableLabel,
-                                            true,
-                                            selected,
+                            if ui.checkbox(&mut f.hide_failed, collapse).changed() {
+                                list_filter_changed = true;
+                            }
+                            if c::inline_quiet(ui, l.t("Сбросить фильтры", "Clear filters"))
+                                .clicked()
+                            {
+                                f.clear_filters();
+                                list_filter_changed = true;
+                            }
+                            if f.scope() != Scope::All
+                                && c::inline_quiet(ui, l.t("Искать во всех", "Search all"))
+                                    .clicked()
+                            {
+                                f.change_scope(Scope::All, &[]);
+                                list_filter_changed = true;
+                            }
+                        });
+                    });
+                    if list_filter_changed {
+                        self.catalog.reset_scroll = true;
+                        self.catalog.refresh(&source, true);
+                    }
+                    ui.add_space(if compact_h { 2. } else { 4. });
+                    let count = self.catalog.index.rows.len();
+                    let rows_top = ui.cursor().min.y;
+                    let header_h = (rows_top - content_top).max(0.);
+                    self.catalog.header_height = header_h;
+                    if count == 0 {
+                        let empty = source.is_empty();
+                        c::empty(
+                            ui,
+                            Icon::Profiles,
+                            if empty {
+                                l.t("Добавьте первый профиль", "Add your first profile")
+                            } else {
+                                l.t("Нет подходящих профилей", "No matching profiles")
+                            },
+                            if empty {
+                                l.t(
+                                    "Вставьте ссылку, откройте файл или создайте профиль вручную.",
+                                    "Paste a link, open a file or create a profile manually.",
+                                )
+                            } else {
+                                l.t(
+                                    "Измените запрос или выберите другую группу.",
+                                    "Change your search or choose another group.",
+                                )
+                            },
+                        );
+                        ui.vertical_centered(|ui| {
+                            if empty
+                                && c::plain(
+                                    ui,
+                                    l.t("Вставить из буфера", "Paste from clipboard"),
+                                    Some(Icon::Clipboard),
+                                )
+                                .clicked()
+                            {
+                                self.paste(Destination::Auto);
+                            }
+                        });
+                        return;
+                    }
+                    ui.set_height((header_h + count as f32 * row_height).max(0.));
+                    let view_top = (scroll_viewport.min.y - header_h).max(0.);
+                    let view_bottom = (scroll_viewport.max.y - header_h).max(0.);
+                    let mut min_row = (view_top / row_height).floor() as usize;
+                    let mut max_row = if view_bottom > 0. {
+                        (view_bottom / row_height).ceil() as usize + 1
+                    } else {
+                        0
+                    };
+                    if max_row > count {
+                        let diff = max_row.saturating_sub(min_row);
+                        max_row = count;
+                        min_row = count.saturating_sub(diff);
+                    }
+                    min_row = min_row.min(max_row);
+                    let y_min = rows_top + min_row as f32 * row_height;
+                    let y_max = rows_top + max_row as f32 * row_height;
+                    let x_range = ui.available_rect_before_wrap().x_range();
+                    let rect = Rect::from_x_y_ranges(x_range, y_min..=y_max);
+                    ui.push_id("profile_rows", |ui| {
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.;
+                            ui.skip_ahead_auto_ids(min_row);
+                            for n in min_row..max_row {
+                                let row = &source[self.catalog.index.rows[n]];
+                                let id = row.id;
+                                let selected = self.catalog.selection.contains(&id);
+                                let current = self.store.link.selected == Some(id);
+                                let active = self.store.link.runtime.profile_id == Some(id);
+                                let group = self
+                                    .catalog
+                                    .filter
+                                    .group
+                                    .is_none()
+                                    .then(|| {
+                                        self.catalog.groups.get(&row.group).map(String::as_str)
+                                    })
+                                    .flatten();
+                                let series = self.store.series.as_ref().filter(|s| {
+                                    matches!(s.kind, dto::TestKind::Tcp | dto::TestKind::Url)
+                                        && s.targets.contains(&id)
+                                });
+                                let result = series.and_then(|_| self.store.test_results.get(&id));
+                                let previous = l.latency(row.latency, row.unavailable);
+                                let (latency, tip) = match (series, result) {
+                                    (Some(s), Some(r)) if r.error.is_none() => (
+                                        l.latency(r.latency_ms, false),
+                                        if s.kind == dto::TestKind::Tcp {
+                                            "TCP"
+                                        } else {
+                                            "URL"
+                                        }
+                                        .to_owned(),
+                                    ),
+                                    (_, Some(r)) if r.error.is_some() => {
+                                        let error = r
+                                            .error
+                                            .map(Issue::from_operation)
+                                            .unwrap_or(Issue::Unsupported);
+                                        let value = if matches!(
+                                            error,
+                                            Issue::Network | Issue::OperationTimeout
+                                        ) {
+                                            l.latency(None, true)
+                                        } else if row.latency.is_some() {
+                                            previous
+                                        } else {
+                                            unsupported.to_owned()
+                                        };
+                                        (
+                                            value,
                                             format!(
-                                                "{} {} {}",
-                                                label.short_label,
-                                                group.unwrap_or_default(),
-                                                latency
+                                                "{} · {}",
+                                                l.t("Последняя проверка", "Last test"),
+                                                l.error(error)
                                             ),
                                         )
-                                    });
-                                    let mut identity = ui.new_child(
-                                        egui::UiBuilder::new()
-                                            .max_rect(Rect::from_min_max(
-                                                pos2(area.left() + 8., area.top() + 1.),
-                                                pos2(
-                                                    (area.right() - 4.).max(area.left() + 8.),
-                                                    area.bottom() - 1.,
-                                                ),
-                                            ))
-                                            .layout(egui::Layout::left_to_right(Align::Center)),
-                                    );
-                                    identity.set_clip_rect(ui.clip_rect().intersect(area));
-                                    c::server_identity(
-                                        &mut identity,
-                                        if bg == Color32::TRANSPARENT {
-                                            p.canvas
-                                        } else {
-                                            bg
-                                        },
-                                        &label,
-                                        l,
-                                        group,
-                                        hc,
-                                    );
-                                    c::clipped(
-                                        ui,
-                                        slots.latency,
-                                        &latency,
-                                        body(rt.body_size),
-                                        if result.is_some_and(|r| r.error.is_none()) {
-                                            p.text
-                                        } else {
-                                            p.subtle
-                                        },
-                                        Align::Center,
-                                    );
-                                    ui.interact(
-                                        slots.latency,
-                                        ui.id().with("latency"),
-                                        Sense::hover(),
-                                    )
-                                    .on_hover_text(format!("{latency} · {tip}"));
-                                    let inspect = r.clicked();
-                                    r.context_menu(|ui| {
-                                        if let Some(a) = item_menu(
-                                            ui,
-                                            l,
-                                            current,
-                                            active,
-                                            row.protocol == "autoselector",
-                                        ) {
-                                            action = Some((a, vec![id]));
-                                        }
-                                    });
-
-                                    let mut child = |rect| {
-                                        ui.new_child(
-                                            egui::UiBuilder::new()
-                                                .max_rect(rect)
-                                                .layout(Layout::left_to_right(Align::Center)),
+                                    }
+                                    (Some(s), None) if !s.finished => {
+                                        ("…".into(), l.t("Проверяется", "Testing").to_owned())
+                                    }
+                                    _ => (
+                                        previous,
+                                        l.t(
+                                            "Предыдущий замер · тип неизвестен",
+                                            "Previous measurement · type unknown",
                                         )
-                                    };
-                                    let fav_label = if row.favorite {
-                                        l.t("Убрать из избранного", "Remove from favorites")
-                                    } else {
-                                        l.t("В избранное", "Add to favorites")
-                                    };
-                                    let inline_favorite =
-                                        slots.favorite.left() >= row_rect.left() + 8.;
-                                    if inline_favorite {
-                                        let fav = c::favorite_star(
-                                            &mut child(slots.favorite),
-                                            row.favorite,
-                                            &self.prefs.theme_preset,
+                                        .to_owned(),
+                                    ),
+                                };
+                                let label = row.label(l);
+                                let inspect = ui
+                                    .push_id(("profile", id), |ui| {
+                                        let bounds = viewport.intersect(ui.clip_rect());
+                                        let (_, mut row_rect) = ui.allocate_space(vec2(
+                                            bounds.width().floor(),
+                                            row_height,
+                                        ));
+                                        row_rect.min.x = bounds.left();
+                                        row_rect.max.x = bounds.left() + bounds.width().floor();
+                                        let slots = metrics.slots(row_rect);
+                                        let area = slots.identity;
+                                        let r = ui.interact(
+                                            area,
+                                            ui.id().with("identity"),
+                                            Sense::click(),
                                         );
-                                        fav.widget_info(|| {
+                                        let bg = c::row_background(
+                                            ui,
+                                            &r,
+                                            selected || self.catalog.inspected == Some(id),
+                                        );
+                                        r.widget_info(|| {
                                             egui::WidgetInfo::selected(
-                                                egui::WidgetType::Checkbox,
+                                                egui::WidgetType::SelectableLabel,
                                                 true,
-                                                row.favorite,
-                                                fav_label,
+                                                selected,
+                                                format!(
+                                                    "{} {} {}",
+                                                    label.short_label,
+                                                    group.unwrap_or_default(),
+                                                    latency
+                                                ),
                                             )
                                         });
-                                        if fav.on_hover_text(fav_label).clicked() {
-                                            action = Some((ItemAction::Favorite, vec![id]));
-                                        }
-                                    }
-                                    let button_label =
-                                        if active { l.disconnect() } else { l.connect() };
-                                    let connect = child(slots.connect)
-                                        .add_enabled_ui(ready, |ui| {
-                                            c::button_sized(
-                                                ui,
-                                                button_label,
-                                                None,
-                                                c::Kind::Default,
-                                                slots.connect.size(),
-                                                12.,
-                                                rt.body_size,
-                                                0.,
-                                                0.,
-                                                None,
-                                                None,
-                                            )
-                                        })
-                                        .inner;
-                                    let more = c::tool(
-                                        &mut child(slots.more),
-                                        Icon::More,
-                                        l.t("Ещё", "More"),
-                                    );
-                                    c::focus(ui, &connect, rt.radius);
-                                    if connect.clicked() {
-                                        action = Some((ItemAction::Connect, vec![id]));
-                                    }
-                                    #[cfg(test)]
-                                    {
-                                        self.catalog.visible_rows.push([
-                                            r.rect,
-                                            slots.latency,
-                                            slots.favorite,
-                                            connect.rect,
-                                            more.rect,
-                                        ]);
-                                        self.catalog.action_rects =
-                                            Some([r.rect, slots.favorite, connect.rect, more.rect]);
-                                    }
-                                    egui::Popup::menu(&more).show(|ui| {
-                                        if !inline_favorite && ui.button(fav_label).clicked() {
-                                            action = Some((ItemAction::Favorite, vec![id]));
-                                            ui.close();
-                                        }
-                                        if let Some(a) = item_menu(
-                                            ui,
+                                        let mut identity = ui.new_child(
+                                            egui::UiBuilder::new()
+                                                .max_rect(Rect::from_min_max(
+                                                    pos2(area.left() + 8., area.top() + 1.),
+                                                    pos2(
+                                                        (area.right() - 4.).max(area.left() + 8.),
+                                                        area.bottom() - 1.,
+                                                    ),
+                                                ))
+                                                .layout(egui::Layout::left_to_right(Align::Center)),
+                                        );
+                                        identity.set_clip_rect(ui.clip_rect().intersect(area));
+                                        c::server_identity(
+                                            &mut identity,
+                                            if bg == Color32::TRANSPARENT {
+                                                p.canvas
+                                            } else {
+                                                bg
+                                            },
+                                            &label,
                                             l,
-                                            current,
-                                            active,
-                                            row.protocol == "autoselector",
-                                        ) {
-                                            action = Some((a, vec![id]));
-                                        }
-                                    });
+                                            group,
+                                            hc,
+                                        );
+                                        c::clipped(
+                                            ui,
+                                            slots.latency,
+                                            &latency,
+                                            body(rt.body_size),
+                                            if result.is_some_and(|r| r.error.is_none()) {
+                                                p.text
+                                            } else {
+                                                p.subtle
+                                            },
+                                            Align::Center,
+                                        );
+                                        ui.interact(
+                                            slots.latency,
+                                            ui.id().with("latency"),
+                                            Sense::hover(),
+                                        )
+                                        .on_hover_text(format!("{latency} · {tip}"));
+                                        let inspect = r.clicked();
+                                        r.context_menu(|ui| {
+                                            if let Some(a) = item_menu(
+                                                ui,
+                                                l,
+                                                current,
+                                                active,
+                                                row.protocol == "autoselector",
+                                            ) {
+                                                action = Some((a, vec![id]));
+                                            }
+                                        });
 
-                                    inspect
-                                })
-                                .inner;
-                            if inspect {
-                                self.catalog
-                                    .select(id, n, &source, ui.input(|i| i.modifiers));
-                                self.catalog.inspected = Some(id);
+                                        let mut child = |rect| {
+                                            ui.new_child(
+                                                egui::UiBuilder::new()
+                                                    .max_rect(rect)
+                                                    .layout(Layout::left_to_right(Align::Center)),
+                                            )
+                                        };
+                                        let fav_label = if row.favorite {
+                                            l.t("Убрать из избранного", "Remove from favorites")
+                                        } else {
+                                            l.t("В избранное", "Add to favorites")
+                                        };
+                                        let inline_favorite =
+                                            slots.favorite.left() >= row_rect.left() + 8.;
+                                        if inline_favorite {
+                                            let fav = c::favorite_star(
+                                                &mut child(slots.favorite),
+                                                row.favorite,
+                                                &self.prefs.theme_preset,
+                                            );
+                                            fav.widget_info(|| {
+                                                egui::WidgetInfo::selected(
+                                                    egui::WidgetType::Checkbox,
+                                                    true,
+                                                    row.favorite,
+                                                    fav_label,
+                                                )
+                                            });
+                                            if fav.on_hover_text(fav_label).clicked() {
+                                                action = Some((ItemAction::Favorite, vec![id]));
+                                            }
+                                        }
+                                        let button_label =
+                                            if active { l.disconnect() } else { l.connect() };
+                                        let connect = child(slots.connect)
+                                            .add_enabled_ui(ready, |ui| {
+                                                c::button_sized(
+                                                    ui,
+                                                    button_label,
+                                                    None,
+                                                    c::Kind::Default,
+                                                    slots.connect.size(),
+                                                    12.,
+                                                    rt.body_size,
+                                                    0.,
+                                                    0.,
+                                                    None,
+                                                    None,
+                                                )
+                                            })
+                                            .inner;
+                                        let more = c::tool(
+                                            &mut child(slots.more),
+                                            Icon::More,
+                                            l.t("Ещё", "More"),
+                                        );
+                                        c::focus(ui, &connect, rt.radius);
+                                        if connect.clicked() {
+                                            action = Some((ItemAction::Connect, vec![id]));
+                                        }
+                                        #[cfg(test)]
+                                        {
+                                            self.catalog.visible_rows.push([
+                                                r.rect,
+                                                slots.latency,
+                                                slots.favorite,
+                                                connect.rect,
+                                                more.rect,
+                                            ]);
+                                            self.catalog.action_rects = Some([
+                                                r.rect,
+                                                slots.favorite,
+                                                connect.rect,
+                                                more.rect,
+                                            ]);
+                                        }
+                                        egui::Popup::menu(&more).show(|ui| {
+                                            if !inline_favorite && ui.button(fav_label).clicked() {
+                                                action = Some((ItemAction::Favorite, vec![id]));
+                                                ui.close();
+                                            }
+                                            if let Some(a) = item_menu(
+                                                ui,
+                                                l,
+                                                current,
+                                                active,
+                                                row.protocol == "autoselector",
+                                            ) {
+                                                action = Some((a, vec![id]));
+                                            }
+                                        });
+
+                                        inspect
+                                    })
+                                    .inner;
+                                if inspect {
+                                    self.catalog
+                                        .select(id, n, &source, ui.input(|i| i.modifiers));
+                                    self.catalog.inspected = Some(id);
+                                }
                             }
-                        }
+                        });
                     });
                 });
+                let count = self.catalog.index.rows.len();
+                if initial_count == 0 {
+                    return;
+                }
                 c::rule(ui);
                 let selected = self.catalog.selection.len();
                 let archived = self

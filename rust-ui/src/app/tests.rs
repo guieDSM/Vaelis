@@ -1625,21 +1625,25 @@ fn composite_profile_switches_effective_ping_and_preserves_previous_measurement(
 
 #[test]
 fn profile_actions_fit_navigation_and_subscription_sidebar() {
-    let mut w = WindowTest::new("--mock");
-    w.app.go(Page::Profiles);
-    let profiles = std::sync::Arc::make_mut(&mut w.app.store.profiles);
-    let first = profiles.iter().find(|p| p.id == 2).unwrap().clone();
-    for id in 1000..1080 {
-        profiles.push(crate::model::Profile {
-            id,
-            name: "🇪🇺 Wi-Fi | Зарубежный | Самый быстрый".repeat(4),
-            protocol: "xrayconfig".into(),
-            ..first.clone()
-        });
-    }
-    w.app.store.link.runtime.profile_id = Some(2);
-    w.app.store.link.phase = Phase::Online;
-    w.app.catalog.filter.group = Some(2);
+    let build_window = || {
+        let mut w = WindowTest::new("--mock");
+        w.app.go(Page::Profiles);
+        let profiles = std::sync::Arc::make_mut(&mut w.app.store.profiles);
+        let first = profiles.iter().find(|p| p.id == 2).unwrap().clone();
+        for id in 1000..1080 {
+            profiles.push(crate::model::Profile {
+                id,
+                name: "🇪🇺 Wi-Fi | Зарубежный | Самый быстрый".repeat(4),
+                protocol: "xrayconfig".into(),
+                ..first.clone()
+            });
+        }
+        w.app.store.link.runtime.profile_id = Some(2);
+        w.app.store.link.phase = Phase::Online;
+        w.app.catalog.filter.group = Some(2);
+        w
+    };
+    let mut w = build_window();
     for (width, height) in [
         (720., 520.),
         (880., 600.),
@@ -1710,6 +1714,63 @@ fn profile_actions_fit_navigation_and_subscription_sidebar() {
     w.app.catalog.reveal = Some(1070);
     w.frame(vec![]);
     assert!(w.app.catalog.reveal.is_none());
+
+    // Simulate environments without Windows Segoe UI (fallback proportional font + narrow width).
+    let mut fallback_w = build_window();
+    let existing = fallback_w.ctx.fonts(|f| f.definitions().clone());
+    let mut fallback = egui::FontDefinitions::default();
+    for (name, data) in existing.font_data {
+        fallback.font_data.entry(name).or_insert(data);
+    }
+    let prop = fallback.families[&egui::FontFamily::Proportional].clone();
+    fallback
+        .families
+        .insert(egui::FontFamily::Name("medium".into()), prop);
+    for icon_family in [
+        "vaelis-icons-regular",
+        "vaelis-icons-bold",
+        "vaelis-icons-fill",
+    ] {
+        if let Some(keys) = existing
+            .families
+            .get(&egui::FontFamily::Name(icon_family.into()))
+        {
+            fallback
+                .families
+                .insert(egui::FontFamily::Name(icon_family.into()), keys.clone());
+        }
+    }
+    fallback_w.ctx.set_fonts(fallback);
+    fallback_w.app.prefs.lang = Lang::Ru;
+    fallback_w.app.prefs.font_scale = 130;
+    fallback_w.app.prefs.density = Density::Comfortable;
+    fallback_w.app.prefs.sources_width = 168;
+    fallback_w.app.prefs.compact_sidebar = true;
+    for (width, height) in [(720., 520.), (610., 520.)] {
+        fallback_w.size = vec2(width, height);
+        fallback_w.frame(vec![]);
+        let out = fallback_w.frame(vec![]);
+        let rows = &fallback_w.app.catalog.visible_rows;
+        assert!(
+            rows.first()
+                .is_some_and(|r| r[3].bottom() <= height && r[4].right() <= width),
+            "fallback layout clipped at {width}x{height}: {rows:?}"
+        );
+        let connect_visible = out.shapes.iter().any(|s| {
+            if let egui::Shape::Text(t) = &s.shape
+                && [Lang::Ru.connect(), Lang::Ru.disconnect()].contains(&t.galley.text())
+            {
+                let ink = t.galley.mesh_bounds.translate(t.pos.to_vec2());
+                !t.galley.elided && s.clip_rect.contains(ink.center())
+            } else {
+                false
+            }
+        });
+        assert!(
+            connect_visible,
+            "missing visible connect label at {width}x{height}: {rows:?}"
+        );
+    }
 }
 
 #[test]
