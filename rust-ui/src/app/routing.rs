@@ -179,10 +179,17 @@ impl App {
                 ),
             );
             ui.vertical_centered(|ui| {
-                if c::plain(ui, l.t("Новый маршрут", "New route"), Some(Icon::Plus)).clicked()
-                {
-                    self.show(Dialog::RouteForm(Box::default()));
-                }
+                ui.horizontal_wrapped(|ui| {
+                    if c::plain(ui, l.t("Новый маршрут", "New route"), Some(Icon::Plus)).clicked()
+                    {
+                        self.show(Dialog::RouteForm(Box::default()));
+                    }
+                    if c::plain(ui, l.t("Из файла…", "From file…"), Some(Icon::FolderOpen))
+                        .clicked()
+                    {
+                        self.file(ui.ctx(), FileJob::Read(None, Destination::Route));
+                    }
+                });
             });
             return;
         };
@@ -304,10 +311,16 @@ impl App {
                     }
                 });
             });
-            if c::plain(ui, l.t("Новый маршрут", "New route"), Some(Icon::Plus)).clicked()
-            {
-                command = Some(Command::Create);
-            }
+            ui.horizontal_wrapped(|ui| {
+                if c::plain(ui, l.t("Новый маршрут", "New route"), Some(Icon::Plus)).clicked()
+                {
+                    command = Some(Command::Create);
+                }
+                if c::plain(ui, l.t("Из файла…", "From file…"), Some(Icon::FolderOpen)).clicked()
+                {
+                    self.file(ui.ctx(), FileJob::Read(None, Destination::Route));
+                }
+            });
             if let Some((_, route)) = &self.route_view {
                 c::line(ui, 24., |ui| {
                     let (outbound, raw) = target_reference(l, &self.store, route.default_outbound);

@@ -15,9 +15,14 @@ pub fn validate_group(g: &Group) -> Result<()> {
         remote_url(&url.0)?;
     }
     if let Some(hwid) = &g.hwid {
-        text(&hwid.0, 128)?;
-        if !hwid.0.is_ascii() || g.subscription.is_none() {
+        if g.subscription.is_none() {
             return Err(Error::InvalidInput);
+        }
+        if !hwid.0.is_empty() {
+            text(&hwid.0, 128)?;
+            if !hwid.0.is_ascii() {
+                return Err(Error::InvalidInput);
+            }
         }
     }
     if g.front.is_some_and(|id| id < 0)

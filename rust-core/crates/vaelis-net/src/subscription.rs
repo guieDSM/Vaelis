@@ -47,7 +47,9 @@ fn subscription_request(
         .header("User-Agent", user_agent);
     // Never leak device HWID across a cross-origin redirect.
     if &url.origin() == initial_origin {
-        let effective_hwid = hwid.or_else(|| device.map(|d| &d.hwid));
+        let effective_hwid = hwid
+            .filter(|s| !s.0.trim().is_empty())
+            .or_else(|| device.map(|d| &d.hwid));
         if let Some(value) = effective_hwid {
             request = request.header("x-hwid", value.0.as_str());
             if let Some(dev) = device {
@@ -72,7 +74,7 @@ fn fetch_once(
 ) -> Result<ureq::http::Response<ureq::Body>> {
     let mut url = remote_url(&source.0)?;
     let initial_origin = url.origin();
-    if let Some(value) = hwid
+    if let Some(value) = hwid.filter(|s| !s.0.trim().is_empty())
         && !text(&value.0, 128)?.is_ascii()
     {
         return Err(Error::InvalidInput);
@@ -213,22 +215,9 @@ pub fn download_with(
     } else {
         SUBSCRIPTION_USER_AGENT
     };
+    let custom_hwid = hwid.filter(|s| !s.0.trim().is_empty());
     let device = hwid.and_then(|_| vaelis_sys::device_info());
-    let mut response = fetch(source, via, ua, hwid, device.as_ref(), cancel)?;
-    let needs_hwid = response
-        .headers()
-        .get("x-hwid-not-supported")
-        .and_then(|h| h.to_str().ok())
-        .is_some_and(truthy);
-    // Privacy-first auto-negotiation: only transmit machine HWID when the user
-    // explicitly enabled it OR the provider requires HWID via
-    // `x-hwid-not-supported: true` (Remnawave / Happ / MonkVPN panels).
-    if hwid.is_none()
-        && needs_hwid
-        && let Some(auto_dev) = vaelis_sys::device_info()
-    {
-        response = fetch(source, via, ua, None, Some(&auto_dev), cancel)?;
-    }
+    let response = fetch(source, via, ua, custom_hwid, device.as_ref(), cancel)?;
     let header = |key: &str| response.headers().get(key).and_then(|h| h.to_str().ok());
     if header("x-hwid-limit").is_some_and(truthy)
         || header("x-hwid-not-supported").is_some_and(truthy)
@@ -274,6 +263,16 @@ mod tests {
         let origin = remote_url("https://sub.example/").unwrap().origin();
         for (host, expected) in [("sub.example", true), ("cdn.example", false)] {
             let url = remote_url(&format!("https://{host}/")).unwrap();
+            let req_disabled = subscription_request(
+                &agent,
+                &url,
+                &origin,
+                Duration::from_secs(1),
+                SUBSCRIPTION_USER_AGENT,
+                None,
+                None,
+            );
+            assert!(!req_disabled.headers_ref().unwrap().contains_key("x-hwid"));
             let req = subscription_request(
                 &agent,
                 &url,
@@ -287,6 +286,43 @@ mod tests {
             assert_eq!(headers["user-agent"], SUBSCRIPTION_USER_AGENT);
             assert_eq!(headers.contains_key("x-hwid"), expected);
         }
+    }
+
+    #[test]
+    fn empty_hwid_override_uses_device_identity() {
+        let agent = remote(Duration::from_secs(2));
+        let url = remote_url("https://sub.example/").unwrap();
+        let origin = url.origin();
+        let dev = vaelis_sys::DeviceInfo {
+            hwid: Secret("auto-machine-guid".into()),
+            os: "Windows".into(),
+            os_version: "10.0.26100".into(),
+            model: "TestPC".into(),
+        };
+        let req_disabled = subscription_request(
+            &agent,
+            &url,
+            &origin,
+            Duration::from_secs(1),
+            SUBSCRIPTION_USER_AGENT,
+            None,
+            None,
+        );
+        assert!(!req_disabled.headers_ref().unwrap().contains_key("x-hwid"));
+        let req = subscription_request(
+            &agent,
+            &url,
+            &origin,
+            Duration::from_secs(1),
+            SUBSCRIPTION_USER_AGENT,
+            Some(&Secret(String::new())),
+            Some(&dev),
+        );
+        let headers = req.headers_ref().unwrap();
+        assert_eq!(headers["x-hwid"], "auto-machine-guid");
+        assert_eq!(headers["x-device-os"], "Windows");
+        assert_eq!(headers["x-ver-os"], "10.0.26100");
+        assert_eq!(headers["x-device-model"], "TestPC");
     }
 
     #[test]

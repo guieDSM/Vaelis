@@ -348,10 +348,20 @@ impl App {
                 if let Some(hwid) = &mut form.group.hwid {
                     c::field(
                         ui,
-                        l.t("Идентификатор устройства", "Device identifier"),
+                        l.t(
+                            "Идентификатор устройства (необязательно)",
+                            "Device identifier (optional)",
+                        ),
                         &mut hwid.0,
-                        "",
+                        l.t("Авто (HWID этого устройства)", "Auto (this device's HWID)"),
                         !form.reveal,
+                    );
+                    c::caption(
+                        ui,
+                        l.t(
+                            "Пустое поле — автоматически отправляется HWID этого ПК. Или введите свой идентификатор.",
+                            "Leave empty to automatically send this PC's HWID, or enter a custom identifier.",
+                        ),
                     );
                 }
             }

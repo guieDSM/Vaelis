@@ -2,6 +2,14 @@
 
 All notable changes to **Vaelis** are documented in this file.
 
+## [0.4.1] — 2026-12-29
+
+### Fixed & Improved
+- **Explicit Opt-In Auto-HWID & Privacy Hardening:** allowed enabling **Send HWID** (`Передавать HWID`) with an empty **Device identifier** field so Vaelis automatically sends the system device ID (`MachineGuid` on Windows / `/etc/machine-id` on Linux) and OS/model metadata without requiring manual entry, added an informative placeholder/hint in Group settings, and ensured disabled **Send HWID** never transmits device identity automatically even if a server responds with `x-hwid-not-supported`.
+- **Subscription Safety & Panel Compatibility:** prevented partial destructive subscription replacements in multi-element Xray JSON arrays when a non-banner configuration (e.g. routed direct-only or `bind_interface`) fails validation, allowed `realitySettings` using `serverNames` without a singular `serverName`, clarified HWID restriction possibility in the subscription error message while keeping the **IPC v1** wire contract strictly unchanged, and cleared stale `country` / `exit_ip` / throughput history whenever a profile's server configuration rotates.
+- **Route Import from File & Preserved Drafts:** added prominent **From file…** (**Из файла…**) buttons right next to **New route** on **Routes** and **Import from file…** inside the new-route dialog without discarding unsaved drafts when canceling the file picker, and supported JSON route files wrapped in `{"route": ...}`.
+- **Exit Flag Recognition for Colon-Delimited Relay Names:** extracted exit country flags for structured colon-separated labels such as `HUB:BG:MSK:1:DE` while preserving full labels and guarding against `host:port`, IPv6, and MAC address false positives.
+
 ## [0.4.0] — 2026-12-29
 
 ### Fixed & Improved

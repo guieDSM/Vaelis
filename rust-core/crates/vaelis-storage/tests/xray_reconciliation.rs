@@ -208,4 +208,23 @@ fn failed_diagnostic_probes_preserve_prior_throughput_and_exit_ip() {
     assert_eq!(row.download_bps, Some(555));
     assert_eq!(row.upload_bps, Some(999));
     assert_eq!(row.country.as_deref(), Some("DE"));
+
+    // Rotating the underlying server configuration must clear stale probe history.
+    let rotated = store
+        .import(
+            gid,
+            vec![choice("Preserve", "two")],
+            true,
+            &HashSet::new(),
+            None,
+        )
+        .unwrap();
+    assert_eq!(rotated.updated, [id]);
+    let row = store.members(gid).unwrap().remove(0);
+    assert_eq!(row.latency_ms, None);
+    assert_eq!(row.latency_at, 0);
+    assert_eq!(row.country, None);
+    assert_eq!(row.exit_ip, None);
+    assert_eq!(row.download_bps, None);
+    assert_eq!(row.upload_bps, None);
 }

@@ -118,6 +118,29 @@ impl WindowTest {
     }
 
     #[track_caller]
+    fn click_switch(&mut self, label: &str) {
+        let label_pos = self.text(label);
+        let output = self.frame(vec![]);
+        let knob = output
+            .shapes
+            .iter()
+            .rev()
+            .find_map(|item| {
+                if let egui::Shape::Rect(r) = &item.shape
+                    && (r.rect.width() - 38.).abs() < 0.5
+                    && (r.rect.height() - 22.).abs() < 0.5
+                    && (r.rect.center().y - label_pos.y).abs() < 16.
+                {
+                    Some(r.rect.center())
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| panic!("missing switch knob for {label}"));
+        self.click_at(knob);
+    }
+
+    #[track_caller]
     fn click_id(&mut self, id: egui::Id) {
         self.frame(vec![]);
         let _ = self.frame(vec![]);
@@ -2000,4 +2023,47 @@ fn source_header_controls_wrap_inside_viewport_across_scales_and_sizes() {
             }
         }
     }
+}
+
+#[test]
+fn group_allows_auto_hwid_with_empty_device_id_and_routes_expose_file_import() {
+    let mut w = WindowTest::new("--mock");
+    w.size = vec2(1280., 860.);
+    w.app.go(Page::Groups);
+    w.click("New group");
+    let Some(Dialog::Group(form)) = &mut w.app.dialog else {
+        panic!("expected group dialog");
+    };
+    form.group.name = "AutoHWID".into();
+    form.group.subscription = Some(dto::Secret("https://sub.example.test/list".into()));
+    form.refresh_after_save = false;
+    form.advanced = true;
+    w.text("Send HWID");
+    w.click_switch("Send HWID");
+    w.text("Auto (this device's HWID)");
+    w.click("Save");
+    w.until(|a| a.dialog.is_none() && !a.store.loading());
+    assert!(w.app.dialog_issue.is_none());
+
+    w.app.go(Page::Routes);
+    w.text("From file…");
+    w.click("New route");
+    w.text("Import from file…");
+    let Some(Dialog::RouteForm(form)) = &mut w.app.dialog else {
+        panic!("expected route form");
+    };
+    form.route.name = "Unsaved Draft".into();
+    w.app.file_origin = w.app.dialog_id;
+    w.app.report(Issue::Cancelled);
+    w.app
+        .accept_input(dto::Secret(String::new()), files::Destination::Route);
+    assert!(matches!(
+        &w.app.dialog,
+        Some(Dialog::RouteForm(form)) if form.route.name == "Unsaved Draft"
+    ));
+    w.app.accept_input(
+        dto::Secret(r#"{"name":"Imported Route","rules":[]}"#.into()),
+        files::Destination::Route,
+    );
+    assert!(matches!(&w.app.dialog, Some(Dialog::RouteImport(_))));
 }

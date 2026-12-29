@@ -23,7 +23,7 @@ pub use os::{default_interface, device_info, dns_supported, privileged, proxy_su
 pub use process::{ProcessGroup, Usage, configure_command, require_pipes, usage};
 
 /// Stable local device metadata used only when a subscription explicitly opts
-/// into HWID or requests it via `x-hwid-not-supported: true`.
+/// into HWID transmission.
 #[derive(Clone)]
 pub struct DeviceInfo {
     pub hwid: vaelis_model::Secret,

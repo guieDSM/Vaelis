@@ -271,7 +271,11 @@ impl Store {
                     .prepare_cached(
                         "UPDATE profiles SET name=?,kind=?,server=?,port=?,
                          latency_ms=CASE WHEN ?5 THEN NULL ELSE latency_ms END,
-                         latency_at=CASE WHEN ?5 THEN 0 ELSE latency_at END WHERE id=?6 AND gid=?7",
+                         latency_at=CASE WHEN ?5 THEN 0 ELSE latency_at END,
+                         country=CASE WHEN ?5 THEN NULL ELSE country END,
+                         exit_ip=CASE WHEN ?5 THEN NULL ELSE exit_ip END,
+                         download_bps=CASE WHEN ?5 THEN NULL ELSE download_bps END,
+                         upload_bps=CASE WHEN ?5 THEN NULL ELSE upload_bps END WHERE id=?6 AND gid=?7",
                     )
                     .db()?
                     .execute(params![p.name, kind, server, port, changed, id, gid])

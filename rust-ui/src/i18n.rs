@@ -252,8 +252,8 @@ impl Lang {
                 "Use a public HTTPS link without credentials or a fragment.",
             ),
             Issue::Subscription => self.t(
-                "Не удалось обработать подписку: неподдерживаемая конфигурация или неверный ответ сервера. Предыдущие профили сохранены.",
-                "Could not process the subscription: unsupported configuration or invalid server response. Previous profiles were kept.",
+                "Не удалось обработать подписку: неподдерживаемая конфигурация, ограничение HWID или неверный ответ сервера. Предыдущие профили сохранены.",
+                "Could not process the subscription: unsupported configuration, HWID restriction, or invalid server response. Previous profiles were kept.",
             ),
             Issue::Interval => self.t(
                 "Интервал обновления должен быть от 30 до 43 200 минут.",

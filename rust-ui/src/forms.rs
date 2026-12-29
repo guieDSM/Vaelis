@@ -418,13 +418,12 @@ impl GroupForm {
             }
         }
         group.name = validation::name(&group.name)?;
-        if let Some(hwid) = &group.hwid
-            && (hwid.0.len() > 128
-                || !hwid.0.is_ascii()
-                || hwid.0.is_empty()
-                || group.subscription.is_none())
-        {
-            return Err(Issue::InvalidProfile);
+        if let Some(hwid) = &mut group.hwid {
+            let trimmed = hwid.0.trim().to_owned();
+            if trimmed.len() > 128 || !trimmed.is_ascii() || group.subscription.is_none() {
+                return Err(Issue::InvalidProfile);
+            }
+            hwid.0 = trimmed;
         }
         if group.front.is_some() && group.front == group.landing {
             return Err(Issue::InvalidProfile);
@@ -519,5 +518,13 @@ mod tests {
         assert_eq!(g.build().unwrap_err(), Issue::Url);
         g.group.subscription = Some(Secret("https://example.org/a".into()));
         assert!(g.build().is_ok());
+        g.group.hwid = Some(Secret("   ".into()));
+        let built = g.build().unwrap();
+        assert_eq!(built.hwid.as_ref().map(|s| s.0.as_str()), Some(""));
+        g.group.hwid = Some(Secret("custom-hwid-01".into()));
+        assert_eq!(
+            g.build().unwrap().hwid.as_ref().map(|s| s.0.as_str()),
+            Some("custom-hwid-01")
+        );
     }
 }

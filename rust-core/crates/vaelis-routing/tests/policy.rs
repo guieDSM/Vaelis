@@ -192,6 +192,14 @@ fn invalid_fields_cannot_broaden_a_route() {
     ] {
         assert!(from_share(data).is_err(), "{data}");
     }
+    let wrapped = from_share(
+        r#"{"name":"From File","route":{"final":"proxy","rules":[{"domain_suffix":["example.org"],"outbound":"direct"}]}}"#,
+    )
+    .unwrap();
+    assert!(wrapped.raw);
+    assert_eq!(wrapped.name, "From File");
+    assert_eq!(wrapped.rules.len(), 1);
+    assert!(from_share(r#"{"route":{"rules":[]},"outbounds":[]}"#).is_err());
     for name in [
         "../ad.srs",
         "C:bad.srs",

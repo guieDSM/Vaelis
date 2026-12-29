@@ -6,7 +6,7 @@ use crate::routes::{self, Target};
 pub(super) struct RouteForm {
     pub binding: rule_sets::Binding,
     id: Option<Id>,
-    route: dto::Route,
+    pub(super) route: dto::Route,
     original: Option<dto::Route>,
     advanced: Option<String>,
     locked: bool,
@@ -288,6 +288,14 @@ impl App {
         };
         if dialog_header(ui, l, title) {
             return true;
+        }
+        if form.id.is_none() && !form.locked {
+            c::line(ui, 34., |ui| {
+                if c::quiet(ui, l.t("Загрузить из файла…", "Import from file…")).clicked()
+                {
+                    self.file(ui.ctx(), FileJob::Read(None, Destination::Route));
+                }
+            });
         }
         ui.add_enabled_ui(!form.locked, |ui| {
             c::input(

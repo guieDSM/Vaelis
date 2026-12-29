@@ -176,3 +176,62 @@ fn xray_panel_still_rejects_unsafe_mark_or_inbound_tag_in_array() {
     ]);
     assert!(parse_remote(&with_inbound_tag.to_string()).is_err());
 }
+
+#[test]
+fn reality_settings_with_server_names_without_singular_server_name_parses() {
+    let doc = json!({
+        "remarks": "Reality Multi SNI",
+        "outbounds": [{
+            "tag": "proxy",
+            "protocol": "vless",
+            "settings": {
+                "vnext": [{
+                    "address": "edge.example.net",
+                    "port": 443,
+                    "users": [{
+                        "id": "11111111-2222-3333-4444-555555555555",
+                        "encryption": "none"
+                    }]
+                }]
+            },
+            "streamSettings": {
+                "network": "raw",
+                "security": "reality",
+                "realitySettings": {
+                    "serverNames": ["edge.example.net"],
+                    "fingerprint": "chrome",
+                    "publicKey": "A".repeat(43),
+                    "shortId": "ab"
+                }
+            }
+        }]
+    });
+    let profiles = parse_remote(&doc.to_string()).expect("reality serverNames without serverName");
+    assert_eq!(profiles.len(), 1);
+    assert_eq!(profiles[0].kind, Protocol::XrayConfig);
+}
+
+#[test]
+fn routed_direct_only_xray_config_in_array_fails_closed() {
+    let payload = json!([
+        {
+            "remarks": "Valid Edge",
+            "outbounds": [valid_vless_outbound("proxy", "edge.example.net")]
+        },
+        {
+            "remarks": "Routed Direct Only",
+            "outbounds": [
+                { "tag": "direct", "protocol": "freedom" },
+                { "tag": "block", "protocol": "blackhole" }
+            ],
+            "routing": {
+                "rules": [{
+                    "type": "field",
+                    "domain": ["domain:example.org"],
+                    "outboundTag": "direct"
+                }]
+            }
+        }
+    ]);
+    assert!(parse_remote(&payload.to_string()).is_err());
+}

@@ -266,9 +266,11 @@ fn stream(s: &Value, full: bool) -> Result<()> {
             r,
             "serverName serverNames fingerprint publicKey password shortId shortIds spiderX show mldsa65Verify pqv maxTimeDiff",
         )?;
-        let sni = r["serverName"].as_str().ok_or(BAD)?;
-        if !sni.is_empty() {
-            host(sni)?;
+        if let Some(sni) = r.get("serverName") {
+            let sni = sni.as_str().ok_or(BAD)?;
+            if !sni.is_empty() {
+                host(sni)?;
+            }
         }
         let pk = string(r, "publicKey").or_else(|_| string(r, "password"))?;
         let sid = r["shortId"].as_str().unwrap_or("");

@@ -303,9 +303,23 @@ fn parse_root(root: Value) -> Result<Route> {
                 obj
             }
         }
-        Value::Object(raw) => {
-            out.raw = true;
-            raw
+        Value::Object(mut raw) => {
+            if let Some(inner) = raw.remove("route") {
+                if let Some(v) = raw.remove("name") {
+                    out.name = v.as_str().ok_or(Error::InvalidRoute)?.into();
+                }
+                if !raw.is_empty() {
+                    return Err(Error::InvalidRoute);
+                }
+                let Value::Object(route) = inner else {
+                    return Err(Error::InvalidRoute);
+                };
+                out.raw = true;
+                route
+            } else {
+                out.raw = true;
+                raw
+            }
         }
         _ => return Err(Error::InvalidRoute),
     };

@@ -268,6 +268,22 @@ fn cyclic_proxy_chains_and_nested_chains_are_rejected() {
     };
     assert!(validate_group(&bad_group).is_err());
 
+    // Explicit auto-HWID opt-in (Some(Secret(""))) is valid for subscribed groups,
+    // while local groups without a subscription URL cannot carry HWID settings.
+    let auto_hwid_group = Group {
+        name: "Sub".into(),
+        subscription: Some(Secret("https://example.org/sub".into())),
+        hwid: Some(Secret(String::new())),
+        ..Default::default()
+    };
+    assert!(validate_group(&auto_hwid_group).is_ok());
+    let local_hwid_group = Group {
+        name: "Local".into(),
+        hwid: Some(Secret(String::new())),
+        ..Default::default()
+    };
+    assert!(validate_group(&local_hwid_group).is_err());
+
     // Group front referencing a chain is rejected at compile time.
     catalog.groups.insert(
         2,

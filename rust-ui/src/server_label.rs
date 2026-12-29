@@ -472,6 +472,39 @@ fn place(
     None
 }
 
+fn colon_route_countries(word: &str) -> Option<(FlagCode, Vec<FlagCode>)> {
+    let inner = word.trim_matches(['[', ']', '(', ')']);
+    if !inner.contains(':')
+        || inner.contains([BARRIER, '.', '@', '/', '\\', '?', '='])
+        || inner.contains("::")
+    {
+        return None;
+    }
+    let parts: Vec<_> = inner.split(':').collect();
+    if parts.len() < 2
+        || parts.iter().any(|p| {
+            p.is_empty()
+                || !p
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        })
+        || (parts.len() == 2 && digits(parts[1]))
+        || (parts.len() == 6
+            && parts
+                .iter()
+                .all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit())))
+    {
+        return None;
+    }
+    let countries: Vec<_> = parts
+        .iter()
+        .filter(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_uppercase()))
+        .filter_map(|p| code(p))
+        .collect();
+    let exit = *countries.last()?;
+    Some((exit, countries))
+}
+
 fn city(word: &str) -> Option<(FlagCode, &'static str, &'static str)> {
     Some(match word {
         "paris" | "париж" | "parizh" => (FlagCode("FR"), "Paris", "Париж"),
@@ -565,6 +598,23 @@ pub fn parse_server_label_with_measurement(
             } else {
                 label.declared_country = Some(country);
             }
+        } else if let Some((exit, codes)) = colon_route_countries(word) {
+            for c in codes {
+                label.evidence.push(Evidence {
+                    source: EvidenceSource::AsciiCode,
+                    code: Some(c),
+                });
+            }
+            if exit.0 == "EU" {
+                label.declared_region = Some(exit);
+            } else if let Some(first) = label.declared_country {
+                if first != exit {
+                    label.conflicting_countries.get_or_insert([first, exit]);
+                }
+            } else {
+                label.declared_country = Some(exit);
+            }
+            remainder.push(word);
         } else if let Some((country, en, ru)) = city(folded) {
             city_ambiguous |= city_country.is_some_and(|first| first != country);
             city_country = Some(country);
@@ -714,8 +764,29 @@ mod tests {
         }
         let hub = configuration_label("HUB:BG:MSK:1:DE", Lang::Ru, "");
         assert_eq!(hub.short_label, "HUB:BG:MSK:1:DE");
-        assert_eq!(hub.declared_country, None);
+        assert_eq!(hub.declared_country, Some(FlagCode("DE")));
+        assert!(!hub.conflict);
         assert_eq!(hub.category_icon, None);
+        for (raw, expected) in [
+            ("HUB:BG:MSK:1:SG", "SG"),
+            ("HUB:BG:MSK:1:LT", "LT"),
+            ("HUB:BG:MSK:1:KZ", "KZ"),
+            ("HUB:BG:MSK:1:IN", "IN"),
+            ("HUB:BG:MSK:1:EG", "EG"),
+            ("HUB:BG:MSK:1:SE", "SE"),
+            ("HUB:BG:MSK:1:TR", "TR"),
+            ("HUB:TW:MSK:1:GB", "GB"),
+        ] {
+            let parsed = parse_server_label(raw, Lang::Ru);
+            assert_eq!(parsed.declared_country, Some(FlagCode(expected)), "{raw}");
+            assert!(!parsed.conflict, "{raw}");
+            assert_eq!(parsed.short_label, raw);
+        }
+        assert!(
+            parse_server_label("00:1A:DE:AD:BE:EF", Lang::Ru)
+                .declared_country
+                .is_none()
+        );
     }
 
     fn parse(raw: &str) -> ServerLabel {

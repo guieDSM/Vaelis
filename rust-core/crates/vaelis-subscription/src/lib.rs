@@ -39,6 +39,26 @@ pub fn parse(input: &str) -> Result<Vec<Profile>> {
     decode(input, false)
 }
 
+fn is_pure_banner_xray(entry: &Profile) -> bool {
+    if entry.kind != Protocol::XrayConfig {
+        return false;
+    }
+    let Some(obj) = entry.settings.as_object() else {
+        return false;
+    };
+    if obj.keys().any(|k| k != "outbounds") {
+        return false;
+    }
+    let Some(nodes) = obj.get("outbounds").and_then(Value::as_array) else {
+        return false;
+    };
+    !nodes.is_empty()
+        && nodes
+            .iter()
+            .all(|node| matches!(node["protocol"].as_str(), Some("freedom" | "blackhole")))
+        && check_remote(&entry.settings).is_ok()
+}
+
 fn validate_remote_entry(entry: &Profile) -> Result<()> {
     if matches!(
         entry.kind,
@@ -208,7 +228,7 @@ fn decode(input: &str, remote: bool) -> Result<Vec<Profile>> {
         for entry in out {
             match validate_remote_entry(&entry) {
                 Ok(()) => kept.push(entry),
-                Err(Error::Unsupported) if multi_array && entry.kind == Protocol::XrayConfig => {}
+                Err(Error::Unsupported) if multi_array && is_pure_banner_xray(&entry) => {}
                 Err(e) => {
                     return Err(if entry.kind == Protocol::XrayConfig {
                         BAD
