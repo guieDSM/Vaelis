@@ -760,7 +760,7 @@ impl Drop for Jobs {
 
 impl Batch {
     fn result(&mut self, db: &Store, result: TestResult, events: &mut Vec<Event>) {
-        if let Err(e) = db.save_test(self.kind, &result) {
+        if let Err(e) = db.save_probe(self.kind, &result) {
             self.error = Some(e);
         } else if self.kind == TestKind::Url
             && matches!(result.error, None | Some(Error::Network | Error::Timeout))
@@ -848,6 +848,52 @@ impl Batch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn atomic_refresh_preserves_catalog_and_prepares_only_proxy_probes() {
+        use vaelis_config::Catalog;
+        let db = Store::memory().unwrap();
+        let gid = db
+            .save_group(
+                None,
+                &Group {
+                    name: "Synthetic".into(),
+                    subscription: Some(Secret("https://sub.example.org/".into())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let mut docs:Vec<_>=(0..33).map(|i|serde_json::json!({"remarks":format!("Choice {i}"),
+            "outbounds":[{"protocol":"socks","tag":"HUB:relay","settings":{"servers":[{"address":"edge.example.org","port":443}]}}]
+        })).collect();
+        let refresh = |docs: &[serde_json::Value]| {
+            let raw = encode64(&serde_json::to_vec(docs).unwrap());
+            let profiles = vaelis_subscription::parse_remote(&raw)?;
+            db.import(
+                gid,
+                profiles,
+                true,
+                &HashSet::new(),
+                Some(&Quota::default()),
+            )
+        };
+        assert_eq!(refresh(&docs).unwrap().added.len(), 33);
+        let rows = db.members(gid).unwrap();
+        assert_eq!(rows.len(), 33);
+        for (i, p) in rows.iter().enumerate() {
+            assert_eq!(p.name, format!("Choice {i}"));
+            assert_eq!(p.kind, Protocol::XrayConfig);
+        }
+        let settings = Settings::default();
+        assert!(matches!(
+            prepare_probe(&db, rows[0].id, TestKind::Tcp, None, &settings),
+            Err(Error::Unsupported)
+        ));
+        assert!(prepare_probe(&db, rows[0].id, TestKind::Url, None, &settings).is_ok());
+        docs[0]["api"] = serde_json::json!({"tag":"control"});
+        assert_eq!(refresh(&docs), Err(Error::InvalidSubscription));
+        assert_eq!(db.members(gid).unwrap(), rows);
+    }
 
     #[test]
     fn speed_order_and_cancel() {

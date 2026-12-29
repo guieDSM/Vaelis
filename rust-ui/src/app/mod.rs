@@ -211,8 +211,8 @@ use crate::{
 };
 use dialogs::{Confirm, Decision, Dialog, dialog_buttons, dialog_header};
 use eframe::egui::{
-    self, Align, Align2, Color32, Context, FontId, Frame, Layout, Margin, Rect, RichText,
-    ScrollArea, Sense, Stroke, Ui, Vec2, ViewportCommand as Window, pos2, vec2,
+    self, Align, Align2, Color32, Context, FontId, Frame, Layout, Margin, Rect, RichText, Sense,
+    Stroke, Ui, Vec2, ViewportCommand as Window, pos2, vec2,
 };
 use navigation::Page;
 use std::{
@@ -272,7 +272,8 @@ pub fn run() -> eframe::Result {
         options.no_save,
         options.preview.is_some(),
         platform::is_elevated(),
-    ) {
+    ) && !options.owner_lock_held()
+    {
         if platform::relaunch_elevated(&args) {
             return Ok(());
         }
@@ -419,6 +420,8 @@ struct App {
     store: Store,
     prefs: Preferences,
     prefs_path: Option<PathBuf>,
+    #[cfg(test)]
+    prefs_writes: usize,
     geometry: Option<window_geometry::Tracker>,
     custom_themes: Vec<CustomThemeFile>,
     custom_rev: usize,
@@ -534,8 +537,7 @@ impl App {
             prefs.hotkeys = false;
             store.issue = Some(e);
         }
-        let mut settings = settings::SettingsView::default();
-        settings.theme_editor.accent_input = prefs.accent_override.clone().unwrap_or_default();
+        let settings = settings::SettingsView::default();
         let update = UpdateState {
             next_auto: (!options.backend.demo() && options.preview.is_none())
                 .then(|| Instant::now() + Duration::from_secs(8)),
@@ -548,6 +550,8 @@ impl App {
             || options_no_save
             || options.preview.is_some();
         let mut app = Self {
+            #[cfg(test)]
+            prefs_writes: 0,
             restart: None,
             can_relaunch: !cfg!(test)
                 && !options_no_save
@@ -971,6 +975,7 @@ impl App {
     }
 
     pub(super) fn apply_theme_now(&mut self, ctx: &Context) {
+        self.settings.theme_editor.accent = None;
         self.settings.theme_editor.previous_runtime = None;
         self.custom_rev = self.custom_rev.wrapping_add(1);
         let (light, dark, forced_dark) =
@@ -1038,8 +1043,6 @@ impl App {
             self.prefs.auto_check_updates = disk.auto_check_updates;
             self.prefs.beta_updates = disk.beta_updates;
             self.prefs.skipped_update = disk.skipped_update;
-            self.settings.theme_editor.accent_input =
-                self.prefs.accent_override.clone().unwrap_or_default();
             changed = true;
         }
         if update.icon_changed {
@@ -1570,6 +1573,9 @@ impl App {
     }
 
     fn try_persist(&mut self) -> Checked<()> {
+        if self.store.already_running || (!self.backend.demo() && !self.store.handshake_complete) {
+            return Ok(());
+        }
         if let Some(path) = &self.prefs_path {
             if self.store.catalog_version > 0 {
                 self.prefs.selected = self
@@ -1586,6 +1592,10 @@ impl App {
                 self.prefs.favorites.clone_from(&self.store.favorites);
             }
             self.prefs.save(path)?;
+            #[cfg(test)]
+            {
+                self.prefs_writes += 1;
+            }
             if let Some(tracker) = &mut self.geometry {
                 tracker.saved(self.prefs.window);
             }
@@ -1597,6 +1607,7 @@ impl App {
 
 impl App {
     fn hide_to_tray(&mut self, ctx: &Context) {
+        self.cancel_theme_editor(ctx);
         self.flush_window();
         self.tray_popup.close();
         egui::Popup::close_all(ctx);
@@ -1606,6 +1617,10 @@ impl App {
 
     fn frame(&mut self, ctx: &Context) {
         if self.exiting {
+            return;
+        }
+        if self.store.already_running {
+            self.owner_banner(ctx);
             return;
         }
         if !self.hidden.get() {
@@ -1641,6 +1656,13 @@ impl App {
         }
         self.pump(ctx);
         if self.exiting {
+            return;
+        }
+        if self.store.already_running {
+            self.startup = None;
+            self.auto_elevate_checked = true;
+            self.tray_popup.close();
+            self.owner_banner(ctx);
             return;
         }
         if let Some((tun, proxy, dns)) = self.store.last_confirmed_modes.take()
@@ -1687,7 +1709,8 @@ impl App {
             self.maybe_auto_check_updates();
             self.sync_logo(ctx);
             if !self.quit_requested {
-                if self.settings.theme_editor.theme.is_some()
+                if (self.settings.theme_editor.theme.is_some()
+                    || self.settings.theme_editor.accent.is_some())
                     && ctx.input_mut(|input| {
                         input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
                     })
@@ -1719,6 +1742,8 @@ impl eframe::App for App {
         self.frame(ctx);
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.persist();
+        if !self.store.already_running {
+            self.persist();
+        }
     }
 }

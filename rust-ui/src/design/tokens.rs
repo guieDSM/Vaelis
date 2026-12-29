@@ -206,6 +206,20 @@ pub fn install_fonts(ctx: &egui::Context) {
     fonts
         .families
         .insert(FontFamily::Name("medium".into()), medium_keys);
+    use super::icons::{BOLD, FILL, REGULAR};
+    use egui_phosphor::Variant;
+    for (name, variant) in [
+        (REGULAR, Variant::Regular),
+        (BOLD, Variant::Bold),
+        (FILL, Variant::Fill),
+    ] {
+        fonts
+            .font_data
+            .insert(name.into(), variant.font_data().into());
+        fonts
+            .families
+            .insert(FontFamily::Name(name.into()), vec![name.into()]);
+    }
     ctx.set_fonts(fonts);
 }
 
@@ -267,7 +281,19 @@ pub fn install_runtime(
         style.spacing.menu_margin = egui::Margin::same(6);
         style.spacing.combo_width = 122.;
         style.spacing.icon_width = 16.;
-        style.spacing.scroll.bar_width = 7.;
+        style.spacing.scroll = egui::style::ScrollStyle {
+            bar_width: 3.,
+            floating_width: 2.,
+            floating_allocated_width: 0.,
+            foreground_color: false,
+            dormant_background_opacity: 0.,
+            active_background_opacity: 0.,
+            interact_background_opacity: 0.,
+            dormant_handle_opacity: 0.,
+            active_handle_opacity: 0.20,
+            interact_handle_opacity: 0.40,
+            ..egui::style::ScrollStyle::floating()
+        };
         style.animation_time = if reduce_motion { 0. } else { layout::MOTION };
         style.interaction.tooltip_delay = 0.42;
         let v = &mut style.visuals;

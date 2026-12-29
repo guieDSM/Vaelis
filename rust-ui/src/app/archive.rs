@@ -140,7 +140,7 @@ impl App {
         if a.rows.is_empty() {
             c::secondary(ui, l.t("Записей больше нет.", "No more records."));
         }
-        ScrollArea::vertical()
+        c::vertical_scroll()
             .id_salt("archive-list")
             .max_height((ui.available_height() - 56.).clamp(120., 380.))
             .show_rows(ui, 40., a.rows.len(), |ui, range| {

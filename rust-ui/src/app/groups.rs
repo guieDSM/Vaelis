@@ -213,16 +213,18 @@ impl App {
         }
         let mut command = None;
         let now = dto::now();
-        ScrollArea::vertical()
+        let rt = ThemeRuntime::get(ui.ctx());
+        let height = (rt.pair_height() + rt.caption_size * 1.6).ceil().max(72.);
+        c::vertical_scroll()
             .auto_shrink([false, false])
             .id_salt("groups")
-            .show_rows(ui, 72., groups.len(), |ui, range| {
+            .show_rows(ui, height, groups.len(), |ui, range| {
                 for n in range {
                     let g = groups[n];
                     ui.push_id(g.id, |ui| {
-                        c::line(ui, 72., |ui| {
-                            let w = (ui.available_width() - 124.).max(40.);
-                            let (rect, r) = ui.allocate_exact_size(vec2(w, 72.), Sense::click());
+                        c::line(ui, height, |ui| {
+                            let w = (ui.available_width() - c::tools_width(ui, 3)).max(0.);
+                            let (rect, r) = ui.allocate_exact_size(vec2(w, height), Sense::click());
                             let selected = self.catalog.filter.group == Some(g.id);
                             c::row_background(ui, &r, selected);
                             r.widget_info(|| {
@@ -268,7 +270,7 @@ impl App {
                             };
                             let column = c::column(rect, 40., (w - 48.).max(0.));
                             let pair = if quota.is_some() {
-                                column.translate(vec2(0., -10.))
+                                column.translate(vec2(0., -10. * rt.scale))
                             } else {
                                 column
                             };
@@ -277,9 +279,9 @@ impl App {
                             if let Some(quota) = quota {
                                 cut |= c::clipped(
                                     ui,
-                                    column.translate(vec2(0., 20.)),
+                                    column.translate(vec2(0., 20. * rt.scale)),
                                     &quota,
-                                    body(size::CAPTION),
+                                    body(rt.caption_size),
                                     p.subtle,
                                     Align::LEFT,
                                 );
@@ -304,7 +306,7 @@ impl App {
                                     }
                                 });
                             } else {
-                                ui.add_space(32.);
+                                ui.add_space(rt.control + ui.spacing().item_spacing.x);
                             }
                             if c::tool(ui, Icon::Edit, l.edit()).clicked() {
                                 command = Some((g.id, GroupAction::Edit));

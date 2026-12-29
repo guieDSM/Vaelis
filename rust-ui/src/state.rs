@@ -213,6 +213,8 @@ pub struct SpeedState {
 }
 #[derive(Default)]
 pub struct Store {
+    pub handshake_complete: bool,
+    pub already_running: bool,
     pub link: Link,
     pub capabilities: Capabilities,
     pub settings: Settings,
@@ -360,7 +362,10 @@ impl Store {
             && self.series.as_ref().is_none_or(|s| s.finished)
     }
     fn can_submit(&self) -> bool {
+        // Until ownership is confirmed, only Hello may reach the pipe. A
+        // subsequent send to a closed writer could mask the child's exit code.
         self.pending.len() < MAX_PENDING
+            && !self.pending.values().any(|(p, _)| *p == Purpose::Hello)
             && (self.link.phase != Phase::Closing || self.pending.is_empty())
     }
 
@@ -548,6 +553,11 @@ impl Store {
     }
 
     pub fn offline(&mut self, issue: Issue) {
+        if issue == Issue::AlreadyRunning {
+            self.already_running = true;
+            self.effects.clear();
+            self.handshake_complete = false;
+        }
         self.shutdown_ack = None;
         self.paused_edit = None;
         self.resume = None;
@@ -818,6 +828,7 @@ impl Store {
                     max_frame,
                 },
             ) if (1..=MAX_FRAME).contains(&max_frame) => {
+                self.handshake_complete = true;
                 self.capabilities = capabilities;
                 self.queue(
                     Command::Subscribe {
@@ -1086,6 +1097,22 @@ impl Store {
                 Purpose::Profiles(self.loading.generation, group_id, offset),
             );
         } else {
+            // An ID can survive subscription reconciliation. Never overlay a
+            // result from the old configuration on its replacement.
+            for next in &self.loading.profiles {
+                if let Some(old) = self.profile(next.id)
+                    && (old.protocol != next.protocol
+                        || old.host != next.host
+                        || old.port != next.port
+                        || old.name != next.name
+                        || (old.latency_at > 0 && next.latency_at == 0))
+                {
+                    self.test_results.remove(&next.id);
+                    if let Some(series) = self.series.as_mut() {
+                        series.targets.remove(&next.id);
+                    }
+                }
+            }
             self.profiles = Arc::new(std::mem::take(&mut self.loading.profiles));
             self.positions = self
                 .profiles
@@ -1221,6 +1248,21 @@ mod tests {
         pipe.frames.push_back(Err(Issue::Offline));
         store.pump(&mut pipe);
         assert!(store.exited && store.deadline().is_none());
+    }
+
+    #[test]
+    fn startup_waits_for_ownership_before_sending_queued_commands() {
+        let mut store = Store::default();
+        let mut pipe = Pipe::default();
+        store.start();
+        store.queue(Command::Status {}, Purpose::Status);
+        store.pump(&mut pipe);
+        assert_eq!(&*pipe.sent.borrow(), &[1]);
+        assert!(!store.has_outgoing());
+        pipe.frames.push_back(Err(Issue::AlreadyRunning));
+        store.pump(&mut pipe);
+        assert!(store.already_running && store.queue.is_empty());
+        assert_eq!(&*pipe.sent.borrow(), &[1]);
     }
 
     #[test]
@@ -1459,6 +1501,11 @@ mod tests {
         store.next_page(None);
         assert!(store.test_results.contains_key(&1));
         assert!(!store.test_results.contains_key(&99));
+        let mut changed = store.profiles[0].clone();
+        changed.host = "changed.example".into();
+        store.loading.profiles.push(changed);
+        store.next_page(None);
+        assert!(store.test_results.is_empty());
     }
 
     #[test]

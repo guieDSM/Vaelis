@@ -4,7 +4,6 @@ use serde_json::{Value, json};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use url::Url;
-use vaelis_config::from_value;
 use vaelis_model::*;
 
 pub(super) fn decode(s: &str) -> Result<String> {
@@ -120,25 +119,29 @@ fn url_base(s: &str) -> Result<Url> {
     Url::parse(s).map_err(|_| BAD)
 }
 
+pub(super) fn config_link(raw: &str, index: usize) -> Result<Profile> {
+    text(raw, MAX_PROFILE * 2)?;
+    let (scheme, payload) = raw.split_once("://").ok_or(BAD)?;
+    let encoded = if scheme.eq_ignore_ascii_case("throne") {
+        let (op, s) = payload.split_once('/').ok_or(BAD)?;
+        if !op.eq_ignore_ascii_case("add") {
+            return Err(BAD);
+        }
+        s
+    } else {
+        payload.split_once('#').ok_or(BAD)?.1
+    };
+    let v = strict_json(&decode64(encoded)?, MAX_PROFILE)?;
+    super::config_entry(v, index)
+}
+
 pub fn parse_link(raw: &str) -> Result<Profile> {
     text(raw, MAX_PROFILE * 2)?;
     let (scheme, payload) = raw.split_once("://").ok_or(BAD)?;
     let lower = scheme.to_ascii_lowercase();
     let scheme = lower.as_str();
     match scheme {
-        "throne" | "json" => {
-            let encoded = if scheme == "throne" {
-                let (op, s) = payload.split_once('/').ok_or(BAD)?;
-                if !op.eq_ignore_ascii_case("add") {
-                    return Err(BAD);
-                }
-                s
-            } else {
-                payload.split_once('#').ok_or(BAD)?.1
-            };
-            let v = strict_json(&decode64(encoded)?, MAX_PROFILE)?;
-            return from_value(v);
-        }
+        "throne" | "json" => return config_link(raw, 1),
         "vmess" if !payload.contains('@') => return vmess(payload),
         "ss" if !payload
             .split(['?', '#'])

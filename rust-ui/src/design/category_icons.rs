@@ -1,4 +1,4 @@
-//! Bespoke vector category icons with localized accessibility metadata.
+//! Phosphor category icons with localized accessibility metadata.
 use eframe::egui::{self, Response, Sense, Ui, Vec2};
 
 use super::{
@@ -20,8 +20,13 @@ pub const fn icon_for_category(category: CategoryIcon) -> Icon {
     }
 }
 
-/// Renders the custom Vaelis vector icon for a server category with localized label metadata.
-pub fn draw_category_icon(ui: &mut Ui, category: CategoryIcon, lang: Lang) -> Response {
+/// Renders the Phosphor icon for a server category with localized label metadata.
+pub fn draw_category_icon(
+    ui: &mut Ui,
+    category: CategoryIcon,
+    lang: Lang,
+    surface: egui::Color32,
+) -> Response {
     let name = icon_name(category, lang);
     let rt = ThemeRuntime::get(ui.ctx());
     let p = Palette::get(ui);
@@ -31,7 +36,7 @@ pub fn draw_category_icon(ui: &mut Ui, category: CategoryIcon, lang: Lang) -> Re
         let icon = icon_for_category(category);
         let style = IconStyle {
             secondary: p.tint,
-            ..IconStyle::on_surface(&p, p.subtle, p.panel, high_contrast_palette(&p))
+            ..IconStyle::on_surface(&p, p.subtle, surface, high_contrast_palette(&p))
         };
         icons::paint(ui.painter(), rect, icon, style);
     }
@@ -61,7 +66,7 @@ mod tests {
             CategoryIcon::Ai,
         ] {
             let icon = icon_for_category(category);
-            assert!(seen.insert(icon));
+            assert!(seen.insert(icon.glyph()));
             assert!(!category.name(Lang::En).is_empty());
             assert!(!category.name(Lang::Ru).is_empty());
         }

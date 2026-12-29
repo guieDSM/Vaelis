@@ -277,15 +277,26 @@ impl App {
                 l.t("Нет установленных наборов.", "No rule sets installed."),
             );
         }
-        ScrollArea::vertical()
+        let height = ThemeRuntime::get(ui.ctx()).pair_height();
+        c::vertical_scroll()
             .id_salt("srs")
             .max_height(305.)
-            .show_rows(ui, 44., f.entries.len(), |ui, range| {
+            .show_rows(ui, height, f.entries.len(), |ui, range| {
                 for index in range {
                     let s = &f.entries[index];
-                    c::line(ui, 44., |ui| {
+                    c::line(ui, height, |ui| {
                         let (rect, r) = ui.allocate_exact_size(
-                            vec2(ui.available_width() - 90., 44.),
+                            vec2(
+                                (ui.available_width()
+                                    - c::tools_width(
+                                        ui,
+                                        1 + usize::from(
+                                            s.managed && RuleSet::digest(&s.file).is_some(),
+                                        ),
+                                    ))
+                                .max(0.),
+                                height,
+                            ),
                             Sense::hover(),
                         );
                         let kind = if s.managed {
@@ -365,9 +376,20 @@ impl App {
         let mut remove = None;
         for (i, set) in route.rule_set.iter_mut().enumerate() {
             ui.push_id(("srs-link", i), |ui| {
-                c::line(ui, 40., |ui| {
-                    let (area, r) = ui
-                        .allocate_exact_size(vec2(ui.available_width() - 92., 40.), Sense::hover());
+                let height = ThemeRuntime::get(ui.ctx()).pair_height();
+                c::line(ui, height, |ui| {
+                    let (area, r) = ui.allocate_exact_size(
+                        vec2(
+                            (ui.available_width()
+                                - c::tools_width(
+                                    ui,
+                                    usize::from(!locked) + usize::from(set.origin.is_some()),
+                                ))
+                            .max(0.),
+                            height,
+                        ),
+                        Sense::hover(),
+                    );
                     let file =
                         if set.file.is_empty() {
                             l.t("Нет локальной привязки", "No local binding")
@@ -481,7 +503,13 @@ impl App {
         c::line(ui, 36., |ui| {
             let tag_label = l.t("Метка для правил", "Tag for rules");
             ui.add_sized(
-                [ui.available_width() - 126., layout::CONTROL],
+                [
+                    (ui.available_width()
+                        - c::button_width(ui, l.add(), true)
+                        - ui.spacing().item_spacing.x)
+                        .max(0.),
+                    ThemeRuntime::get(ui.ctx()).control,
+                ],
                 egui::TextEdit::singleline(&mut b.tag)
                     .char_limit(96)
                     .hint_text(tag_label),

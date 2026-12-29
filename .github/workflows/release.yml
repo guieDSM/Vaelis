@@ -245,6 +245,7 @@ jobs:
           cp rust-core/target/release/vaelis-core "stage/${NAME}/vaelis-core"
           cp rust-core/target/release/vaelis-mcp "stage/${NAME}/vaelis-mcp"
           cp LICENSE "stage/${NAME}/LICENSE"
+          cp rust-ui/THIRD_PARTY_NOTICES.md "stage/${NAME}/THIRD_PARTY_NOTICES.md"
           chmod +x "stage/${NAME}/vaelis-ui" "stage/${NAME}/vaelis-core" "stage/${NAME}/vaelis-mcp"
           EXT_DIR="${NAME}/tools/chrome-route-capture"
           EXT_STAGE="stage/${EXT_DIR}" pwsh -NoProfile -Command '

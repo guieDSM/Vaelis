@@ -16,6 +16,7 @@ pub struct Sample {
     /// Decimal bits per second. Missing measurements are distinct from zero.
     pub download_bps: Option<u64>,
     pub download_bytes: u64,
+    pub upload_bytes: u64,
     pub upload_bps: Option<u64>,
     pub latency_ms: Option<u32>,
     pub error: Option<Issue>,
@@ -35,6 +36,7 @@ pub struct Comparison {
     pub(super) scroll_requested: bool,
     url: String,
     cancel_pending: bool,
+    vpn_only: bool,
 }
 
 pub(super) fn speed(bps: Option<u64>, l: Lang) -> String {
@@ -56,25 +58,11 @@ fn fraction(value: Option<u64>, peer: Option<u64>) -> f32 {
 }
 
 pub(super) fn summary(direct: &Sample, vpn: &Sample, l: Lang) -> String {
-    let mut parts = Vec::new();
-    if let (Some(base), Some(rate)) = (direct.download_bps, vpn.download_bps)
-        && base > 0
-        && is_short_sample(direct) == is_short_sample(vpn)
-    {
-        parts.push(format!(
-            "{:.0}% {}",
-            100. * rate as f64 / base as f64,
-            l.t("скорости канала", "of direct speed")
-        ));
+    // IPC v1 cannot establish that both downloads used the same provider.
+    match (direct.latency_ms, vpn.latency_ms) {
+        (Some(a), Some(b)) => format!("{:+} {}", i64::from(b) - i64::from(a), l.t("мс", "ms")),
+        _ => String::new(),
     }
-    if let (Some(a), Some(b)) = (direct.latency_ms, vpn.latency_ms) {
-        parts.push(format!(
-            "{:+} {}",
-            i64::from(b) - i64::from(a),
-            l.t("мс", "ms")
-        ));
-    }
-    parts.join(" · ")
 }
 
 pub(super) fn sample_error_text(sample: &Sample, error: Issue, l: Lang) -> String {
@@ -105,10 +93,22 @@ pub(super) fn sample_error_text(sample: &Sample, error: Issue, l: Lang) -> Strin
                 .to_owned(),
         };
     }
-    if missing.is_empty() {
-        l.error(error).to_owned()
-    } else {
-        format!("{} · {}", missing.join(", "), l.error(error))
+    match missing.as_slice() {
+        [metric] => format!("{metric} · {}", l.error(error)),
+        [] => l.error(error).to_owned(),
+        _ if matches!(
+            error,
+            Issue::Cancelled | Issue::EngineMissing | Issue::EngineStopped | Issue::Permission
+        ) =>
+        {
+            l.error(error).to_owned()
+        }
+        _ => l
+            .t(
+                "Часть измерений недоступна.",
+                "Some measurements are unavailable.",
+            )
+            .to_owned(),
     }
 }
 
@@ -117,6 +117,8 @@ fn metrics(ui: &mut Ui, l: Lang, sample: &Sample, peer: &Sample, color: Color32)
     let rt = ThemeRuntime::get(ui.ctx());
     let ping = sample.latency_ms.map(u64::from);
     let short_download = is_short_sample(sample);
+    let short_upload =
+        sample.upload_bps.is_some() && (1..=SHORT_SAMPLE_BYTES).contains(&sample.upload_bytes);
     for (i, (label, value, other)) in [
         (
             l.t("Скачивание", "Download"),
@@ -135,7 +137,7 @@ fn metrics(ui: &mut Ui, l: Lang, sample: &Sample, peer: &Sample, color: Color32)
             speed(value, l)
         };
         ui.add_space(12.);
-        if i == 0 && short_download {
+        if (i == 0 && short_download) || (i == 1 && short_upload) {
             ui.horizontal_wrapped(|ui| {
                 c::caption(ui, label);
                 c::caption(ui, format!("· {}", l.t("Короткий замер", "Short sample")));
@@ -249,7 +251,7 @@ impl Comparison {
                                     c::caption(ui, l.t("Напрямую", "Direct connection"));
                                 });
                             } else {
-                                c::server_identity(ui, server, l, None, high_contrast);
+                                c::server_identity(ui, p.panel, server, l, None, high_contrast);
                             }
                         },
                     );
@@ -257,7 +259,9 @@ impl Comparison {
                 })
             });
         };
-        if ui.available_width() >= two_cols_min {
+        if self.vpn_only {
+            cards(1, ui);
+        } else if ui.available_width() >= two_cols_min {
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing.x = 20.;
                 ui.columns(2, |cols| {
@@ -336,6 +340,7 @@ impl From<&dto::SpeedSample> for Sample {
             download_bps: sample.download_bps,
             download_bytes: sample.download_bytes,
             upload_bps: sample.upload_bps,
+            upload_bytes: sample.upload_bytes,
             latency_ms: sample.latency_ms,
             error: sample.error.map(Issue::from_operation),
         }
@@ -369,6 +374,7 @@ impl App {
     fn queue_comparison(&mut self, profile_id: Id, include_direct: bool, url: Option<dto::Secret>) {
         self.speed_ui.visible = true;
         self.speed_ui.begin();
+        self.speed_ui.vpn_only = !include_direct;
         self.store.queue(
             Op::SpeedCompare {
                 profile_id,
@@ -422,6 +428,7 @@ impl App {
             let archived = self.store.is_archived(profile);
             let label = profile.label(l);
             let state = &self.store.speed;
+            self.speed_ui.vpn_only = !state.include_direct;
             if let Some(sample) = &state.direct {
                 self.speed_ui.record(Phase::Direct, sample.into());
             }
@@ -468,7 +475,7 @@ impl App {
                     .profile(id)
                     .is_some_and(|p| !self.store.is_archived(p)) =>
             {
-                self.queue_comparison(id, true, url)
+                self.queue_comparison(id, self.store.speed.include_direct, url)
             }
             Some((_, Intent::Cancel)) => self.speed_ui.cancel_pending = true,
             _ => {}
@@ -479,6 +486,21 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn phase_errors_do_not_blame_unrelated_metrics() {
+        let mut sample = Sample::default();
+        for error in [Issue::EngineMissing, Issue::EngineStopped, Issue::Cancelled] {
+            assert_eq!(
+                sample_error_text(&sample, error, Lang::En),
+                Lang::En.error(error)
+            );
+        }
+        let aggregate = sample_error_text(&sample, Issue::Network, Lang::En);
+        assert!(!aggregate.contains("Download") && !aggregate.contains("Upload"));
+        sample.download_bps = Some(1);
+        sample.latency_ms = Some(90);
+        assert!(sample_error_text(&sample, Issue::Network, Lang::En).starts_with("Upload"));
+    }
     #[test]
     fn rates_and_bars_share_a_scale() {
         assert_eq!(speed(Some(142_500_000), Lang::Ru), "142.5 Мбит/с");
@@ -512,10 +534,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert_eq!(
-            summary(&view.direct, &view.vpn, Lang::Ru),
-            "78% скорости канала · +32 мс"
-        );
+        assert_eq!(summary(&view.direct, &view.vpn, Lang::Ru), "+32 мс");
         view.vpn.download_bps = Some(0);
         assert_eq!(summary(&view.vpn, &view.direct, Lang::En), "-32 ms");
         assert!(view.running.is_none());

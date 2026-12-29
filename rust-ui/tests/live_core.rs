@@ -221,6 +221,13 @@ async fn check_private_storage(peer: &mut Session) {
 
 async fn exercise(backend: Backend) {
     let mut peer = Session::open(&backend).await;
+    let mut duplicate = backend.open(|| {}).unwrap();
+    duplicate.submit(Request::new(1, Op::Hello {})).unwrap();
+    assert!(matches!(
+        duplicate.receive().await,
+        Err(Issue::AlreadyRunning)
+    ));
+    drop(duplicate);
     assert!(matches!(
         peer.rpc(Op::Migration {}).await,
         Reply::Migration(_)

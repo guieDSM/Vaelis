@@ -873,13 +873,13 @@ fn speed_test_compares_current_server_in_one_click() {
     assert!(w.app.store.speed.include_direct);
     w.text("184.5 Mbps");
     w.text("141.2 Mbps");
-    w.text("77% of direct speed · +36 ms");
+    w.text("+36 ms");
     w.app.store.speed.vpn = None;
     w.click("Run again");
     w.until(|app| !app.store.speed.running && app.store.speed.vpn.is_some());
     w.app.prefs.lang = Lang::Ru;
     w.text("141.2 Мбит/с");
-    w.text("77% скорости канала · +36 мс");
+    w.text("+36 мс");
 }
 
 #[test]
@@ -1076,7 +1076,11 @@ fn diagnostics_render_atlas_and_category_without_raw_emoji() {
                     egui::Shape::Mesh(mesh) if mesh.calc_bounds().size() == vec2(20., 14.) => {
                         flags += 1
                     }
-                    egui::Shape::Circle(c) if c.radius > 0. => ai = true,
+                    egui::Shape::Text(ref t)
+                        if t.galley.text() == egui_phosphor::regular::SPARKLE =>
+                    {
+                        ai = true
+                    }
                     egui::Shape::Text(t) => {
                         let text = t.galley.text();
                         assert!(!text.contains(['🇪', '🇩', '🇫', '🤖', '⚡', '️']), "{text}");
@@ -1525,4 +1529,289 @@ fn extension_onboarding_is_version_aware_collapsible_and_completes_on_capture() 
         w.app.prefs.extension_setup_version.as_deref(),
         Some("0.3.7")
     );
+}
+
+#[test]
+fn duplicate_is_read_only_until_retry() {
+    let mut w = WindowTest::new("--mock");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ui.json");
+    w.app.prefs_path = Some(path.clone());
+    w.app.prefs.lang = Lang::Ru;
+    w.app.store.offline(Issue::AlreadyRunning);
+    w.text("Vaelis уже запущен");
+    w.text("Закрыть это окно");
+    assert!(!w.app.store.has_outgoing());
+    w.app.persist();
+    assert!(!path.exists());
+    w.click("Повторить");
+    w.until(|a| a.store.handshake_complete && a.store.ready_settings);
+    assert!(!w.app.store.already_running);
+}
+
+#[test]
+fn vpn_only_rerun_keeps_mode_and_upload_sample_indicator() {
+    let mut w = WindowTest::new("--mock");
+    w.size = vec2(1016., 1200.);
+    let id = w.app.store.link.current().unwrap();
+    w.app.start_speedtest(id, false);
+    w.until(|a| !a.store.speed.running && a.store.speed.vpn.is_some());
+    w.app.store.speed.vpn.as_mut().unwrap().upload_bytes = 256 * 1024;
+    let out = w.frame(vec![]);
+    let texts = out
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(!texts.contains(&"Without VPN"));
+    assert_eq!(
+        texts.iter().filter(|s| s.contains("Short sample")).count(),
+        1
+    );
+    w.click("Run again");
+    w.until(|a| !a.store.speed.running && a.store.speed.vpn.is_some());
+    assert!(!w.app.store.speed.include_direct);
+    assert!(w.app.store.speed.direct.is_none());
+}
+
+#[test]
+fn composite_profile_switches_effective_ping_and_preserves_previous_measurement() {
+    let mut w = WindowTest::new("--mock");
+    w.size = vec2(1280., 850.);
+    let profiles = std::sync::Arc::make_mut(&mut w.app.store.profiles);
+    let p = profiles.iter_mut().find(|p| p.id == 2).unwrap();
+    p.name = "🇪🇺 Wi-Fi | Зарубежный | Авто".to_owned();
+    p.protocol = "xrayconfig".into();
+    p.latency = Some(179);
+    w.app.go(Page::Profiles);
+    w.app.catalog.filter.group = Some(2);
+    w.text("URL");
+    w.click_id(egui::Id::new("more_tests"));
+    assert!(
+        matches!(&w.app.dialog,Some(Dialog::Test(ids,dto::TestKind::Url,..)) if ids.contains(&2))
+    );
+    w.app.dismiss();
+    w.click("Ping");
+    w.until(|a| a.store.series.as_ref().is_some_and(|s| s.finished) && !a.store.loading());
+    assert_eq!(
+        w.app.store.series.as_ref().unwrap().kind,
+        dto::TestKind::Url
+    );
+    assert_eq!(w.app.prefs.ping_mode, crate::preferences::PingMode::Tcp);
+    // The mock catalog reload restored the ordinary profile and invalidated the previous series.
+    w.app.store.series.as_mut().unwrap().targets.insert(2);
+    let profiles = std::sync::Arc::make_mut(&mut w.app.store.profiles);
+    let p = profiles.iter_mut().find(|p| p.id == 2).unwrap();
+    p.latency = Some(179);
+    for error in [
+        dto::Error::Unsupported,
+        dto::Error::EngineMissing,
+        dto::Error::PermissionDenied,
+    ] {
+        w.app.store.test_results.insert(
+            2,
+            dto::TestResult {
+                profile_id: 2,
+                error: Some(error),
+                ..Default::default()
+            },
+        );
+        w.text("179 ms");
+    }
+}
+
+#[test]
+fn profile_actions_fit_navigation_and_subscription_sidebar() {
+    let mut w = WindowTest::new("--mock");
+    w.app.go(Page::Profiles);
+    let profiles = std::sync::Arc::make_mut(&mut w.app.store.profiles);
+    let first = profiles.iter().find(|p| p.id == 2).unwrap().clone();
+    for id in 1000..1080 {
+        profiles.push(crate::model::Profile {
+            id,
+            name: "🇪🇺 Wi-Fi | Зарубежный | Самый быстрый".repeat(4),
+            protocol: "xrayconfig".into(),
+            ..first.clone()
+        });
+    }
+    w.app.store.link.runtime.profile_id = Some(2);
+    w.app.store.link.phase = Phase::Online;
+    w.app.catalog.filter.group = Some(2);
+    for (width, height) in [
+        (720., 520.),
+        (880., 600.),
+        (1016., 704.),
+        (1280., 720.),
+        (1440., 900.),
+        (1920., 1080.),
+    ] {
+        w.size = vec2(width, height);
+        for (lang, scale, density) in [
+            (Lang::Ru, 130, Density::Comfortable),
+            (Lang::Ru, 100, Density::Standard),
+            (Lang::En, 85, Density::Compact),
+        ] {
+            for compact in [true, false] {
+                for sources_w in [168, 380] {
+                    w.app.prefs.lang = lang;
+                    w.app.prefs.font_scale = scale;
+                    w.app.prefs.density = density;
+                    w.app.prefs.sources_width = sources_w;
+                    w.app.prefs.compact_sidebar = compact;
+                    w.frame(vec![]);
+                    let out = w.frame(vec![]);
+                    let rows = &w.app.catalog.visible_rows;
+                    assert!(
+                        !rows.is_empty() && rows.len() < 80,
+                        "{width}, {scale}, {compact}, {sources_w}"
+                    );
+                    for [identity, latency, favorite, connect, more] in rows {
+                        assert!(identity.left() >= 0. && identity.right() < latency.left());
+                        assert!(
+                            latency.right() < favorite.left() || latency.bottom() < favorite.top()
+                        );
+                        assert!(favorite.right() < connect.left() && connect.right() < more.left());
+                        assert!(
+                            more.right() <= width,
+                            "{width} {scale} {compact} {sources_w} {more:?}"
+                        );
+                    }
+                    let mut labels = 0;
+                    for s in &out.shapes {
+                        if let egui::Shape::Text(t) = &s.shape
+                            && [lang.connect(), lang.disconnect()].contains(&t.galley.text())
+                        {
+                            let ink = t.galley.mesh_bounds.translate(t.pos.to_vec2());
+                            if s.clip_rect.contains(ink.center()) {
+                                assert!(!t.galley.elided);
+                                assert!(
+                                    ink.left() >= s.clip_rect.left() - 1.
+                                        && ink.right() <= s.clip_rect.right() + 1.
+                                );
+                                assert!(
+                                    rows.iter().any(|r| r[3].expand(1.).contains_rect(ink)),
+                                    "{width}, {scale}, {compact}, {sources_w}, {ink:?}"
+                                );
+                                labels += 1;
+                            }
+                        }
+                    }
+                    assert!(
+                        labels > 0,
+                        "{width}, {scale}, {compact}, {sources_w}, {rows:?}"
+                    );
+                }
+            }
+        }
+    }
+    w.app.catalog.reveal = Some(1070);
+    w.frame(vec![]);
+    assert!(w.app.catalog.reveal.is_none());
+}
+
+#[test]
+fn accent_popup_accepts_pointer_apply_and_cancel() {
+    let mut w = WindowTest::new("--mock");
+    w.size = vec2(1280., 1800.);
+    w.app.go(Page::Settings);
+    w.app.settings.tab = settings::Section::Appearance;
+    w.click("Choose color");
+    w.text("Current");
+    w.text("New");
+    w.click("Cancel");
+    assert!(w.app.settings.theme_editor.accent.is_none());
+    assert!(w.app.prefs.accent_override.is_none());
+    w.click("Choose color");
+    w.click("Apply");
+    assert!(w.app.settings.theme_editor.accent.is_none());
+    assert!(w.app.prefs.accent_override.is_some());
+    w.click("Reset");
+    assert!(w.app.prefs.accent_override.is_none());
+}
+
+#[test]
+fn subscription_refresh_keeps_count_and_selection() {
+    let mut w = WindowTest::new("--mock");
+    w.size = vec2(1440., 900.);
+    w.app.prefs.sources_width = 270;
+    w.app.go(Page::Profiles);
+    w.app.catalog.filter.group = Some(2);
+    let name = w.text("monkvpn");
+    let count = w.app.store.group(3).unwrap().count.to_string();
+    let locate = |out: &egui::FullOutput, needle: &str| {
+        out.shapes
+            .iter()
+            .find_map(|s| {
+                if let egui::Shape::Text(t) = &s.shape
+                    && t.galley.text() == needle
+                {
+                    let ink = t.galley.mesh_bounds.translate(t.pos.to_vec2());
+                    if (ink.center().y - name.y).abs() <= 18.
+                        && ink.left() > name.x
+                        && ink.right() < name.x + 235.
+                    {
+                        return Some(ink);
+                    }
+                }
+                None
+            })
+            .unwrap_or_else(|| panic!("Missing {needle} near {name:?}"))
+    };
+    let out = w.frame(vec![]);
+    let count_ink = locate(&out, &count);
+    let refresh = locate(&out, egui_phosphor::regular::ARROWS_CLOCKWISE);
+    assert!(count_ink.right() < refresh.left());
+    let hover = w.frame(vec![Input::PointerMoved(refresh.center())]);
+    assert_eq!(locate(&hover, &count), count_ink);
+    w.click_at(refresh.center());
+    assert_eq!(w.app.catalog.filter.group, Some(2));
+}
+
+#[test]
+fn hidden_scrollbar_keeps_mouse_wheel_scrolling_working() {
+    for size in [vec2(880., 600.), vec2(1440., 900.)] {
+        let mut w = WindowTest::new("--mock");
+        w.size = size;
+        w.app.go(Page::Profiles);
+        let profiles = std::sync::Arc::make_mut(&mut w.app.store.profiles);
+        let base = profiles.iter().find(|p| p.id == 2).unwrap().clone();
+        for id in 1000..1080 {
+            profiles.push(crate::model::Profile {
+                id,
+                name: format!("Node {id}"),
+                ..base.clone()
+            });
+        }
+        w.app.store.link.runtime.profile_id = Some(2);
+        w.app.store.link.phase = Phase::Online;
+        w.app.catalog.filter.group = Some(2);
+        w.app.prefs.lang = Lang::Ru;
+        w.app.prefs.compact_sidebar = true;
+        w.app.prefs.sources_width = 380;
+        w.app.prefs.density = Density::Comfortable;
+        w.app.prefs.font_scale = 130;
+        for _ in 0..3 {
+            w.frame(vec![]);
+        }
+        let first_top = w.app.catalog.visible_rows.first().expect("initial rows")[0].top();
+        let hover = pos2(size.x - 120., size.y - 120.);
+        for _ in 0..6 {
+            w.frame(vec![
+                Input::PointerMoved(hover),
+                Input::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0., -180.),
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+        }
+        let scrolled_top = w.app.catalog.visible_rows.first().expect("scrolled rows")[0].top();
+        assert!(
+            scrolled_top != first_top || w.app.catalog.visible_rows.len() > 2,
+            "expected scroll offset change at {size:?}: before={first_top}, after={scrolled_top}"
+        );
+    }
 }

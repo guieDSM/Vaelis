@@ -12,7 +12,7 @@ use std::{
 };
 use vaelis_config::{Catalog, PortAllocator, endpoint};
 use vaelis_model::*;
-use vaelis_net::TransferIssue;
+use vaelis_net::{DownloadProvider, TransferIssue, UploadSize};
 use vaelis_sys::ProbeInterface;
 
 pub struct ProbePlan {
@@ -212,10 +212,22 @@ fn bps(bytes: u64, ms: u64) -> u64 {
     bytes.saturating_mul(8000) / ms.max(1)
 }
 
+// IPC v1 carries one error. Prefer cancellation and local/authentication
+// failures over incidental provider timeouts while retaining successful rates.
+fn retain_error(sample: &mut SpeedSample, error: Error) {
+    if sample.error.is_none()
+        || error == Error::Cancelled
+        || (matches!(sample.error, Some(Error::Timeout | Error::Network))
+            && !matches!(error, Error::Timeout | Error::Network))
+    {
+        sample.error = Some(error);
+    }
+}
+
 fn record_speed(sample: &mut SpeedSample, kind: TestKind, result: Result<TestResult>) {
     match result {
         Err(e) => {
-            sample.error.get_or_insert(e);
+            retain_error(sample, e);
         }
         Ok(r) => match kind {
             TestKind::Url => sample.latency_ms = r.latency_ms,
@@ -234,27 +246,83 @@ fn record_speed(sample: &mut SpeedSample, kind: TestKind, result: Result<TestRes
 
 type DownloadAttempt = Result<std::result::Result<TestResult, TransferIssue>>;
 
+const TRANSFER_BUDGET: Duration = Duration::from_secs(12);
+const COMPLETION_MARGIN: Duration = Duration::from_millis(200);
+const MIN_ATTEMPT: Duration = Duration::from_millis(750);
+
 fn download_with_retry(
     custom: Option<&Secret>,
     cancel: &AtomicBool,
     mut remaining_budget: impl FnMut() -> Result<Duration>,
-    mut attempt: impl FnMut(bool, Duration, Duration) -> DownloadAttempt,
+    mut attempt: impl FnMut(DownloadProvider, Duration, Duration) -> DownloadAttempt,
 ) -> Result<TestResult> {
-    let mut budget = remaining_budget()?;
-    if custom.is_none() {
-        budget = budget.min(Duration::from_secs(5));
-    }
-    // Let the worker publish its classification or partial body before the supervisor expires.
-    let io_budget = |budget: Duration| budget - Duration::from_millis(180).min(budget / 2);
-    match attempt(false, budget, io_budget(budget)) {
-        Ok(Err(TransferIssue::RetryableDownload(_))) | Err(Error::Timeout)
-            if custom.is_none() && !cancel.load(Ordering::Relaxed) =>
-        {
-            let retry = remaining_budget()?;
-            attempt(true, retry, io_budget(retry))?.map_err(TransferIssue::into_error)
+    let providers: &[_] = if custom.is_some() {
+        &[DownloadProvider::Custom]
+    } else {
+        &DownloadProvider::BUILTIN
+    };
+    let mut last_error = Error::Timeout;
+    for &provider in providers {
+        if cancel.load(Ordering::Acquire) {
+            return Err(Error::Cancelled);
         }
-        result => result?.map_err(TransferIssue::into_error),
+        let left = remaining_budget()?;
+        if left < MIN_ATTEMPT {
+            break;
+        }
+        let budget = match provider {
+            DownloadProvider::CacheFly => left.min(Duration::from_secs(6)),
+            DownloadProvider::Cloudflare => left.min(Duration::from_secs(4)),
+            _ => left,
+        };
+        let outcome = attempt(provider, budget, budget - COMPLETION_MARGIN);
+        if cancel.load(Ordering::Acquire) {
+            return Err(Error::Cancelled);
+        }
+        match outcome {
+            Ok(Err(TransferIssue::RetryableDownload(e))) | Err(e @ Error::Timeout) => {
+                last_error = e
+            }
+            result => return result?.map_err(TransferIssue::into_error),
+        }
     }
+    Err(last_error)
+}
+
+fn upload_with_retry(
+    custom: Option<&Secret>,
+    cancel: &AtomicBool,
+    mut remaining_budget: impl FnMut() -> Result<Duration>,
+    mut attempt: impl FnMut(UploadSize, Duration, Duration) -> Result<TestResult>,
+) -> Result<TestResult> {
+    for size in [UploadSize::Normal, UploadSize::SlowLink] {
+        if cancel.load(Ordering::Acquire) {
+            return Err(Error::Cancelled);
+        }
+        let left = remaining_budget()?;
+        if left < MIN_ATTEMPT {
+            return Err(Error::Timeout);
+        }
+        let primary = custom.is_none() && size == UploadSize::Normal;
+        let budget = if primary {
+            // Reserve five seconds even if setup has already consumed some time.
+            left.saturating_sub(Duration::from_secs(5))
+                .min(Duration::from_secs(7))
+        } else {
+            left
+        };
+        if budget < MIN_ATTEMPT {
+            return Err(Error::Timeout);
+        }
+        let result = attempt(size, budget, budget - COMPLETION_MARGIN);
+        if cancel.load(Ordering::Acquire) {
+            return Err(Error::Cancelled);
+        }
+        if !primary || !matches!(result, Err(Error::Timeout)) {
+            return result;
+        }
+    }
+    Err(Error::Timeout)
 }
 
 impl ProbePlan {
@@ -314,93 +382,79 @@ impl ProbePlan {
             let lat_deadline = Instant::now() + Duration::from_secs(5);
             let lat_timeout = remaining(lat_deadline, cancel)?;
             let lat_agent = agent.clone();
-            let lat_url = custom
-                .map_or(vaelis_net::SPEED_LATENCY, |s| s.0.as_str())
-                .to_owned();
+            let lat_url = custom.cloned();
             let latency = interruptible(cancel, lat_timeout, move |flag| {
                 vaelis_net::probe_with_agent(
                     &lat_agent,
                     id,
                     TestKind::Url,
-                    &lat_url,
+                    lat_url
+                        .as_ref()
+                        .map_or(vaelis_net::SPEED_LATENCY, |s| s.0.as_str()),
                     lat_timeout,
                     flag,
                 )
             });
             record_speed(&mut sample, TestKind::Url, latency);
 
-            let dl_deadline = Instant::now() + Duration::from_secs(9);
+            let dl_deadline = Instant::now() + TRANSFER_BUDGET;
             let dl_result = download_with_retry(
                 custom,
                 cancel,
                 || remaining(dl_deadline, cancel),
-                |fallback, budget, io_budget| {
-                    let dl_agent = if fallback {
-                        vaelis_net::proxy_agent(port, &auth, budget)?
-                    } else {
-                        agent.clone()
-                    };
-                    let url = custom
-                        .map_or(vaelis_net::SPEED_DOWNLOAD, |s| s.0.as_str())
-                        .to_owned();
+                |provider, budget, io_budget| {
+                    let attempt_deadline = dl_deadline.min(Instant::now() + budget);
+                    let dl_agent = vaelis_net::proxy_agent(port, &auth, budget)?;
+                    let url = custom.cloned();
+                    let budget = remaining(attempt_deadline, cancel)?;
                     interruptible(cancel, budget, move |flag| {
-                        Ok(if fallback {
-                            vaelis_net::speed_download_fallback(
-                                &dl_agent,
-                                id,
-                                vaelis_net::SPEED_DOWNLOAD_FALLBACK,
-                                io_budget,
-                                flag,
-                            )
-                        } else {
-                            vaelis_net::speed_download_attempt(&dl_agent, id, &url, io_budget, flag)
-                        })
+                        Ok(vaelis_net::speed_download_attempt(
+                            &dl_agent,
+                            id,
+                            provider,
+                            url.as_ref(),
+                            io_budget.min(
+                                remaining(attempt_deadline, flag)?
+                                    .saturating_sub(COMPLETION_MARGIN),
+                            ),
+                            flag,
+                        ))
                     })
                 },
             );
             record_speed(&mut sample, TestKind::Download, dl_result);
 
-            let ul_deadline = Instant::now() + Duration::from_secs(12);
-            // Reserve four seconds for a smaller built-in upload on a slow link.
-            let ul_timeout = remaining(ul_deadline, cancel)?.min(if custom.is_none() {
-                Duration::from_secs(8)
-            } else {
-                Duration::from_secs(12)
-            });
-            let ul_agent = agent.clone();
-            let ul_url = custom
-                .map_or(vaelis_net::SPEED_UPLOAD, |s| s.0.as_str())
-                .to_owned();
-            let upload = interruptible(cancel, ul_timeout, move |flag| {
-                vaelis_net::speed_upload_sized(&ul_agent, id, &ul_url, false, ul_timeout, flag)
-            });
-            let ul_result = match upload {
-                Ok(r) => Ok(r),
-                Err(Error::Timeout) if custom.is_none() && !cancel.load(Ordering::Relaxed) => {
-                    if let Ok(retry_timeout) = remaining(ul_deadline, cancel)
-                        && let Ok(fresh) = vaelis_net::proxy_agent(port, &auth, retry_timeout)
-                    {
-                        interruptible(cancel, retry_timeout, move |flag| {
-                            vaelis_net::speed_upload_sized(
-                                &fresh,
-                                id,
-                                vaelis_net::SPEED_UPLOAD,
-                                true,
-                                retry_timeout,
-                                flag,
-                            )
-                        })
-                    } else {
-                        Err(Error::Timeout)
-                    }
-                }
-                Err(e) => Err(e),
-            };
+            let ul_deadline = Instant::now() + TRANSFER_BUDGET;
+            let ul_result = upload_with_retry(
+                custom,
+                cancel,
+                || remaining(ul_deadline, cancel),
+                |size, budget, io_budget| {
+                    let attempt_deadline = ul_deadline.min(Instant::now() + budget);
+                    let ul_agent = vaelis_net::proxy_agent(port, &auth, budget)?;
+                    let url = custom.cloned();
+                    let budget = remaining(attempt_deadline, cancel)?;
+                    interruptible(cancel, budget, move |flag| {
+                        vaelis_net::speed_upload_sized(
+                            &ul_agent,
+                            id,
+                            url.as_ref()
+                                .map_or(vaelis_net::SPEED_UPLOAD, |s| s.0.as_str()),
+                            size,
+                            io_budget.min(
+                                remaining(attempt_deadline, flag)?
+                                    .saturating_sub(COMPLETION_MARGIN),
+                            ),
+                            flag,
+                        )
+                    })
+                },
+            );
             record_speed(&mut sample, TestKind::Upload, ul_result);
             Ok(())
         })();
         if let Err(e) = result {
-            sample.error.get_or_insert(e);
+            retain_error(&mut sample, e);
         }
         sample.elapsed_ms = start.elapsed().as_millis() as u64;
         sample
@@ -617,76 +671,62 @@ mod tests {
 
     #[test]
     fn primary_success_and_terminal_failures_never_retry() {
-        for (primary, expected) in [
-            (Ok(Ok(TestResult::default())), Ok(TestResult::default())),
-            (
-                Ok(Err(TransferIssue::Error(Error::Network))),
-                Err(Error::Network),
-            ),
-            (
-                Ok(Err(TransferIssue::Error(Error::Timeout))),
-                Err(Error::Timeout),
-            ),
-            (Err(Error::Busy), Err(Error::Busy)),
-            (Err(Error::Cancelled), Err(Error::Cancelled)),
+        for primary in [
+            Ok(Ok(TestResult::default())),
+            Ok(Err(TransferIssue::Error(Error::Network))),
+            Ok(Err(TransferIssue::Error(Error::Timeout))),
+            Ok(Err(TransferIssue::Error(Error::PermissionDenied))),
+            Err(Error::InvalidUrl),
+            Err(Error::Busy),
+            Err(Error::Cancelled),
         ] {
             let result = download_with_retry(
                 None,
                 &AtomicBool::new(false),
-                || Ok(Duration::from_secs(9)),
-                |fallback, budget, io| {
-                    assert!(!fallback);
-                    assert_eq!(budget, Duration::from_secs(5));
-                    assert_eq!(io, Duration::from_millis(4820));
+                || Ok(TRANSFER_BUDGET),
+                |provider, budget, io| {
+                    assert_eq!(provider, DownloadProvider::CacheFly);
+                    assert_eq!(budget, Duration::from_secs(6));
+                    assert_eq!(io, Duration::from_millis(5800));
                     primary.clone()
                 },
             );
-            assert_eq!(result, expected);
+            assert_eq!(
+                result,
+                primary.and_then(|r| r.map_err(TransferIssue::into_error))
+            );
         }
     }
 
     #[test]
-    fn worker_timeout_and_supervisor_stall_leave_time_for_one_fallback() {
-        for (primary, elapsed) in [
-            (Ok(Err(TransferIssue::RetryableDownload(Error::Timeout))), 5),
-            (Err(Error::Timeout), 5),
-            (Ok(Err(TransferIssue::RetryableDownload(Error::Network))), 1),
+    fn download_deadline_reuses_unused_time_and_skips_short_attempts() {
+        for (budgets, expected) in [
+            ([12000, 6000, 2000], vec![6000, 4000, 2000]),
+            ([12000, 11000, 9500], vec![6000, 4000, 9500]),
+            ([12000, 6000, 749], vec![6000, 4000]),
         ] {
-            let mut budgets = [9, 9 - elapsed].into_iter();
+            let mut left = budgets.into_iter();
             let mut calls = Vec::new();
             let result = download_with_retry(
                 None,
                 &AtomicBool::new(false),
-                || Ok(Duration::from_secs(budgets.next().unwrap())),
-                |fallback, budget, io| {
-                    calls.push((fallback, budget.as_secs()));
-                    assert!(io < budget);
-                    if fallback {
-                        Ok(Ok(TestResult::default()))
-                    } else {
-                        primary.clone()
+                || Ok(Duration::from_millis(left.next().unwrap())),
+                |provider, budget, io| {
+                    assert_eq!(provider, DownloadProvider::BUILTIN[calls.len()]);
+                    assert_eq!(budget - io, COMPLETION_MARGIN);
+                    calls.push(budget.as_millis());
+                    match provider {
+                        DownloadProvider::CacheFly => Err(Error::Timeout),
+                        DownloadProvider::Cloudflare => {
+                            Ok(Err(TransferIssue::RetryableDownload(Error::Network)))
+                        }
+                        _ => Ok(Ok(TestResult::default())),
                     }
                 },
             );
-            assert!(result.is_ok());
-            assert_eq!(calls, [(false, 5), (true, 9 - elapsed)]);
+            assert_eq!(calls, expected);
+            assert_eq!(result.is_ok(), calls.len() == 3);
         }
-    }
-
-    #[test]
-    fn fallback_failure_is_final() {
-        let mut calls = 0;
-        let result = download_with_retry(
-            None,
-            &AtomicBool::new(false),
-            || Ok(Duration::from_secs(9)),
-            |_, _, _| {
-                calls += 1;
-                Ok(Err(TransferIssue::RetryableDownload(Error::Timeout)))
-            },
-        );
-        assert_eq!(result, Err(Error::Timeout));
-        assert_eq!(calls, 2);
     }
 
     #[test]
@@ -697,18 +737,59 @@ mod tests {
             let result = download_with_retry(
                 custom,
                 &cancel,
-                || Ok(Duration::from_secs(9)),
-                |fallback, budget, _| {
-                    assert!(!fallback);
+                || Ok(TRANSFER_BUDGET),
+                |provider, budget, _| {
                     if custom.is_some() {
-                        assert_eq!(budget, Duration::from_secs(9));
+                        assert_eq!(provider, DownloadProvider::Custom);
+                        assert_eq!(budget, TRANSFER_BUDGET);
                     } else {
-                        cancel.store(true, Ordering::Relaxed);
+                        cancel.store(true, Ordering::Release);
                     }
-                    Err(Error::Timeout)
+                    Ok(Err(TransferIssue::RetryableDownload(Error::Network)))
                 },
             );
-            assert_eq!(result, Err(Error::Timeout));
+            assert_eq!(
+                result,
+                Err(if custom.is_some() {
+                    Error::Network
+                } else {
+                    Error::Cancelled
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn slow_upload_retries_only_builtin_timeouts_with_margin() {
+        let url = Secret("https://custom.example.test/".into());
+        for (custom, error) in [
+            (None, Error::Timeout),
+            (Some(&url), Error::Timeout),
+            (None, Error::Network),
+            (None, Error::PermissionDenied),
+            (None, Error::Cancelled),
+        ] {
+            let mut left = [12, 5].into_iter();
+            let retry = custom.is_none() && error == Error::Timeout;
+            let result = upload_with_retry(
+                custom,
+                &AtomicBool::new(false),
+                || Ok(Duration::from_secs(left.next().unwrap())),
+                |size, budget, io| {
+                    assert_eq!(budget - io, COMPLETION_MARGIN);
+                    if size == UploadSize::Normal {
+                        assert_eq!(size.bytes(), 2097152);
+                        assert_eq!(budget.as_secs(), if custom.is_some() { 12 } else { 7 });
+                        Err(error)
+                    } else {
+                        assert!(retry);
+                        assert_eq!(size.bytes(), 262144);
+                        assert_eq!(budget.as_secs(), 5);
+                        Ok(TestResult::default())
+                    }
+                },
+            );
+            assert_eq!(result.is_ok(), retry);
         }
     }
 
@@ -742,6 +823,15 @@ mod tests {
         assert_eq!(second.error, Some(Error::Timeout));
         assert_eq!(second.download_bps, None);
         assert_eq!(second.upload_bps, Some(16_000_000));
+        retain_error(&mut second, Error::PermissionDenied);
+        assert_eq!(second.error, Some(Error::PermissionDenied));
+        retain_error(&mut second, Error::Cancelled);
+        retain_error(&mut second, Error::Network);
+        assert_eq!(second.error, Some(Error::Cancelled));
+        let mut startup = SpeedSample::default();
+        retain_error(&mut startup, Error::EngineMissing);
+        retain_error(&mut startup, Error::Timeout);
+        assert_eq!(startup.error, Some(Error::EngineMissing));
     }
 
     #[test]

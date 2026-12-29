@@ -234,29 +234,41 @@ impl App {
         if let Some(rows) = &form.preview {
             c::secondary(ui, l.profiles(rows.len()));
             c::rule(ui);
-            ScrollArea::vertical()
+            let rt = ThemeRuntime::get(ui.ctx());
+            let height = rt.control;
+            c::vertical_scroll()
                 .id_salt("preview")
                 .max_height(205.)
                 .auto_shrink([false, true])
-                .show_rows(ui, 28., rows.len(), |ui, range| {
+                .show_rows(ui, height, rows.len(), |ui, range| {
                     let p = Palette::get(ui);
                     for n in range {
                         let row = &rows[n];
-                        let (rect, _) =
-                            ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::hover());
+                        let protocol = row.kind.as_str().to_uppercase();
+                        let w = (c::text_width(ui, &protocol, body(rt.caption_size)) + 8.)
+                            .min(ui.available_width() * 0.44);
+                        let label = if row.kind == dto::Protocol::XrayConfig {
+                            crate::server_label::configuration_label(&row.name, l, "")
+                        } else {
+                            crate::server_label::parse_server_label(&row.name, l)
+                        };
+                        let (rect, _) = ui.allocate_exact_size(
+                            vec2(ui.available_width(), height),
+                            Sense::hover(),
+                        );
                         c::clipped(
                             ui,
-                            c::column(rect, 0., rect.width() - 122.),
-                            &crate::server_label::parse_server_label(&row.name, l).short_label,
-                            medium(size::BODY),
+                            c::column(rect, 0., rect.width() - w - 4.),
+                            &label.short_label,
+                            medium(rt.body_size),
                             p.text,
                             Align::LEFT,
                         );
                         c::clipped(
                             ui,
-                            c::column(rect, rect.width() - 122., 122.),
-                            &row.kind.as_str().to_uppercase(),
-                            body(size::CAPTION),
+                            c::column(rect, rect.width() - w, w),
+                            &protocol,
+                            body(rt.caption_size),
                             p.subtle,
                             Align::RIGHT,
                         );
@@ -518,7 +530,7 @@ impl App {
             if value.0.len() < 8192 {
                 c::checkbox(ui, &mut form.reveal, l.t("Показать текст", "Show text"));
                 if form.reveal {
-                    ScrollArea::vertical().max_height(140.).show(ui, |ui| {
+                    c::vertical_scroll().max_height(140.).show(ui, |ui| {
                         ui.add(
                             egui::Label::new(RichText::new(&value.0).monospace())
                                 .wrap()

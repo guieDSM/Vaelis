@@ -208,7 +208,10 @@ impl App {
                     "pinned",
                     &mut f.pin,
                     &choices,
-                    ui.available_width() - 130.,
+                    (ui.available_width()
+                        - c::button_width(ui, l.t("Применить", "Apply"), false)
+                        - ui.spacing().item_spacing.x)
+                        .max(0.),
                 );
                 c::trailing(ui, |ui| {
                     ui.add_enabled_ui(f.pin != s.pinned_id, |ui| {
@@ -234,10 +237,11 @@ impl App {
         if f.rows.is_empty() {
             c::caption(ui, l.t("Данных пока нет.", "No data yet."));
         } else {
-            ScrollArea::vertical()
+            let height = ThemeRuntime::get(ui.ctx()).pair_height();
+            c::vertical_scroll()
                 .id_salt(("selection", f.view as u8))
                 .max_height((ui.available_height() - 58.).clamp(124., 350.))
-                .show_rows(ui, 42., f.rows.len(), |ui, range| {
+                .show_rows(ui, height, f.rows.len(), |ui, range| {
                     for i in range {
                         let (id, details) = &f.rows[i];
                         let (name, raw) = profile_reference(l, &self.store, *id);
@@ -245,8 +249,10 @@ impl App {
                             .selection
                             .as_ref()
                             .is_some_and(|s| s.active_id == Some(*id));
-                        let (area, r) =
-                            ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::hover());
+                        let (area, r) = ui.allocate_exact_size(
+                            vec2(ui.available_width(), height),
+                            Sense::hover(),
+                        );
                         c::pair(ui, area, &name, details, selected);
                         r.on_hover_text(format!("{name}  #{id}\n{raw}\n{details}"));
                     }

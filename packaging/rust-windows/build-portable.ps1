@@ -127,6 +127,7 @@ $uiFull = Assert-RegularFile -Path $UiExe -Label 'UI executable'
 $coreFull = Assert-RegularFile -Path $CoreExe -Label 'core executable'
 $mcpFull = Assert-RegularFile -Path $McpExe -Label 'MCP server executable'
 $licenseFull = Assert-RegularFile -Path (Join-Path $repoRoot $config.licenseFile) -Label 'license file'
+$noticesFull = Assert-RegularFile -Path (Join-Path $repoRoot 'rust-ui/THIRD_PARTY_NOTICES.md') -Label 'third-party notices file'
 
 if ($EnginesDir) {
     $EnginesDir = Assert-RegularDirectory -Path $EnginesDir -Label 'engines directory'
@@ -160,6 +161,7 @@ try {
     Copy-Item -LiteralPath $coreFull -Destination (Join-Path $stageDir $config.coreExe) -Force
     Copy-Item -LiteralPath $mcpFull -Destination (Join-Path $stageDir $mcpBinaryName) -Force
     Copy-Item -LiteralPath $licenseFull -Destination (Join-Path $stageDir 'LICENSE') -Force
+    Copy-Item -LiteralPath $noticesFull -Destination (Join-Path $stageDir 'THIRD_PARTY_NOTICES.md') -Force
     $extensionDir = Join-Path $stageDir 'tools/chrome-route-capture'
     Copy-ExtensionAssets -Destination $extensionDir
 

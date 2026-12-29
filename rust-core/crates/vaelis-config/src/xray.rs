@@ -3,7 +3,7 @@ use serde_json::json;
 use uuid::Uuid;
 use vaelis_model::host;
 
-pub(super) fn validate(v: &Value) -> Result<()> {
+pub(super) fn validate(v: &Value, full: bool) -> Result<()> {
     object(v, "protocol settings streamSettings mux")?;
     let protocol = string(v, "protocol")?;
     let settings = &v["settings"];
@@ -20,37 +20,56 @@ pub(super) fn validate(v: &Value) -> Result<()> {
         "vless" | "vmess" | "trojan" | "shadowsocks" | "socks" | "http" => {}
         _ => return Err(BAD),
     }
-    let single = |key: &str| -> Result<&Value> {
+    let peers = if let Some(key) = ["vnext", "servers"]
+        .into_iter()
+        .find(|k| settings.get(k).is_some())
+    {
         object(settings, key)?;
-        let a = settings[key]
-            .as_array()
-            .filter(|a| a.len() == 1)
-            .ok_or(BAD)?;
-        Ok(&a[0])
-    };
-    let peer = if settings.get("vnext").is_some() {
-        single("vnext")?
-    } else if settings.get("servers").is_some() {
-        single("servers")?
+        entries(&settings[key], full)?
     } else {
-        settings
+        std::slice::from_ref(settings)
     };
-    object(
-        peer,
-        "address port users id password user pass email security flow encryption level alterId method",
-    )?;
-    host(string(peer, "address")?)?;
-    port(peer, "port")?;
-    let user = if let Some(users) = peer.get("users") {
-        let a = users.as_array().filter(|a| a.len() == 1).ok_or(BAD)?;
+    for peer in peers {
         object(
-            &a[0],
-            "id password user pass email security flow encryption level alterId",
+            peer,
+            "address port users id password user pass email security flow encryption level alterId method",
         )?;
-        &a[0]
-    } else {
-        peer
-    };
+        host(string(peer, "address")?)?;
+        port(peer, "port")?;
+        if let Some(users) = peer.get("users") {
+            object(peer, "address port users")?;
+            for user in entries(users, full)? {
+                object(
+                    user,
+                    "id password user pass email security flow encryption level alterId",
+                )?;
+                validate_user(protocol, user)?;
+            }
+        } else {
+            validate_user(protocol, peer)?;
+        }
+    }
+    if let Some(m) = v.get("mux") {
+        object(m, "enabled concurrency xudpConcurrency xudpProxyUDP443")?;
+        optional_fields(m, "enabled", Value::is_boolean)?;
+        optional_fields(m, "concurrency xudpConcurrency", |x| {
+            x.as_i64().is_some_and(|n| (-1..=256).contains(&n))
+        })?;
+    }
+    if let Some(s) = v.get("streamSettings") {
+        stream(s, full)?;
+    }
+    Ok(())
+}
+
+fn entries(v: &Value, full: bool) -> Result<&[Value]> {
+    v.as_array()
+        .filter(|a| !a.is_empty() && a.len() <= if full { 128 } else { 1 })
+        .map(Vec::as_slice)
+        .ok_or(BAD)
+}
+
+fn validate_user(protocol: &str, user: &Value) -> Result<()> {
     match protocol {
         "vless" | "vmess" => {
             Uuid::parse_str(string(user, "id")?).map_err(|_| BAD)?;
@@ -72,24 +91,20 @@ pub(super) fn validate(v: &Value) -> Result<()> {
     optional_fields(user, "level alterId", |x| {
         x.as_u64().is_some_and(|n| n <= 65535)
     })?;
-    if let Some(m) = v.get("mux") {
-        object(m, "enabled concurrency xudpConcurrency xudpProxyUDP443")?;
-        optional_fields(m, "enabled", Value::is_boolean)?;
-        optional_fields(m, "concurrency xudpConcurrency", |x| {
-            x.as_i64().is_some_and(|n| (-1..=256).contains(&n))
-        })?;
-    }
-    if let Some(s) = v.get("streamSettings") {
-        stream(s)?;
-    }
     Ok(())
 }
 
-fn stream(s: &Value) -> Result<()> {
+fn stream(s: &Value, full: bool) -> Result<()> {
     object(
         s,
-        "network method security tlsSettings realitySettings wsSettings httpupgradeSettings grpcSettings xhttpSettings splithttpSettings",
+        "network method security tlsSettings realitySettings wsSettings httpupgradeSettings grpcSettings xhttpSettings splithttpSettings sockopt",
     )?;
+    if let Some(sock) = s.get("sockopt") {
+        object(sock, "dialerProxy")?;
+        if !full || string(sock, "dialerProxy")?.len() > 128 {
+            return Err(BAD);
+        }
+    }
     // Xray gives method precedence over network. Reject ambiguous declarations.
     let network = s.get("method").unwrap_or(&s["network"]);
     if s.get("network").is_some() && network != &s["network"] {
@@ -265,4 +280,69 @@ pub(super) fn bridge(port: u16, key: &str) -> Value {
 pub(super) fn egress(port: u16, key: &str) -> Value {
     json!({"tag":"return","protocol":"socks","settings":{"servers":[{"address":"127.0.0.1","port":port,
         "users":[{"user":"throne","pass":key}]}]}})
+}
+
+// Client listeners are never run. Recognize local HTTP/SOCKS listeners only,
+// and leave inbound-dependent routing to the strict routing validator.
+pub(super) fn strip_client_fields(v: &mut Value) -> Result<()> {
+    let m = v.as_object_mut().ok_or(BAD)?;
+    m.remove("dns");
+    m.remove("meta");
+    if let Some(log) = m.remove("log") {
+        object(&log, "loglevel access error dnsLog maskAddress")?;
+        optional_fields(&log, "access error", |x| {
+            matches!(x.as_str(), Some("" | "none"))
+        })?;
+        optional_fields(&log, "loglevel", |x| {
+            matches!(
+                x.as_str(),
+                Some("none" | "error" | "warning" | "info" | "debug")
+            )
+        })?;
+        optional_fields(&log, "dnsLog", Value::is_boolean)?;
+        optional_fields(&log, "maskAddress", |x| {
+            matches!(x.as_str(), Some("" | "quarter" | "half" | "full"))
+        })?;
+    }
+    if let Some(list) = m.remove("inbounds") {
+        for inbound in list.as_array().filter(|a| a.len() <= 16).ok_or(BAD)? {
+            object(inbound, "tag listen port protocol settings sniffing")?;
+            if !matches!(string(inbound, "protocol")?, "http" | "socks") {
+                return Err(BAD);
+            }
+            port(inbound, "port")?;
+            optional_fields(inbound, "listen", |v| {
+                matches!(
+                    v.as_str(),
+                    Some("127.0.0.1" | "::1" | "localhost" | "0.0.0.0" | "::")
+                )
+            })?;
+            optional_fields(inbound, "tag", |v| {
+                v.as_str().is_some_and(|s| text(s, 128).is_ok())
+            })?;
+            if let Some(settings) = inbound.get("settings") {
+                object(settings, "auth udp ip userLevel allowTransparent accounts")?;
+                optional_fields(settings, "udp allowTransparent", Value::is_boolean)?;
+                optional_fields(settings, "auth", |v| {
+                    matches!(v.as_str(), Some("noauth" | "password"))
+                })?;
+                if let Some(accounts) = settings.get("accounts") {
+                    for account in accounts.as_array().filter(|a| a.len() <= 128).ok_or(BAD)? {
+                        object(account, "user pass")?;
+                        string(account, "user")?;
+                        string(account, "pass")?;
+                    }
+                }
+            }
+            if let Some(sniff) = inbound.get("sniffing") {
+                object(
+                    sniff,
+                    "enabled destOverride metadataOnly routeOnly domainsExcluded",
+                )?;
+                optional_fields(sniff, "enabled metadataOnly routeOnly", Value::is_boolean)?;
+                optional_fields(sniff, "destOverride domainsExcluded", strings)?;
+            }
+        }
+    }
+    Ok(())
 }

@@ -75,21 +75,29 @@ impl App {
         let mut swap = None;
         for (i, &hop) in ids.iter().enumerate() {
             let (name, raw) = profile_reference(l, &self.store, hop);
-            c::line(ui, 36., |ui| {
+            let rt = ThemeRuntime::get(ui.ctx());
+            c::line(ui, rt.control.max(36.), |ui| {
                 let p = Palette::get(ui);
                 let (idx_rect, _) = ui.allocate_exact_size(vec2(22., 28.), Sense::hover());
                 c::clipped(
                     ui,
                     idx_rect,
                     &(i + 1).to_string(),
-                    body(size::CAPTION),
+                    body(rt.caption_size),
                     p.subtle,
                     Align::LEFT,
                 );
-                let name_width = (ui.available_width() - 122.).max(60.);
+                let name_width = (ui.available_width() - c::tools_width(ui, 3)).max(0.);
                 let (name_rect, name_resp) =
                     ui.allocate_exact_size(vec2(name_width, 28.), Sense::hover());
-                c::clipped(ui, name_rect, &name, body(size::BODY), p.text, Align::LEFT);
+                c::clipped(
+                    ui,
+                    name_rect,
+                    &name,
+                    body(rt.body_size),
+                    p.text,
+                    Align::LEFT,
+                );
                 name_resp.on_hover_text(format!("{name}\n{raw}"));
                 c::trailing(ui, |ui| {
                     if c::tool(

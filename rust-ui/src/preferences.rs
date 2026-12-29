@@ -361,6 +361,39 @@ impl Options {
             "ui.json"
         }))
     }
+
+    pub(crate) fn owner_lock_held(&self) -> bool {
+        let Backend::Process { data_dir, .. } = &self.backend else {
+            return false;
+        };
+        let Some(base) = data_dir.clone().or_else(|| {
+            let root = if cfg!(windows) {
+                env::var_os("LOCALAPPDATA").map(PathBuf::from)
+            } else {
+                env::var_os("XDG_STATE_HOME")
+                    .map(PathBuf::from)
+                    .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
+            }?;
+            root.is_absolute().then(|| root.join("Vaelis"))
+        }) else {
+            return false;
+        };
+        let root = base.join("core-v1");
+        let lock = root.join("owner.lock");
+        if fs::symlink_metadata(&root)
+            .ok()
+            .is_none_or(|m| is_reparse(&m) || !m.is_dir())
+            || fs::symlink_metadata(&lock)
+                .ok()
+                .is_none_or(|m| is_reparse(&m) || !m.is_file())
+        {
+            return false;
+        }
+        let Ok(file) = fs::OpenOptions::new().read(true).write(true).open(&lock) else {
+            return false;
+        };
+        matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+    }
 }
 
 const MAX_PREFS_BYTES: u64 = 512 * 1024;
@@ -762,5 +795,41 @@ mod tests {
         assert!(!loaded.tun && !loaded.system_proxy && !loaded.system_dns);
         assert_eq!(loaded.selected, None);
         assert_eq!(loaded.route, None);
+    }
+
+    #[test]
+    fn owner_lock_held_detects_exclusive_core_lock_without_creating_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_core = dir.path().join("vaelis-core.exe");
+        let opts = Options {
+            backend: Backend::Process {
+                executable: fake_core,
+                data_dir: Some(dir.path().to_path_buf()),
+                engine_dir: None,
+            },
+            explicit_backend: true,
+            theme: None,
+            lang: None,
+            no_tray: false,
+            no_save: false,
+            elevated_attempt: false,
+            preview: None,
+        };
+        assert!(!opts.owner_lock_held());
+        let state = dir.path().join("core-v1");
+        assert!(!state.exists());
+        fs::create_dir(&state).unwrap();
+        let lock_path = state.join("owner.lock");
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .unwrap();
+        file.lock().unwrap();
+        assert!(opts.owner_lock_held());
+        drop(file);
+        assert!(!opts.owner_lock_held());
     }
 }

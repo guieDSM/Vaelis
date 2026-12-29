@@ -1266,7 +1266,7 @@ dependencies = [
 
 [[package]]
 name = "vaelis-config"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "ipnet",
  "serde_json",
@@ -1278,7 +1278,7 @@ dependencies = [
 
 [[package]]
 name = "vaelis-core"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
@@ -1302,7 +1302,7 @@ dependencies = [
 
 [[package]]
 name = "vaelis-engine"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -1322,7 +1322,7 @@ dependencies = [
 
 [[package]]
 name = "vaelis-ipc"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "schemars",
  "serde",
@@ -1333,7 +1333,7 @@ dependencies = [
 
 [[package]]
 name = "vaelis-mcp"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "serde",
  "serde_json",
@@ -1346,7 +1346,7 @@ dependencies = [
 
 [[package]]
 name = "vaelis-model"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "base64 0.22.1",
  "ipnet",
@@ -1359,7 +1359,7 @@ dependencies = [
 
 [[package]]
 name = "vaelis-net"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "flate2",
  "httparse",
@@ -1375,7 +1375,7 @@ dependencies = [
 
 [[package]]
 name = "vaelis-routing"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "ipnet",
  "regex",
@@ -1387,7 +1387,7 @@ dependencies = [
 
 [[package]]
 name = "vaelis-storage"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "data-encoding",
  "hmac",
@@ -1408,7 +1408,7 @@ dependencies = [
 
 [[package]]
 name = "vaelis-subscription"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "base64 0.22.1",
  "percent-encoding",
@@ -1421,7 +1421,7 @@ dependencies = [
 
 [[package]]
 name = "vaelis-sys"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "getrandom 0.3.4",
  "libc",
@@ -1437,7 +1437,7 @@ dependencies = [
 
 [[package]]
 name = "vaelis-vault"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "chacha20poly1305",
  "getrandom 0.3.4",

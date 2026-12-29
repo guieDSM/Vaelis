@@ -2,6 +2,16 @@
 
 All notable changes to **Vaelis** are documented in this file.
 
+## [0.3.7] — 2026-12-29
+
+### Fixed & Improved
+- **Speedtest Direct Download Reliability & Adaptive Upload:** replaced built-in OVH and Hetzner download providers (which stalled during TLS handshakes on direct connections) with an ordered **CacheFly (8 MiB Range) → Cloudflare (`bytes=8388608`) → Vultr (4 MiB Range)** chain sharing a `12 s` deadline with explicit connect (`2.5 s`), header (`2 s`), and per-read (`2 s`) timeouts, safe `403`/`429` provider skipping, strict partial-sample validation, metric-specific error messages, and adaptive **2 MiB → 256 KiB** uploads so slower VPN routes complete reliably.
+- **Complete Xray Subscription Preservation & Reconciliation:** fixed `vaelis-storage` deduplication collapsing differently named full `XrayConfig` profiles that share identical settings (`(kind, settings, name)` identity), normalized compatible provider `inbounds`/`log`/`routing`/`observatory` and validated `dialerProxy` chains, rejected linked relay flattening into standalone nodes when banner text appears, preserved prior throughput/exit-IP metrics across probe timeouts, surfaced clear subscription compatibility errors (`Issue::Subscription`), preserved provider titles/flags on `XrayConfig` entries, and automatically selected effective `URL` Ping for batches containing composite configurations without direct endpoints.
+- **Phosphor Icon System (`egui-phosphor 0.11.0`):** replaced all 86 hand-drawn pictograms with Crisp Phosphor Regular, Bold (high contrast), and Fill (`STAR`) fonts in isolated named families (`design/icons.rs`), optically centered via `Galley::mesh_bounds` with true centered `SPINNER_GAP` rotation, plus updated icons for Ping (`CELL_SIGNAL_FULL`), System Proxy (`MONITOR`), TUN (`NETWORK`), Connected (`CHECK_CIRCLE`), and Speedtest (`GAUGE`), bundled with `THIRD_PARTY_NOTICES.md`.
+- **Hidden Vertical Scrollbars & Responsive Catalog Geometry:** hid distracting bright scrollbars across all 31 UI scroll views via `vertical_scroll()` (`ScrollBarVisibility::AlwaysHidden`) and muted fallback `ScrollStyle`, measured theme card footer badges (`ТЁМНАЯ`/`СВЕТЛАЯ`) dynamically without clipping, hardened fixed-width controls across Settings/Dialogs/Navigation/Tray, kept subscription counts alongside the refresh icon, prevented right-edge `Подключить` clipping, and switched the subscription sidebar to the top selector on cramped `880×600` (`130%`) viewports.
+- **Interactive Visual Accent Color Picker & Guaranteed Contrast:** added a live HSV 2D gradient + hue slider popup (`Choose color`) with zero disk writes while dragging, atomic `Apply`/`Reset`, Escape/Cancel rollback, and pure `#000000`/`#FFFFFF` fallback contrast (`≥ 4.58:1`) in `best_on_color()` across all RGB shades including mid-grays.
+- **Friendly Duplicate-Instance Handling (`AlreadyRunning`):** exited `vaelis-core serve` with dedicated code `75` on `StateDir::open` ownership contention, skipped the redundant Windows UAC prompt before startup when `owner.lock` is already held, suppressed preference persistence on blocked duplicate windows, and displayed a clear **Vaelis is already running** notice with **Close** / **Retry**.
+
 ## [0.3.6] — 2026-12-29
 
 ### Added

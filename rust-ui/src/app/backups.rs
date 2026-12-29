@@ -88,7 +88,7 @@ impl App {
             if !list.is_empty() {
                 c::rule(ui);
             }
-            ScrollArea::vertical()
+            c::vertical_scroll()
                 .max_height(296.)
                 .id_salt("copies")
                 .show_rows(ui, 40., list.len(), |ui, range| {

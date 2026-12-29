@@ -154,7 +154,7 @@ impl App {
             .filter(|result| result.error.is_none())
             .and_then(|result| result.exit_ip.as_deref())
             .map(mask_exit);
-        ScrollArea::vertical()
+        c::vertical_scroll()
             .id_salt("home")
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -535,7 +535,6 @@ impl App {
                 let anim = if self.prefs.reduce_motion {
                     0.
                 } else {
-                    ui.ctx().request_repaint_after(Duration::from_millis(33));
                     (ui.input(|i| i.time) * 0.9).fract() as f32
                 };
                 (p.tint, p.selected, Icon::Connecting, anim)
@@ -711,6 +710,12 @@ impl App {
             let cy = snap_px(ui.ctx(), status_rect.center().y);
             let orb_cx = snap_px(ui.ctx(), status_rect.left() + orb_d * 0.5);
             let orb_center = pos2(orb_cx, cy);
+            if orb_icon == Icon::Connecting
+                && !self.prefs.reduce_motion
+                && ui.is_rect_visible(status_rect)
+            {
+                ui.ctx().request_repaint_after(Duration::from_millis(16));
+            }
             ui.painter().circle_filled(orb_center, orb_d * 0.5, bg);
             icons::paint(
                 ui.painter(),
@@ -1141,6 +1146,35 @@ pub(super) fn mode_info(ui: &mut Ui, action: Action, l: Lang) {
             ui.add_space(4.);
             ui.add(egui::Label::new(description).wrap());
         });
+}
+
+impl App {
+    pub(super) fn owner_banner(&mut self, ctx: &Context) {
+        let l = self.prefs.lang;
+        let mut close = ctx.input(|i| i.viewport().close_requested());
+        let mut retry = false;
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.add_space(24.);
+            c::surface_with_margin(ui, Margin::same(20), |ui| {
+                c::title(ui, l.t("Vaelis уже запущен", "Vaelis is already running"));
+                ui.add_space(12.);
+                c::secondary(ui, l.error(Issue::AlreadyRunning));
+                ui.add_space(16.);
+                ui.horizontal_wrapped(|ui| {
+                    close |= c::primary(ui, l.t("Закрыть это окно", "Close this window"), None)
+                        .clicked();
+                    retry = c::plain(ui, l.t("Повторить", "Retry"), Some(Icon::Refresh)).clicked();
+                });
+            });
+        });
+        if close {
+            self.exiting = true;
+            ctx.send_viewport_cmd(Window::Close);
+        } else if retry {
+            self.reconnect(ctx);
+            ctx.request_repaint();
+        }
+    }
 }
 
 #[cfg(test)]

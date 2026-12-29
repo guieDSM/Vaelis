@@ -289,7 +289,7 @@ impl App {
         if a.subject.is_none() {
             c::rule(ui);
             let mut selected = None;
-            ScrollArea::vertical()
+            c::vertical_scroll()
                 .id_salt(("traffic", a.offset, a.scope == TrafficScope::Apps))
                 .auto_shrink([false, false])
                 .show_rows(ui, 40., a.rows.len(), |ui, range| {
@@ -336,14 +336,20 @@ impl App {
             });
         });
         c::rule(ui);
-        ScrollArea::vertical()
+        let rt = ThemeRuntime::get(ui.ctx());
+        let height = (rt.body_size * 1.65).ceil().max(27.);
+        let mono = FontId::monospace(13. * rt.scale);
+        let time_w = c::text_width(ui, "00.00   00:00", mono.clone()) + 8.;
+        c::vertical_scroll()
             .id_salt("history")
             .auto_shrink([false, false])
-            .show_rows(ui, 27., a.history.len(), |ui, range| {
+            .show_rows(ui, height, a.history.len(), |ui, range| {
                 for n in range {
                     let b = &a.history[a.history.len() - 1 - n];
-                    let (rect, r) = ui
-                        .allocate_exact_size(vec2(ui.available_width() - 5., 27.), Sense::hover());
+                    let (rect, r) = ui.allocate_exact_size(
+                        vec2(ui.available_width() - 5., height),
+                        Sense::hover(),
+                    );
                     let time = time::OffsetDateTime::from_unix_timestamp(b.start)
                         .map(|v| {
                             format!(
@@ -355,15 +361,20 @@ impl App {
                             )
                         })
                         .unwrap_or_default();
+                    let value = format!("↓ {}    ↑ {}", l.bytes(b.bytes.down), l.bytes(b.bytes.up));
+                    let value_w =
+                        (c::text_width(ui, &value, body(rt.body_size)) + 6.).min(rect.width());
+                    let time_w = time_w.min(rect.width() - value_w);
                     c::clipped(
                         ui,
-                        c::column(rect, 0., 110.),
+                        c::column(rect, 0., time_w),
                         &time,
-                        FontId::monospace(13.),
+                        mono.clone(),
                         p.subtle,
                         Align::LEFT,
                     );
-                    let chart = c::column(rect, 119., rect.width() - 329.);
+                    let chart =
+                        c::column(rect, time_w, (rect.width() - time_w - value_w - 8.).max(0.));
                     let mut x = chart.left();
                     for (count, color) in [(b.bytes.down, p.down), (b.bytes.up, p.up)] {
                         let w = chart.width() * count as f32 / max as f32;
@@ -376,12 +387,12 @@ impl App {
                         }
                         x += w;
                     }
-                    let value = format!("↓ {}    ↑ {}", l.bytes(b.bytes.down), l.bytes(b.bytes.up));
+
                     c::clipped(
                         ui,
-                        c::column(rect, rect.width() - 201., 199.),
+                        c::column(rect, rect.width() - value_w, value_w),
                         &value,
-                        body(size::BODY),
+                        body(rt.body_size),
                         p.text,
                         Align::RIGHT,
                     );

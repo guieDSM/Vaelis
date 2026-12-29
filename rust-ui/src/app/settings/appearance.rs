@@ -53,12 +53,87 @@ impl McpAccessMode {
     }
 }
 
+pub(in crate::app) struct AccentDraft {
+    current: Color32,
+    hsva: egui::ecolor::Hsva,
+    hex: String,
+    error: Option<Issue>,
+}
+
+impl AccentDraft {
+    fn new(current: Color32) -> Self {
+        Self {
+            current,
+            hsva: current.into(),
+            hex: themes::format_hex_color(current),
+            error: None,
+        }
+    }
+
+    fn set_hex(&mut self, hex: String) -> bool {
+        self.hex = hex;
+        let Some(color) = themes::parse_hex_color(self.hex.trim()) else {
+            return false;
+        };
+        let mut next = egui::ecolor::Hsva::from(color);
+        if next.s == 0. || next.v == 0. {
+            next.h = self.hsva.h;
+        }
+        self.hsva = next;
+        self.error = None;
+        true
+    }
+}
+
+fn accent_circles(ui: &mut Ui, l: Lang, current: Color32) -> Option<String> {
+    let p = Palette::get(ui);
+    let mut choice = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(5., 4.);
+        for (hex, ru, en) in ACCENT_SWATCHES {
+            let Some(color) = themes::parse_hex_color(hex) else {
+                continue;
+            };
+            let (rect, r) = ui.allocate_exact_size(Vec2::splat(26.), Sense::click());
+            ui.painter().circle_filled(rect.center(), 9., color);
+            let selected = color == current;
+            if selected || r.hovered() || r.has_focus() {
+                ui.painter().circle_stroke(
+                    rect.center(),
+                    12.,
+                    Stroke::new(1.5_f32, if selected { p.text } else { p.outline }),
+                );
+            }
+            r.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::WidgetType::RadioButton,
+                    true,
+                    selected,
+                    l.t(ru, en),
+                )
+            });
+            if r.on_hover_text(l.t(ru, en)).clicked() {
+                choice = Some(hex.to_owned());
+            }
+        }
+    });
+    choice
+}
+
+fn hex_width(ui: &Ui) -> f32 {
+    c::text_width(
+        ui,
+        "#FFFFFF",
+        egui::TextStyle::Monospace.resolve(ui.style()),
+    ) + 12.
+}
+
 #[derive(Default)]
 pub(in crate::app) struct ThemeEditor {
     pub theme: Option<CustomThemeFile>,
     pub(in crate::app) previous_runtime: Option<(tokens::Appearance, ThemeRuntime, bool)>,
     pub editing_existing: bool,
-    pub accent_input: String,
+    pub(in crate::app) accent: Option<AccentDraft>,
     pub mcp_mode: McpAccessMode,
     pub color_inputs: std::collections::BTreeMap<&'static str, String>,
     pub error: Option<String>,
@@ -185,7 +260,23 @@ fn theme_card(
 ) -> egui::Response {
     let rt = ThemeRuntime::get(ui.ctx());
     let cur = Palette::get(ui);
-    let (rect, r) = gallery_card(ui, vec2(width, 96.), name, active);
+    let size = badge
+        .map(|tag| c::badge_size(ui, tag, rt.scale))
+        .unwrap_or_default();
+    let stack = badge.is_some() && width - size.x - 26. < 72. * rt.scale;
+    let title_height = ui
+        .painter()
+        .layout_no_wrap(name.into(), medium(rt.caption_size), cur.text)
+        .size()
+        .y
+        .ceil()
+        + 4.;
+    let footer = if stack {
+        title_height + size.y + 4.
+    } else {
+        title_height.max(size.y)
+    };
+    let (rect, r) = gallery_card(ui, vec2(width, (70. + footer).max(96.)), name, active);
     let painter = ui.painter();
 
     // Mini window preview swatch inside the card.
@@ -269,15 +360,29 @@ fn theme_card(
         );
     }
 
-    // Label row + optional AAA badge.
+    let top = preview.bottom() + 5.;
+    let bottom = rect.bottom() - 6.;
+    let badge_center = pos2(
+        rect.right() - 8. - size.x / 2.,
+        if stack {
+            bottom - size.y / 2.
+        } else {
+            (top + bottom) / 2.
+        },
+    );
+    let tag_rect = Rect::from_center_size(badge_center, size);
     let label_rect = Rect::from_min_max(
-        pos2(rect.left() + 10., preview.bottom() + 4.),
+        pos2(rect.left() + 10., top),
         pos2(
-            rect.right() - if badge.is_some() { 42. } else { 10. },
-            rect.bottom() - 6.,
+            if badge.is_some() && !stack {
+                tag_rect.left() - 8.
+            } else {
+                rect.right() - 10.
+            },
+            if stack { tag_rect.top() - 4. } else { bottom },
         ),
     );
-    c::clipped(
+    let cut = c::clipped(
         ui,
         label_rect,
         name,
@@ -286,20 +391,16 @@ fn theme_card(
         Align::LEFT,
     );
     if let Some(tag) = badge {
-        let tag_rect = Rect::from_min_max(
-            pos2(rect.right() - 40., preview.bottom() + 9.),
-            pos2(rect.right() - 8., rect.bottom() - 9.),
-        );
         painter.rect_filled(tag_rect, 4, cur.positive_bg);
         painter.text(
             tag_rect.center(),
             Align2::CENTER_CENTER,
             tag,
-            medium(10.5),
+            medium(10.5 * rt.scale),
             cur.positive,
         );
     }
-    r
+    if cut { r.on_hover_text(name) } else { r }
 }
 
 fn app_icon_card(
@@ -312,7 +413,14 @@ fn app_icon_card(
 ) -> egui::Response {
     let rt = ThemeRuntime::get(ui.ctx());
     let p = Palette::get(ui);
-    let (rect, response) = gallery_card(ui, vec2(width, 102.), choice.label(l), active);
+    let title_h = (rt.caption_size * 1.5).ceil();
+    let badge_size = c::badge_size(ui, l.t("По умолч.", "Default"), rt.scale);
+    let (rect, response) = gallery_card(
+        ui,
+        vec2(width, 66. + title_h + badge_size.y),
+        choice.label(l),
+        active,
+    );
     let painter = ui.painter();
     let preview = Rect::from_center_size(pos2(rect.center().x, rect.top() + 32.), vec2(44., 44.));
     if let Some(thumb) = thumb {
@@ -346,7 +454,7 @@ fn app_icon_card(
 
     let label_rect = Rect::from_min_max(
         pos2(rect.left() + 5., preview.bottom() + 3.),
-        pos2(rect.right() - 5., preview.bottom() + 25.),
+        pos2(rect.right() - 5., preview.bottom() + 3. + title_h),
     );
     let clipped = c::clipped(
         ui,
@@ -357,11 +465,14 @@ fn app_icon_card(
         Align::Center,
     );
     if choice.is_default() {
-        let badge =
-            painter.layout_no_wrap(l.t("По умолч.", "Default").into(), medium(10.5), p.subtle);
+        let badge = painter.layout_no_wrap(
+            l.t("По умолч.", "Default").into(),
+            medium(10.5 * rt.scale),
+            p.subtle,
+        );
         let badge_rect = Rect::from_center_size(
-            pos2(rect.center().x, rect.bottom() - 12.),
-            badge.size() + vec2(10., 4.),
+            pos2(rect.center().x, rect.bottom() - 4. - badge_size.y / 2.),
+            badge_size,
         );
         painter.rect_filled(badge_rect, 4, p.panel);
         painter.galley(badge_rect.center() - badge.size() / 2., badge, p.subtle);
@@ -389,7 +500,7 @@ fn contrast_badge(ui: &mut Ui, label: &str, ratio: f64) {
         .show(ui, |ui| {
             ui.label(
                 RichText::new(format!("{label}: {ratio:.1}:1 ({grade})"))
-                    .size(11.5)
+                    .size(11.5 * ThemeRuntime::get(ui.ctx()).scale)
                     .color(fg),
             );
         });
@@ -431,7 +542,15 @@ impl App {
             c::surface(ui, |ui| {
                 let gap = 8.;
                 ui.spacing_mut().item_spacing = vec2(gap, gap);
-                let width = ((ui.available_width() - 2. * gap) / 3.).floor();
+                let minimum = c::badge_size(
+                    ui,
+                    l.t("По умолч.", "Default"),
+                    ThemeRuntime::get(ui.ctx()).scale,
+                )
+                .x + 14.;
+                let cols =
+                    (((ui.available_width() + gap) / (minimum + gap)).floor() as usize).clamp(1, 3);
+                let width = ((ui.available_width() + gap) / cols as f32 - gap).floor();
                 let active = if self.applied_icon == AppIcon::Custom && self.custom_icon.is_none() {
                     AppIcon::MobiusVortex
                 } else {
@@ -445,9 +564,9 @@ impl App {
                         self.custom_icon_thumb.as_ref().map(egui::TextureHandle::id),
                     )]);
                 let mut selected = None;
-                for _ in 0..2 {
+                for _ in 0..6usize.div_ceil(cols) {
                     ui.horizontal(|ui| {
-                        for (choice, thumb) in cards.by_ref().take(3) {
+                        for (choice, thumb) in cards.by_ref().take(cols) {
                             if app_icon_card(ui, width, choice, thumb, l, choice == active)
                                 .clicked()
                             {
@@ -502,17 +621,15 @@ impl App {
 
     pub(super) fn appearance_settings(&mut self, ui: &mut Ui) {
         let l = self.prefs.lang;
-        let cur_p = Palette::get(ui);
         let rt = ThemeRuntime::get(ui.ctx());
         let is_dark = ui.visuals().dark_mode;
 
         header(ui, l.t("Темы оформления", "Themes"));
         let avail = ui.available_width();
-        let cols = if avail >= 660. { 3 } else { 2 };
         let gap = 10.;
-        let card_w = ((avail - gap * (cols - 1) as f32) / cols as f32)
-            .floor()
-            .max(150.);
+        let minimum = (156. * rt.scale).max(150.);
+        let cols = (((avail + gap) / (minimum + gap)).floor() as usize).clamp(1, 3);
+        let card_w = ((avail + gap) / cols as f32 - gap).floor();
 
         // System card + 14 curated built-in themes.
         let mut selected_preset: Option<String> = None;
@@ -561,6 +678,7 @@ impl App {
             });
         }
         if let Some(preset) = selected_preset {
+            self.cancel_theme_editor(ui.ctx());
             let previous = self.prefs.clone();
             self.prefs.theme_preset = preset;
             themes::sync_appearance_base(&mut self.prefs, &self.custom_themes);
@@ -571,83 +689,7 @@ impl App {
         self.app_icon_settings(ui);
         header(ui, l.t("Кастомизация", "Customization"));
         c::surface(ui, |ui| {
-            // Accent override swatches + hex input + reset.
-            c::line(ui, 40., |ui| {
-                ui.label(l.t("Акцентный цвет", "Accent color"));
-                c::trailing(ui, |ui| {
-                    if self.prefs.accent_override.is_some()
-                        && c::quiet(ui, l.t("Сброс", "Reset")).clicked()
-                    {
-                        let previous = self.prefs.clone();
-                        self.prefs.accent_override = None;
-                        if self.save_appearance(ui.ctx(), previous) {
-                            self.settings.theme_editor.accent_input.clear();
-                        }
-                    }
-                    let apply_hex = c::plain(ui, "OK", None).clicked();
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut self.settings.theme_editor.accent_input)
-                            .desired_width(86.)
-                            .char_limit(7)
-                            .hint_text("#1466ce"),
-                    );
-                    if (apply_hex
-                        || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))))
-                        && !self.settings.theme_editor.accent_input.trim().is_empty()
-                    {
-                        let raw = self.settings.theme_editor.accent_input.trim();
-                        if themes::parse_hex_color(raw).is_some() {
-                            let previous = self.prefs.clone();
-                            self.prefs.accent_override = Some(raw.to_ascii_lowercase());
-                            self.settings.theme_editor.error = None;
-                            self.save_appearance(ui.ctx(), previous);
-                        } else {
-                            self.settings.theme_editor.error = Some(
-                                l.t("Введите цвет в формате #RRGGBB.", "Use #RRGGBB format.")
-                                    .into(),
-                            );
-                        }
-                    }
-                });
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.;
-                for (hex, ru, en) in ACCENT_SWATCHES {
-                    let Some(color) = themes::parse_hex_color(hex) else {
-                        continue;
-                    };
-                    let selected = self
-                        .prefs
-                        .accent_override
-                        .as_deref()
-                        .is_some_and(|v| v.eq_ignore_ascii_case(hex));
-                    let (rect, r) = ui.allocate_exact_size(vec2(26., 26.), Sense::click());
-                    ui.painter().circle_filled(rect.center(), 10., color);
-                    if selected {
-                        ui.painter().circle_stroke(
-                            rect.center(),
-                            12.5,
-                            Stroke::new(2_f32, cur_p.text),
-                        );
-                    } else if r.hovered() {
-                        ui.painter().circle_stroke(
-                            rect.center(),
-                            12.,
-                            Stroke::new(1.5_f32, cur_p.outline),
-                        );
-                    }
-                    if r.on_hover_text(l.t(ru, en)).clicked() {
-                        let previous = self.prefs.clone();
-                        self.prefs.accent_override = Some(hex.into());
-                        self.settings.theme_editor.accent_input = hex.into();
-                        self.settings.theme_editor.error = None;
-                        self.save_appearance(ui.ctx(), previous);
-                    }
-                }
-            });
-            if let Some(err) = &self.settings.theme_editor.error {
-                ui.colored_label(cur_p.error, err);
-            }
+            self.accent_picker(ui);
             c::rule(ui);
             let mut density = self.prefs.density;
             options(
@@ -667,14 +709,13 @@ impl App {
             }
             c::rule(ui);
             let mut scale = self.prefs.font_scale;
-            c::line(ui, 38., |ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(l.t("Масштаб шрифта", "Font scale"));
-                c::trailing(ui, |ui| {
-                    ui.add(egui::Slider::new(&mut scale, 85..=130).suffix("%"));
-                    for preset in [120u16, 110, 100, 90] {
-                        c::choice(ui, &mut scale, preset, &format!("{preset}%"));
-                    }
-                });
+
+                ui.add(egui::Slider::new(&mut scale, 85..=130).suffix("%"));
+                for preset in [120u16, 110, 100, 90] {
+                    c::choice(ui, &mut scale, preset, &format!("{preset}%"));
+                }
             });
             if scale != self.prefs.font_scale {
                 let previous = self.prefs.clone();
@@ -911,13 +952,22 @@ impl App {
             c::rule(ui);
 
             let keys = key_colors(preview_p);
-            for pair in keys.chunks(2) {
-                ui.columns(2, |cols| {
+            let columns = if ui.available_width()
+                >= 2. * (hex_width(ui) + 165. * ThemeRuntime::get(ui.ctx()).scale)
+            {
+                2
+            } else {
+                1
+            };
+            for pair in keys.chunks(columns) {
+                ui.columns(columns, |cols| {
                     for (col, (key, cur_color)) in cols.iter_mut().zip(pair.iter()) {
                         col.horizontal(|ui| {
-                            let mut c32 = *cur_color;
-                            if ui.color_edit_button_srgba(&mut c32).changed() {
-                                let hex = themes::format_hex_color(c32);
+                            let mut rgb = [cur_color.r(), cur_color.g(), cur_color.b()];
+                            if ui.color_edit_button_srgb(&mut rgb).changed() {
+                                let hex = themes::format_hex_color(Color32::from_rgb(
+                                    rgb[0], rgb[1], rgb[2],
+                                ));
                                 set_color_field(&mut draft.colors, key, hex.clone());
                                 self.settings.theme_editor.color_inputs.insert(key, hex);
                                 live_changed = true;
@@ -930,7 +980,8 @@ impl App {
                                 .or_insert_with(|| themes::format_hex_color(*cur_color));
                             let resp = ui.add(
                                 egui::TextEdit::singleline(entry)
-                                    .desired_width(78.)
+                                    .font(egui::TextStyle::Monospace)
+                                    .desired_width(hex_width(ui))
                                     .char_limit(7),
                             );
                             if resp.changed() && themes::parse_hex_color(entry.trim()).is_some() {
@@ -975,6 +1026,179 @@ impl App {
         }
     }
 
+    fn open_accent(&mut self, ctx: &Context) {
+        self.cancel_theme_editor(ctx);
+        let current = ThemeRuntime::get(ctx)
+            .active_palette(ctx.style().visuals.dark_mode)
+            .primary;
+        self.settings.theme_editor.accent = Some(AccentDraft::new(current));
+    }
+
+    fn preview_accent(&mut self, ctx: &Context) {
+        let Some(draft) = self.settings.theme_editor.accent.as_ref() else {
+            return;
+        };
+        let mut prefs = self.prefs.clone();
+        prefs.accent_override = Some(themes::format_hex_color(draft.hsva.into()));
+        let (light, dark, forced) = themes::resolve_theme_pair(&prefs, &self.custom_themes);
+        self.settings.theme_editor.previous_runtime.get_or_insert((
+            prefs.theme,
+            ThemeRuntime::get(ctx),
+            prefs.reduce_motion,
+        ));
+        let rt = ThemeRuntime::from_parts(
+            light,
+            dark,
+            forced,
+            prefs.density,
+            prefs.corner_style,
+            prefs.font_scale,
+        );
+        tokens::install_runtime(ctx, prefs.theme, rt, prefs.reduce_motion);
+    }
+
+    fn commit_accent(&mut self, ctx: &Context, reset: bool) {
+        let value = if reset {
+            None
+        } else {
+            let Some(color) = self
+                .settings
+                .theme_editor
+                .accent
+                .as_ref()
+                .and_then(|d| themes::parse_hex_color(d.hex.trim()))
+            else {
+                return;
+            };
+            Some(themes::format_hex_color(color))
+        };
+        let previous = self.prefs.clone();
+        self.prefs.accent_override = value;
+        if !self.save_appearance(ctx, previous)
+            && let Some(draft) = self.settings.theme_editor.accent.as_mut()
+        {
+            draft.error = self.store.issue.or(Some(Issue::Storage));
+        }
+    }
+
+    fn accent_picker(&mut self, ui: &mut Ui) {
+        use egui::color_picker::{Alpha, color_picker_hsva_2d};
+        let l = self.prefs.lang;
+        let p = Palette::get(ui);
+        let mut reset = false;
+        let anchor = ui
+            .horizontal_wrapped(|ui| {
+                ui.label(l.t("Акцентный цвет", "Accent color"));
+                let label = l.t("Выбрать цвет", "Choose color");
+                let (rect, swatch) = ui.allocate_exact_size(Vec2::splat(34.), Sense::click());
+                ui.painter().rect_filled(rect, 7, p.primary);
+                c::focus(ui, &swatch, 7);
+                swatch.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
+                });
+                let button = c::plain(ui, label, None);
+                if self.prefs.accent_override.is_some() {
+                    reset = c::quiet(ui, l.t("Сброс", "Reset")).clicked();
+                }
+                swatch.union(button)
+            })
+            .inner;
+        let preset = accent_circles(ui, l, p.primary);
+        if reset {
+            self.commit_accent(ui.ctx(), true);
+            return;
+        }
+        if anchor.clicked() || preset.is_some() {
+            if self.settings.theme_editor.accent.is_none() {
+                self.open_accent(ui.ctx());
+            } else if anchor.clicked() {
+                self.cancel_theme_editor(ui.ctx());
+                return;
+            }
+        }
+        let Some(draft) = self.settings.theme_editor.accent.as_mut() else {
+            return;
+        };
+        let mut open = true;
+        let mut cancel = false;
+        let mut apply = false;
+        let mut changed = preset.clone().is_some_and(|hex| draft.set_hex(hex));
+        let height = ui.ctx().content_rect().height() - 32.;
+        egui::Popup::from_response(&anchor)
+            .open_bool(&mut open)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .width(310.)
+            .show(|ui| {
+                ui.set_width(292.);
+                ui.set_max_height(height);
+                c::vertical_scroll()
+                    .id_salt("accent_scroll")
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 5.;
+                        ui.horizontal_wrapped(|ui| {
+                            for (title, color) in [
+                                (l.t("Текущий", "Current"), draft.current),
+                                (l.t("Новый", "New"), draft.hsva.into()),
+                            ] {
+                                let rect = ui.allocate_space(Vec2::splat(30.)).1;
+                                ui.painter().rect_filled(rect, 5, color);
+                                ui.label(title);
+                            }
+                        });
+                        ui.spacing_mut().slider_width = 260.;
+                        if color_picker_hsva_2d(ui, &mut draft.hsva, Alpha::Opaque) {
+                            draft.hex = themes::format_hex_color(draft.hsva.into());
+                            draft.error = None;
+                            changed = true;
+                        }
+                        if let Some(hex) = accent_circles(ui, l, draft.hsva.into()) {
+                            changed |= draft.set_hex(hex);
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("HEX");
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut draft.hex)
+                                        .font(egui::TextStyle::Monospace)
+                                        .desired_width(hex_width(ui))
+                                        .char_limit(7),
+                                )
+                                .changed()
+                            {
+                                changed |= draft.set_hex(draft.hex.clone());
+                            }
+                            reset = c::quiet(ui, l.t("Сброс", "Reset")).clicked();
+                        });
+                        let valid = themes::parse_hex_color(draft.hex.trim()).is_some();
+                        if !valid {
+                            ui.colored_label(
+                                p.error,
+                                l.t("Введите цвет в формате #RRGGBB.", "Use #RRGGBB format."),
+                            );
+                        }
+                        if let Some(issue) = draft.error {
+                            ui.colored_label(p.error, l.error(issue));
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            cancel = c::plain(ui, l.cancel(), None).clicked();
+                            apply = ui
+                                .add_enabled_ui(valid, |ui| {
+                                    c::primary(ui, l.t("Применить", "Apply"), None)
+                                })
+                                .inner
+                                .clicked();
+                        });
+                    });
+            });
+        if cancel || (!open && preset.is_none()) {
+            self.cancel_theme_editor(ui.ctx());
+        } else if apply || reset {
+            self.commit_accent(ui.ctx(), reset);
+        } else if changed {
+            self.preview_accent(ui.ctx());
+        }
+    }
+
     fn preview_theme(&mut self, ctx: &Context, draft: &CustomThemeFile) {
         let snapshot = (
             self.prefs.theme,
@@ -1012,6 +1236,7 @@ impl App {
 
     pub(in crate::app) fn cancel_theme_editor(&mut self, ctx: &Context) {
         self.rollback_theme_preview(ctx);
+        self.settings.theme_editor.accent = None;
         self.settings.theme_editor.theme = None;
     }
 
@@ -1374,6 +1599,176 @@ mod tests {
         app.settings.theme_editor.open_from(draft, false);
         assert_ne!(ThemeRuntime::get(&ctx).light.canvas, before);
         (ctx, app, before)
+    }
+
+    #[test]
+    fn accent_preview_is_transactional() {
+        let (ctx, mut app, _) = editor();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ui.json");
+        app.prefs_path = Some(path.clone());
+        app.open_accent(&ctx);
+        let original = ThemeRuntime::get(&ctx).light.primary;
+        let rev = app.custom_rev;
+        for i in 0..100 {
+            let draft = app.settings.theme_editor.accent.as_mut().unwrap();
+            assert!(draft.set_hex(format!("#00{i:02x}ff")));
+            app.preview_accent(&ctx);
+        }
+        assert_eq!(app.prefs_writes, 0);
+        assert_eq!(app.custom_rev, rev);
+        assert_eq!(app.prefs.accent_override, None);
+        assert!(!path.exists());
+        let preview = ThemeRuntime::get(&ctx).light.primary;
+        assert_ne!(preview, original);
+        let draft = app.settings.theme_editor.accent.as_mut().unwrap();
+        assert!(!draft.set_hex("#0".into()));
+        let hue = draft.hsva.h;
+        assert!(draft.set_hex("#aaaaaa".into()));
+        assert_eq!(draft.hsva.h, hue);
+        assert_eq!(preview, ThemeRuntime::get(&ctx).light.primary);
+        app.commit_accent(&ctx, false);
+        assert_eq!(app.prefs_writes, 1);
+        assert_eq!(
+            Preferences::load(Some(&path))
+                .unwrap()
+                .accent_override
+                .as_deref(),
+            Some("#aaaaaa")
+        );
+        app.open_accent(&ctx);
+        app.commit_accent(&ctx, true);
+        assert_eq!(app.prefs_writes, 2);
+        assert_eq!(ThemeRuntime::get(&ctx).light.primary, original);
+        assert!(app.settings.theme_editor.accent.is_none());
+        app.prefs_path = Some(dir.path().to_owned());
+        app.open_accent(&ctx);
+        app.settings
+            .theme_editor
+            .accent
+            .as_mut()
+            .unwrap()
+            .set_hex("#000000".into());
+        app.preview_accent(&ctx);
+        app.commit_accent(&ctx, false);
+        assert!(
+            app.settings
+                .theme_editor
+                .accent
+                .as_ref()
+                .unwrap()
+                .error
+                .is_some()
+        );
+        assert_eq!(app.prefs.accent_override, None);
+        assert_eq!(ThemeRuntime::get(&ctx).light.primary, original);
+        app.prefs_path = None;
+        app.commit_accent(&ctx, false);
+        assert_eq!(app.prefs.accent_override.as_deref(), Some("#000000"));
+        assert_eq!(app.prefs_writes, 2);
+    }
+
+    #[test]
+    fn accent_picker_escape_and_external_changes_discard_preview() {
+        let (ctx, mut app, _) = editor();
+        app.open_accent(&ctx);
+        let original = ThemeRuntime::get(&ctx).light.primary;
+        app.settings
+            .theme_editor
+            .accent
+            .as_mut()
+            .unwrap()
+            .set_hex("#ffffff".into());
+        app.preview_accent(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.accent_picker(ui));
+        });
+        assert!(app.settings.theme_editor.accent.is_some());
+        let input = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.frame(ctx));
+        assert_eq!(ThemeRuntime::get(&ctx).light.primary, original);
+        assert!(app.settings.theme_editor.accent.is_none());
+        app.open_accent(&ctx);
+        app.preview_accent(&ctx);
+        app.prefs.accent_override = Some("#123456".into());
+        app.apply_theme_now(&ctx);
+        assert_eq!(
+            ThemeRuntime::get(&ctx).light.primary,
+            Color32::from_rgb(18, 52, 86)
+        );
+        assert!(app.settings.theme_editor.accent.is_none());
+        app.open_accent(&ctx);
+        app.settings.tab = Section::General;
+        let _ = ctx.run(Default::default(), |ctx| app.frame(ctx));
+        assert!(app.settings.theme_editor.accent.is_none());
+    }
+
+    #[test]
+    fn gallery_badges_fit_with_full_ink_and_clear_titles() {
+        let ctx = Context::default();
+        tokens::install_fonts(&ctx);
+        for scale in [85, 100, 130] {
+            let rt = ThemeRuntime::from_parts(
+                Palette::LIGHT,
+                Palette::DARK,
+                None,
+                Density::Comfortable,
+                CornerStyle::Apple,
+                scale,
+            );
+            tokens::install_runtime(&ctx, tokens::Appearance::Light, rt, true);
+            for tag in ["ТЁМНАЯ", "СВЕТЛАЯ", "AAA", "JSON", "DARK", "LIGHT"] {
+                for width in [140., 220., 340.] {
+                    let mut card = Rect::NOTHING;
+                    let out = ctx.run(Default::default(), |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            card = theme_card(
+                                ui,
+                                width,
+                                "Системная тема",
+                                Some(tag),
+                                Palette::LIGHT,
+                                false,
+                            )
+                            .rect;
+                        });
+                    });
+                    let badge = out
+                        .shapes
+                        .iter()
+                        .find_map(|s| match &s.shape {
+                            egui::Shape::Rect(r) if r.fill == Palette::LIGHT.positive_bg => {
+                                Some(r.rect)
+                            }
+                            _ => None,
+                        })
+                        .unwrap();
+                    assert!(card.contains_rect(badge));
+                    let mut seen = false;
+                    for s in &out.shapes {
+                        if let egui::Shape::Text(t) = &s.shape {
+                            let ink = t.galley.mesh_bounds.translate(t.pos.to_vec2());
+                            if t.galley.text() == tag {
+                                seen = true;
+                                assert!(badge.contains_rect(ink));
+                            } else {
+                                assert!(!badge.intersects(ink));
+                            }
+                        }
+                    }
+                    assert!(seen);
+                }
+            }
+        }
     }
 
     fn assert_rolled_back(ctx: &Context, app: &App, before: Color32) {

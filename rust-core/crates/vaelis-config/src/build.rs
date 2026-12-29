@@ -479,12 +479,13 @@ impl Builder<'_> {
                 .ok_or(Error::InvalidConfig)?
             {
                 let s = &ob["settings"];
-                for addr in [
-                    &s["address"],
-                    &s["servers"][0]["address"],
-                    &s["vnext"][0]["address"],
-                ] {
-                    if let Some(name) = addr.as_str() {
+                for peer in std::iter::once(s).chain(
+                    ["servers", "vnext"]
+                        .into_iter()
+                        .filter_map(|k| s[k].as_array())
+                        .flatten(),
+                ) {
+                    if let Some(name) = peer["address"].as_str() {
                         self.remember(name);
                     }
                 }

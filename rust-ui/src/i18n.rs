@@ -251,6 +251,10 @@ impl Lang {
                 "Нужна ссылка HTTPS без логина, пароля и фрагмента.",
                 "Use a public HTTPS link without credentials or a fragment.",
             ),
+            Issue::Subscription => self.t(
+                "Не удалось обработать подписку: неподдерживаемая конфигурация или неверный ответ сервера. Предыдущие профили сохранены.",
+                "Could not process the subscription: unsupported configuration or invalid server response. Previous profiles were kept.",
+            ),
             Issue::Interval => self.t(
                 "Интервал обновления должен быть от 30 до 43 200 минут.",
                 "Set the refresh interval to 30 through 43,200 minutes.",
@@ -347,6 +351,7 @@ impl Lang {
                 "Операция не успела завершиться за отведённое время. Повторите попытку.",
                 "The operation timed out. Please try again.",
             ),
+            Issue::AlreadyRunning => self.t("Откройте Vaelis через значок в области уведомлений или закройте другое окно и повторите запуск.", "Open Vaelis from the system tray, or close the other instance and try again."),
             Issue::CoreExit=>self.t("Ядро завершилось с ошибкой. После повторного запуска проверьте состояние сети.","The core exited with an error. Reconnect and check the network state."),
             Issue::Offline => self.t(
                 "Связь с ядром потеряна. Состояние сети неизвестно.",
@@ -459,6 +464,7 @@ mod tests {
             Issue::SystemDns,
             Issue::Bypass,
             Issue::Url,
+            Issue::Subscription,
             Issue::Interval,
             Issue::Address,
             Issue::Application,
@@ -485,6 +491,7 @@ mod tests {
             Issue::Unsupported,
             Issue::Timeout,
             Issue::Offline,
+            Issue::AlreadyRunning,
             Issue::CoreExit,
             Issue::Protocol,
             Issue::Conflict,

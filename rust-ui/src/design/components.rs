@@ -1,4 +1,4 @@
-//! Reusable point-sized controls with custom Vaelis vector pictograms.
+//! Reusable point-sized controls with Phosphor pictograms.
 //! Custom painting uses the same interaction response for pointer, focus,
 //! keyboard activation and accessibility metadata.
 use super::{
@@ -7,6 +7,43 @@ use super::{
     tokens::*,
 };
 use eframe::egui::{self, *};
+
+pub fn text_width(ui: &Ui, text: &str, font: FontId) -> f32 {
+    ui.painter()
+        .layout_no_wrap(text.into(), font, Color32::WHITE)
+        .size()
+        .x
+        .ceil()
+}
+
+pub fn button_width(ui: &Ui, label: &str, icon: bool) -> f32 {
+    let rt = super::themes::ThemeRuntime::get(ui.ctx());
+    text_width(ui, label, medium(rt.body_size))
+        + 24.
+        + if icon {
+            (layout::ICON * rt.scale).round() + 6. * rt.scale
+        } else {
+            0.
+        }
+}
+
+pub fn tools_width(ui: &Ui, count: usize) -> f32 {
+    let rt = super::themes::ThemeRuntime::get(ui.ctx());
+    (rt.control + ui.spacing().item_spacing.x) * count as f32
+}
+
+pub fn badge_size(ui: &Ui, text: &str, scale: f32) -> Vec2 {
+    let size = ui
+        .painter()
+        .layout_no_wrap(text.into(), medium(10.5 * scale), Color32::WHITE)
+        .size();
+    size.ceil() + vec2((6. * scale).round().max(6.), (2. * scale).round().max(2.)) * 2.
+}
+
+pub fn vertical_scroll() -> ScrollArea {
+    ScrollArea::vertical()
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+}
 
 pub fn title(ui: &mut Ui, text: &str) {
     let rt = super::themes::ThemeRuntime::get(ui.ctx());
@@ -775,7 +812,7 @@ pub fn clipped(
     cut
 }
 
-pub fn row_background(ui: &Ui, r: &Response, selected: bool) {
+pub fn row_background(ui: &Ui, r: &Response, selected: bool) -> Color32 {
     let p = Palette::get(ui);
     let radius = super::themes::ThemeRuntime::get(ui.ctx()).radius;
     let bg = if r.is_pointer_button_down_on() {
@@ -789,6 +826,7 @@ pub fn row_background(ui: &Ui, r: &Response, selected: bool) {
     };
     ui.painter().rect_filled(r.rect, radius, bg);
     focus(ui, r, radius);
+    bg
 }
 
 pub fn action_row(ui: &mut Ui, symbol: Icon, label: &str, value: &str) -> Response {
@@ -913,7 +951,7 @@ pub(crate) fn home_server_identity(
             }
         } else {
             let category = label.category_icon.unwrap_or(CategoryIcon::Globe);
-            super::category_icons::draw_category_icon(ui, category, lang);
+            super::category_icons::draw_category_icon(ui, category, lang, p.panel);
         }
         ui.add(
             Label::new(
@@ -980,6 +1018,7 @@ pub(crate) fn home_server_identity(
 /// line 2 renders only when a mixed-view group label, conflict, or HC flag label is needed.
 pub(crate) fn server_identity(
     ui: &mut Ui,
+    surface: Color32,
     label: &crate::server_label::ServerLabel,
     lang: crate::i18n::Lang,
     group: Option<&str>,
@@ -1023,7 +1062,7 @@ pub(crate) fn server_identity(
                 }
             } else {
                 let category = label.category_icon.unwrap_or(CategoryIcon::Globe);
-                super::category_icons::draw_category_icon(ui, category, lang)
+                super::category_icons::draw_category_icon(ui, category, lang, surface)
                     .on_hover_text(category.name(lang));
             }
             ui.add(
@@ -1188,6 +1227,7 @@ fn star_fill_and_group_bounds() {
                         child.set_clip_rect(rect);
                         server_identity(
                             &mut child,
+                            Palette::LIGHT.canvas,
                             &label,
                             crate::i18n::Lang::En,
                             Some("Subscription"),
@@ -1197,7 +1237,7 @@ fn star_fill_and_group_bounds() {
                     });
                 });
                 let star = out.shapes.iter().any(|s| {
-                    matches!(&s.shape, Shape::Mesh(m) if m.indices.len() == 24 && m.vertices.len() == 10)
+                    matches!(&s.shape, Shape::Text(t) if t.galley.text()==Icon::Star.glyph() && t.galley.job.sections[0].format.font_id.family == FontFamily::Name(icons::FILL.into()))
                 });
                 assert_eq!(star, filled);
                 let visible = out.shapes.iter().any(|s| {
@@ -1210,6 +1250,39 @@ fn star_fill_and_group_bounds() {
                 });
                 assert!(visible, "{density:?} {scale}");
             }
+        }
+    }
+}
+
+#[test]
+fn active_star_uses_filled_amber_or_semantic_tint() {
+    use super::{themes::ThemeRuntime, tokens};
+    let ctx = Context::default();
+    tokens::install_fonts(&ctx);
+    for (mode, amber, tint) in [
+        (
+            Appearance::Dark,
+            Color32::from_rgb(255, 195, 61),
+            Palette::DARK.tint,
+        ),
+        (
+            Appearance::Light,
+            Color32::from_rgb(187, 112, 0),
+            Palette::LIGHT.tint,
+        ),
+    ] {
+        tokens::install_runtime(&ctx, mode, ThemeRuntime::default(), true);
+        for (preset, expected) in [
+            ("system", amber),
+            ("obsidian-mono", tint),
+            ("high-contrast-dark", tint),
+        ] {
+            let out = ctx.run(Default::default(), |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    favorite_star(ui, true, preset);
+                });
+            });
+            assert!(out.shapes.iter().any(|s|matches!(&s.shape,Shape::Text(t) if t.galley.text()==Icon::Star.glyph() && t.galley.job.sections[0].format.color==expected && t.galley.job.sections[0].format.font_id.family==FontFamily::Name(icons::FILL.into()))),"{preset} {mode:?}");
         }
     }
 }

@@ -164,7 +164,17 @@ impl Store {
         })
     }
 
+    /// Individual diagnostic failures cannot invalidate a previously good
+    /// measurement. A completed selector sweep separately records availability.
+    pub fn save_probe(&self, kind: TestKind, out: &TestResult) -> Result<()> {
+        self.save_result(kind, out, true)
+    }
+
     pub fn save_test(&self, kind: TestKind, out: &TestResult) -> Result<()> {
+        self.save_result(kind, out, false)
+    }
+
+    fn save_result(&self, kind: TestKind, out: &TestResult, preserve: bool) -> Result<()> {
         // Missing engines, permission failures and cancellation say nothing
         // about the remote peer. Never overwrite a known measurement with them.
         if !matches!(out.error, None | Some(Error::Network | Error::Timeout)) {
@@ -172,22 +182,40 @@ impl Store {
         }
         let speed = |n: u64| n.saturating_mul(1000) / out.elapsed_ms.max(1);
         let id = out.profile_id;
+        let failed = out.error.is_some();
         let n = match kind {
             TestKind::Tcp | TestKind::Url => self.db.execute(
-                "UPDATE profiles SET latency_ms=?,latency_at=? WHERE id=?",
-                params![out.latency_ms.map_or(-1, i64::from), now(), id],
+                "UPDATE profiles SET latency_ms=CASE WHEN ?4 AND ?1<0 AND latency_ms>=0 THEN latency_ms ELSE ?1 END,
+                 latency_at=CASE WHEN ?4 AND ?1<0 AND latency_ms>=0 THEN latency_at ELSE ?2 END WHERE id=?3",
+                params![out.latency_ms.map_or(-1, i64::from), now(), id, preserve],
             ),
             TestKind::Download => self.db.execute(
-                "UPDATE profiles SET download_bps=? WHERE id=?",
-                params![speed(out.bytes.down), id],
+                "UPDATE profiles SET download_bps=CASE WHEN ?2 THEN download_bps ELSE ?1 END WHERE id=?3",
+                params![
+                    speed(out.bytes.down),
+                    preserve && failed && out.bytes.down == 0,
+                    id,
+                ],
             ),
             TestKind::Upload => self.db.execute(
-                "UPDATE profiles SET upload_bps=? WHERE id=?",
-                params![speed(out.bytes.up), id],
+                "UPDATE profiles SET upload_bps=CASE WHEN ?2 THEN upload_bps ELSE ?1 END WHERE id=?3",
+                params![
+                    speed(out.bytes.up),
+                    preserve && failed && out.bytes.up == 0,
+                    id,
+                ],
             ),
             TestKind::ExitIp => self.db.execute(
-                "UPDATE profiles SET country=?,exit_ip=? WHERE id=?",
-                params![out.country, out.exit_ip, id],
+                "UPDATE profiles SET
+                 country=CASE WHEN ?3 THEN country ELSE ?1 END,
+                 exit_ip=CASE WHEN ?3 THEN exit_ip ELSE ?2 END
+                 WHERE id=?4",
+                params![
+                    out.country,
+                    out.exit_ip,
+                    preserve && failed && out.exit_ip.is_none(),
+                    id,
+                ],
             ),
         }
         .db()?;

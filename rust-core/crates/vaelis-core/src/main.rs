@@ -89,7 +89,17 @@ impl Options {
     }
 }
 
-fn run() -> Result<()> {
+pub const EXIT_ALREADY_RUNNING: i32 = 75;
+
+fn open_state(mode: &str, base: &std::path::Path, status: &mut ExitCode) -> Result<StateDir> {
+    StateDir::open(base).inspect_err(|err| {
+        if mode == "serve" && *err == Error::Busy {
+            *status = ExitCode::from(EXIT_ALREADY_RUNNING as u8);
+        }
+    })
+}
+
+fn run(status: &mut ExitCode) -> Result<()> {
     let opts = Options::parse(env::args_os().skip(1))?;
     match opts.mode.as_str() {
         "-h" | "--help" => {
@@ -117,7 +127,7 @@ fn run() -> Result<()> {
         _ => return Err(Error::InvalidInput),
     }
     let base = opts.base.map_or_else(default_base, Ok)?;
-    let dir = StateDir::open(&base)?;
+    let dir = open_state(&opts.mode, &base, status)?;
     match opts.mode.as_str() {
         "serve" => {
             let path = match opts.engines {
@@ -182,14 +192,15 @@ fn run() -> Result<()> {
 }
 fn main() -> ExitCode {
     std::panic::set_hook(Box::new(|_| eprintln!("internal")));
-    match run() {
+    let mut status = ExitCode::FAILURE;
+    match run(&mut status) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!(
                 "{}",
                 serde_json::to_string(&e).unwrap_or_else(|_| "internal".into())
             );
-            ExitCode::FAILURE
+            status
         }
     }
 }
@@ -197,6 +208,24 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_serve_owner_contention_sets_exit_75() {
+        let base = tempfile::tempdir().unwrap();
+        let owner = StateDir::open(base.path()).unwrap();
+        for mode in ["backup", "serve"] {
+            let mut status = ExitCode::FAILURE;
+            assert!(matches!(
+                open_state(mode, base.path(), &mut status),
+                Err(Error::Busy)
+            ));
+            assert_eq!(status, ExitCode::from(if mode == "serve" { 75 } else { 1 }));
+        }
+        drop(owner);
+        let mut status = ExitCode::FAILURE;
+        assert!(open_state("serve", base.path(), &mut status).is_ok());
+        assert_eq!(status, ExitCode::FAILURE);
+    }
+
     #[test]
     fn rejects_relative_unknown_and_duplicate_arguments() {
         for args in [

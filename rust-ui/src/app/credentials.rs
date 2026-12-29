@@ -69,10 +69,11 @@ impl App {
                 "Transfer up to 256 keys at once.",
             ),
         );
-        ScrollArea::vertical()
+        let height = ThemeRuntime::get(ui.ctx()).control;
+        c::vertical_scroll()
             .id_salt("transfer keys")
             .max_height(234.)
-            .show_rows(ui, 32., entries.len(), |ui, range| {
+            .show_rows(ui, height, entries.len(), |ui, range| {
                 for entry in &entries[range] {
                     let mut on = selected.contains(&entry.id);
                     let name = if entry.issuer.is_empty() {
@@ -82,7 +83,7 @@ impl App {
                     };
                     ui.add_enabled_ui(on || selected.len() < 256, |ui| {
                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                        if c::line(ui, 32., |ui| c::checkbox(ui, &mut on, name)).changed() {
+                        if c::line(ui, height, |ui| c::checkbox(ui, &mut on, name)).changed() {
                             if on {
                                 selected.insert(entry.id);
                             } else {
@@ -156,19 +157,37 @@ impl App {
             );
         } else {
             c::rule(ui);
-            ScrollArea::vertical()
+            let rt = ThemeRuntime::get(ui.ctx());
+            let height = rt.pair_height();
+            c::vertical_scroll()
                 .id_salt("keys")
                 .auto_shrink([false, true])
                 .max_height(305.)
-                .show_rows(ui, 48., entries.len(), |ui, range| {
+                .show_rows(ui, height, entries.len(), |ui, range| {
                     for n in range {
                         let entry = &entries[n];
                         let id = entry.id;
                         let hotp = entry.kind == OtpKind::Hotp;
                         ui.push_id(id, |ui| {
-                            c::line(ui, 48., |ui| {
+                            c::line(ui, height, |ui| {
                                 let (rect, _) = ui.allocate_exact_size(
-                                    vec2(ui.available_width() - 176., 48.),
+                                    vec2(
+                                        (ui.available_width()
+                                            - c::tools_width(ui, 1)
+                                            - c::text_width(
+                                                ui,
+                                                if hotp {
+                                                    l.t("Следующий код", "Next code")
+                                                } else {
+                                                    l.t("Показать код", "Show code")
+                                                },
+                                                medium(rt.body_size),
+                                            )
+                                            - 16.
+                                            - ui.spacing().item_spacing.x)
+                                            .max(0.),
+                                        height,
+                                    ),
                                     Sense::hover(),
                                 );
                                 let label = if hotp { "HOTP" } else { "TOTP" };

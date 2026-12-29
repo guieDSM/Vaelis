@@ -935,10 +935,16 @@ pub(crate) fn high_contrast_palette(p: &Palette) -> bool {
 pub fn best_on_color(bg: Color32) -> Color32 {
     let white = rgb(0xfefeff);
     let dark = rgb(0x0d1117);
-    if contrast(white, bg) >= contrast(dark, bg) {
-        white
+    if contrast(white, bg) >= 4.5 || contrast(dark, bg) >= 4.5 {
+        if contrast(white, bg) >= contrast(dark, bg) {
+            white
+        } else {
+            dark
+        }
+    } else if contrast(Color32::WHITE, bg) >= contrast(Color32::BLACK, bg) {
+        Color32::WHITE
     } else {
-        dark
+        Color32::BLACK
     }
 }
 
@@ -1653,5 +1659,24 @@ mod tests {
             "palette": {}
         }"##;
         assert!(CustomThemeFile::parse_json(bad_base).is_err());
+    }
+
+    #[test]
+    fn neutral_gray_accents_preserve_primary_button_contrast() {
+        for gray in [0, 115, 117, 118, 119, 120, 121, 122, 128, 255] {
+            for is_dark in [false, true] {
+                let mut p = if is_dark {
+                    Palette::DARK
+                } else {
+                    Palette::LIGHT
+                };
+                derive_accent(&mut p, Color32::from_gray(gray), is_dark);
+                assert!(
+                    contrast(p.on_primary, p.primary) >= 4.5,
+                    "gray {gray} dark={is_dark}"
+                );
+                assert!(min_text_contrast(&p) >= 4.5, "gray {gray} dark={is_dark}");
+            }
+        }
     }
 }

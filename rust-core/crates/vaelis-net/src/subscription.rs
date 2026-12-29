@@ -28,6 +28,37 @@ fn redirect(current: &Url, location: &str) -> Result<Url> {
 const SUBSCRIPTION_USER_AGENT: &str =
     concat!("Vaelis/", env!("CARGO_PKG_VERSION"), " (Throne/1.0.0)");
 
+fn subscription_request(
+    agent: &ureq::Agent,
+    url: &Url,
+    initial_origin: &url::Origin,
+    remaining: Duration,
+    hwid: Option<&Secret>,
+    device: Option<&vaelis_sys::DeviceInfo>,
+) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
+    let mut request = agent
+        .get(url.as_str())
+        .config()
+        .timeout_global(Some(remaining))
+        .build()
+        .header("Accept-Encoding", "gzip, deflate, identity")
+        .header("User-Agent", SUBSCRIPTION_USER_AGENT);
+    // Never leak device HWID across a cross-origin redirect.
+    if &url.origin() == initial_origin {
+        let effective_hwid = hwid.or_else(|| device.map(|d| &d.hwid));
+        if let Some(value) = effective_hwid {
+            request = request.header("x-hwid", value.0.as_str());
+            if let Some(dev) = device {
+                request = request
+                    .header("x-device-os", dev.os.as_str())
+                    .header("x-ver-os", dev.os_version.as_str())
+                    .header("x-device-model", dev.model.as_str());
+            }
+        }
+    }
+    request
+}
+
 fn fetch(
     source: &Secret,
     hwid: Option<&Secret>,
@@ -49,26 +80,7 @@ fn fetch(
             return Err(Error::Cancelled);
         }
         let remaining = budget.checked_sub(start.elapsed()).ok_or(Error::Timeout)?;
-        let mut request = agent
-            .get(url.as_str())
-            .config()
-            .timeout_global(Some(remaining))
-            .build()
-            .header("Accept-Encoding", "gzip, deflate, identity")
-            .header("User-Agent", SUBSCRIPTION_USER_AGENT);
-        // Never leak device HWID across a cross-origin redirect.
-        if url.origin() == initial_origin {
-            let effective_hwid = hwid.or_else(|| device.map(|d| &d.hwid));
-            if let Some(value) = effective_hwid {
-                request = request.header("x-hwid", value.0.as_str());
-                if let Some(dev) = device {
-                    request = request
-                        .header("x-device-os", dev.os.as_str())
-                        .header("x-ver-os", dev.os_version.as_str())
-                        .header("x-device-model", dev.model.as_str());
-                }
-            }
-        }
+        let request = subscription_request(&agent, &url, &initial_origin, remaining, hwid, device);
         let response = request.call().map_err(map_error)?;
         let header = |key: &str| response.headers().get(key).and_then(|h| h.to_str().ok());
         if matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
@@ -190,6 +202,26 @@ pub fn download(source: &Secret, hwid: Option<&Secret>, cancel: &AtomicBool) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn subscription_headers_preserve_baseline_and_isolate_device_identity() {
+        let agent = remote(Duration::from_secs(2));
+        let origin = remote_url("https://sub.example/").unwrap().origin();
+        for (host, expected) in [("sub.example", true), ("cdn.example", false)] {
+            let url = remote_url(&format!("https://{host}/")).unwrap();
+            let req = subscription_request(
+                &agent,
+                &url,
+                &origin,
+                Duration::from_secs(1),
+                Some(&Secret("synthetic".into())),
+                None,
+            );
+            let headers = req.headers_ref().unwrap();
+            assert_eq!(headers["user-agent"], SUBSCRIPTION_USER_AGENT);
+            assert_eq!(headers.contains_key("x-hwid"), expected);
+        }
+    }
+
     #[test]
     fn redirect_policy_allows_https_subdomains_and_blocks_downgrade_or_ssrf() {
         let u = remote_url("https://sub.example/private").unwrap();

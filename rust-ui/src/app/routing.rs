@@ -413,13 +413,20 @@ impl App {
                 self.routing.filter(route);
             }
             ui.add_space(4.);
+            let rt = ThemeRuntime::get(ui.ctx());
+            let height = rt.pair_height();
+            let number_w = c::text_width(ui, &route.rules.len().to_string(), body(rt.caption_size))
+                .max(20.)
+                + 12.;
+            let result_w = c::text_width(ui, l.t("Заблокировать", "Block"), body(rt.body_size))
+                .max(110. * rt.scale)
+                + 16.;
             let (head, _) =
                 ui.allocate_exact_size(vec2(ui.available_width() - 6., 24.), Sense::hover());
-            for (rect, text) in rule_columns(head).into_iter().zip([
-                "№",
-                l.t("Условие", "Condition"),
-                l.t("Действие", "Action"),
-            ]) {
+            for (rect, text) in rule_columns(head, rt.control, number_w, result_w)
+                .into_iter()
+                .zip(["№", l.t("Условие", "Condition"), l.t("Действие", "Action")])
+            {
                 c::clipped(ui, rect, text, body(size::CAPTION), p.subtle, Align::LEFT);
             }
             c::rule(ui);
@@ -439,7 +446,7 @@ impl App {
                     },
                 );
             } else {
-                let mut scroll = ScrollArea::vertical()
+                let mut scroll = c::vertical_scroll()
                     .id_salt(("rules", id))
                     .auto_shrink([false, false]);
                 if changed {
@@ -447,7 +454,7 @@ impl App {
                 }
                 ui.scope(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.;
-                    scroll.show_rows(ui, layout::ROW, count, |ui, range| {
+                    scroll.show_rows(ui, height, count, |ui, range| {
                         for i in range {
                             let n = self.routing.rows[i];
                             let rule = &route.rules[n];
@@ -455,10 +462,10 @@ impl App {
                             let (action, raw) = outcome(l, &self.store, rule.action, rule.outbound);
                             ui.push_id(("rule", n), |ui| {
                                 ui.spacing_mut().item_spacing.x = 0.;
-                                c::line(ui, layout::ROW, |ui| {
+                                c::line(ui, height, |ui| {
                                     let w = ui.available_width() - 6.;
                                     let (area, r) = ui.allocate_exact_size(
-                                        vec2(w - 32., layout::ROW),
+                                        vec2(w - rt.control, height),
                                         Sense::click(),
                                     );
                                     c::row_background(ui, &r, false);
@@ -471,6 +478,9 @@ impl App {
                                     });
                                     let [number, condition, result] = rule_columns(
                                         Rect::from_min_size(area.min, vec2(w, area.height())),
+                                        rt.control,
+                                        number_w,
+                                        result_w,
                                     );
                                     c::clipped(
                                         ui,
@@ -480,12 +490,12 @@ impl App {
                                         p.subtle,
                                         Align::LEFT,
                                     );
-                                    let cut = c::pair(ui, condition, &title, &detail, false);
-                                    c::clipped(
+                                    let mut cut = c::pair(ui, condition, &title, &detail, false);
+                                    cut |= c::clipped(
                                         ui,
                                         result,
                                         &action,
-                                        body(size::BODY),
+                                        body(rt.body_size),
                                         p.text,
                                         Align::LEFT,
                                     );
@@ -619,12 +629,13 @@ impl App {
     }
 }
 
-fn rule_columns(rect: Rect) -> [Rect; 3] {
-    let result = rect.width() - 184.;
+fn rule_columns(rect: Rect, control: f32, number: f32, outcome: f32) -> [Rect; 3] {
+    let width = outcome.min(rect.width() * 0.38);
+    let result = rect.width() - control - width - 8.;
     [
-        c::column(rect, 5., 36.),
-        c::column(rect, 47., result - 54.),
-        c::column(rect, result, 144.),
+        c::column(rect, 5., number - 6.),
+        c::column(rect, number + 5., result - number - 12.),
+        c::column(rect, result, width),
     ]
 }
 

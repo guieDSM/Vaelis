@@ -245,7 +245,10 @@ impl StateDir {
         let lock = root.join("owner.lock");
         regular(&lock)?;
         let lock = create_file(&lock, false)?;
-        lock.try_lock().map_err(|_| Error::Busy)?;
+        lock.try_lock().map_err(|err| match err {
+            std::fs::TryLockError::WouldBlock => Error::Busy,
+            std::fs::TryLockError::Error(_) => Error::Io,
+        })?;
         sqlite_files(&root.join(DATABASE), true)?;
         let path = root.join(KEY);
         let key = if regular(&path)? {

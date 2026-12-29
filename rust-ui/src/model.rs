@@ -29,8 +29,16 @@ pub(crate) fn group_names(groups: &[crate::core_client::dto::GroupInfo]) -> Grou
 }
 
 impl Profile {
+    pub(crate) fn supports_tcp(&self) -> bool {
+        !self.protocol.eq_ignore_ascii_case("xrayconfig")
+            && !self.host.trim().is_empty()
+            && self.port != 0
+    }
+
     pub(crate) fn label(&self, lang: crate::i18n::Lang) -> crate::server_label::ServerLabel {
-        if self.country.is_empty() {
+        if self.protocol.eq_ignore_ascii_case("xrayconfig") {
+            crate::server_label::configuration_label(&self.name, lang, &self.country)
+        } else if self.country.is_empty() {
             crate::server_label::parse_server_label(&self.name, lang)
         } else {
             crate::server_label::parse_server_label_with_measurement(

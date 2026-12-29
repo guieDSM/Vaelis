@@ -486,7 +486,7 @@ impl App {
                     }
                     self.extension_onboarding(ui, true, false);
                     if !form.candidates.is_empty() {
-                        ScrollArea::vertical()
+                        c::vertical_scroll()
                             .id_salt("hosts")
                             .max_height(88.)
                             .show(ui, |ui| {
@@ -549,7 +549,7 @@ impl App {
                     "Subdomains and sibling hosts within the listed domain will also connect directly.",
                 ),
             );
-            ScrollArea::vertical()
+            c::vertical_scroll()
                 .id_salt("scope-change")
                 .max_height(66.)
                 .show(ui, |ui| {
@@ -579,7 +579,7 @@ impl App {
         }
         if !form.preview.is_empty() {
             c::field_label(ui, l.t("Пойдут напрямую", "Direct connections"));
-            ScrollArea::vertical()
+            c::vertical_scroll()
                 .id_salt("targets")
                 .max_height(if form.expanded { 56. } else { 82. })
                 .show(ui, |ui| {
@@ -595,7 +595,7 @@ impl App {
                 });
         }
         c::field_label(ui, l.t("Профили маршрутизации", "Routing profiles"));
-        ScrollArea::vertical()
+        c::vertical_scroll()
             .id_salt("apply_to")
             .max_height(if form.expanded { 68. } else { 115. })
             .show(ui, |ui| {

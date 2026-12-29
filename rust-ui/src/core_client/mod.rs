@@ -139,7 +139,8 @@ impl From<dto::Error> for Issue {
         use dto::Error::*;
         match error {
             InvalidFrame | VersionMismatch | HandshakeRequired => Self::Protocol,
-            InvalidUrl | InvalidSubscription => Self::Url,
+            InvalidUrl => Self::Url,
+            InvalidSubscription => Self::Subscription,
             InvalidProfile | InvalidConfig | InvalidInput => Self::InvalidProfile,
             InvalidRoute => Self::InvalidRoute,
             LimitExceeded => Self::TooLarge,

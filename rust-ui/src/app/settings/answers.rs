@@ -92,15 +92,19 @@ pub(super) fn list(ui: &mut Ui, dns: &mut dto::Dns, l: Lang) -> Option<Answer> {
     let mut remove = None;
     let mut swap = None;
     c::surface(ui, |ui| {
-        ScrollArea::vertical()
+        let height = ThemeRuntime::get(ui.ctx()).pair_height();
+        c::vertical_scroll()
             .max_height(216.)
             .id_salt("dns-answers")
-            .show_rows(ui, 48., dns.answers.len(), |ui, range| {
+            .show_rows(ui, height, dns.answers.len(), |ui, range| {
                 for i in range {
                     let record = &dns.answers[i];
-                    c::line(ui, 48., |ui| {
+                    c::line(ui, height, |ui| {
                         let (rect, r) = ui.allocate_exact_size(
-                            vec2(ui.available_width() - 165., 48.),
+                            vec2(
+                                (ui.available_width() - c::tools_width(ui, 4)).max(0.),
+                                height,
+                            ),
                             Sense::click(),
                         );
                         let title = record.selectors.join(", ");

@@ -32,6 +32,7 @@ pub fn validate_group(g: &Group) -> Result<()> {
 pub fn endpoint(p: &Profile) -> Option<(&str, u16)> {
     let v = &p.settings;
     let (v, s, k) = match p.kind {
+        Protocol::XrayConfig => return None,
         Protocol::Xray => {
             let s = &v["settings"];
             let node = if s.get("vnext").is_some() {
@@ -694,7 +695,7 @@ fn full(v: &Value, xray: bool) -> Result<()> {
     object(
         v,
         if xray {
-            "outbounds routing burstObservatory"
+            "outbounds routing burstObservatory observatory"
         } else {
             "outbounds route"
         },
@@ -713,7 +714,7 @@ fn full(v: &Value, xray: bool) -> Result<()> {
         let mut ob = item.clone();
         ob.as_object_mut().ok_or(BAD)?.remove("tag");
         if xray {
-            super::xray::validate(&ob)?;
+            super::xray::validate(&ob, true)?;
         } else if matches!(ob["type"].as_str(), Some("selector" | "urltest")) {
             object(
                 &ob,
@@ -737,6 +738,29 @@ fn full(v: &Value, xray: bool) -> Result<()> {
             sing(kind, &ob)?;
         }
     }
+    if xray {
+        let mut links = std::collections::HashMap::new();
+        for node in items {
+            if let Some(target) = node["streamSettings"]["sockopt"]["dialerProxy"].as_str() {
+                if !seen.contains(target) {
+                    return Err(BAD);
+                }
+                links.insert(string(node, "tag")?, target);
+            }
+        }
+        // Bounded walks also reject self-links and cycles in disconnected components.
+        for &source in links.keys() {
+            let mut cursor = source;
+            let mut depth = 1;
+            while let Some(&next) = links.get(cursor) {
+                depth += 1;
+                if depth > 16 {
+                    return Err(BAD);
+                }
+                cursor = next;
+            }
+        }
+    }
     for g in &groups {
         let nodes = g["outbounds"]
             .as_array()
@@ -756,7 +780,32 @@ fn full(v: &Value, xray: bool) -> Result<()> {
             return Err(BAD);
         }
     }
+    let selects_nodes = |v: &Value| {
+        safe_labels(v)
+            && v.as_array().is_some_and(|list| {
+                list.iter().all(|prefix| {
+                    prefix
+                        .as_str()
+                        .is_some_and(|s| seen.iter().any(|tag| tag.starts_with(s)))
+                })
+            })
+    };
+    if let Some(obs) = v.get("observatory") {
+        object(
+            obs,
+            "subjectSelector probeURL probeInterval enableConcurrency",
+        )?;
+        if !selects_nodes(&obs["subjectSelector"]) || v.get("burstObservatory").is_some() {
+            return Err(BAD);
+        }
+        remote_url(string(obs, "probeURL")?)?;
+        optional_fields(obs, "probeInterval", duration)?;
+        optional_fields(obs, "enableConcurrency", Value::is_boolean)?;
+    }
     if let Some(obs) = v.get("burstObservatory") {
+        if !selects_nodes(&obs["subjectSelector"]) {
+            return Err(BAD);
+        }
         burst(obs)?;
     }
     if let Some(route) = v.get("routing") {
@@ -768,7 +817,7 @@ fn full(v: &Value, xray: bool) -> Result<()> {
                 let tag = string(b, "tag")?;
                 if tag.len() > 128
                     || !balancers.insert(tag)
-                    || !safe_labels(&b["selector"])
+                    || !selects_nodes(&b["selector"])
                     || b.get("fallbackTag")
                         .is_some_and(|v| !v.as_str().is_some_and(|t| seen.contains(t)))
                 {
@@ -819,6 +868,9 @@ pub fn normalize(p: &mut Profile) -> Result<()> {
     if json_size(&p.settings).map_err(|_| BAD)? > MAX_PROFILE {
         return Err(Error::LimitExceeded);
     }
+    if p.kind == Protocol::XrayConfig {
+        super::xray::strip_client_fields(&mut p.settings)?;
+    }
     if p.kind == Protocol::Autoselector
         && let Some(m) = p.settings.as_object_mut()
         && m.get("pinned_id").is_some_and(Value::is_null)
@@ -831,7 +883,7 @@ pub fn normalize(p: &mut Profile) -> Result<()> {
         map.remove("tag");
     }
     match p.kind {
-        Protocol::Xray => super::xray::validate(v),
+        Protocol::Xray => super::xray::validate(v, false),
         Protocol::SingConfig | Protocol::XrayConfig => full(v, p.kind == Protocol::XrayConfig),
         Protocol::Chain => {
             object(v, "type list")?;
@@ -932,7 +984,7 @@ pub fn from_value(mut v: Value) -> Result<Profile> {
         normalize(&mut p)?;
         return Ok(p);
     }
-    let name = v
+    let mut name = v
         .get("tag")
         .or_else(|| v.get("name"))
         .or_else(|| v.get("remarks"))
@@ -946,7 +998,7 @@ pub fn from_value(mut v: Value) -> Result<Profile> {
     let kind = if v.get("protocol").is_some() {
         Protocol::Xray
     } else if let Some(list) = v["outbounds"].as_array() {
-        if list.first().is_some_and(|ob| ob.get("protocol").is_some()) {
+        if list.iter().any(|ob| ob.get("protocol").is_some()) {
             Protocol::XrayConfig
         } else {
             Protocol::SingConfig
@@ -954,6 +1006,15 @@ pub fn from_value(mut v: Value) -> Result<Profile> {
     } else {
         protocol(string(&v, "type")?)?
     };
+    if kind == Protocol::XrayConfig {
+        name = ["remarks", "name", "tag"]
+            .into_iter()
+            .filter_map(|k| v[k].as_str().map(str::trim))
+            .find(|s| text(s, 256).is_ok())
+            .map(str::to_owned)
+            .or_else(|| name.filter(|s| text(s, 256).is_ok()))
+            .or_else(|| Some("Конфигурация Xray 1".into()));
+    }
     let m = v.as_object_mut().ok_or(BAD)?;
     m.remove("name");
     m.remove("tag");

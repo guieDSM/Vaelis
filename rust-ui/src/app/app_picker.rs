@@ -243,7 +243,7 @@ impl Picker {
         let mut selected = None;
         let rt = ThemeRuntime::get(ui.ctx());
         let height = rt.pair_height();
-        ScrollArea::vertical()
+        c::vertical_scroll()
             .id_salt(("app-list", installed))
             .max_height(3. * height)
             .show_rows(ui, height, list.len(), |ui, range| {

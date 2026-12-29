@@ -151,17 +151,22 @@ impl App {
         );
         if !compact {
             let font = if current {
-                medium(size::LABEL)
+                medium(rt.label_size)
             } else {
-                body(size::LABEL)
+                body(rt.label_size)
             };
-            ui.painter().text(
-                pos2(x + 20., rect.center().y),
-                Align2::LEFT_CENTER,
+            let left = x + 10. * rt.scale + 10.;
+            let cut = c::clipped(
+                ui,
+                Rect::from_min_max(pos2(left, rect.top()), rect.right_bottom() - vec2(4., 0.)),
                 label,
                 font,
                 color,
+                Align::LEFT,
             );
+            if cut {
+                r.clone().on_hover_text(label);
+            }
         }
         if r.clicked() {
             self.go(page);
@@ -207,6 +212,7 @@ impl App {
     }
 
     fn rail(&mut self, ui: &mut Ui, compact: bool) {
+        let rt = ThemeRuntime::get(ui.ctx());
         let p = Palette::get(ui);
         let l = self.prefs.lang;
         ui.spacing_mut().item_spacing.y = 3.;
@@ -265,25 +271,27 @@ impl App {
             if self.backend.demo() {
                 let (rect, r) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::hover());
-                let badge = Rect::from_center_size(
-                    pos2(
-                        if compact {
-                            rect.center().x
-                        } else {
-                            rect.left() + 30.
-                        },
-                        rect.center().y,
-                    ),
-                    vec2(48., 22.),
-                );
-                ui.painter().rect_filled(badge, 6., p.field);
-                ui.painter().text(
-                    badge.center(),
-                    Align2::CENTER_CENTER,
-                    l.t("Демо", "Demo"),
-                    medium(12.),
-                    p.text,
-                );
+                let label = l.t("Демо", "Demo");
+                let size = c::badge_size(ui, label, rt.scale);
+                if size.x > rect.width() {
+                    icons::paint(
+                        ui.painter(),
+                        Rect::from_center_size(rect.center(), Vec2::splat(18. * rt.scale)),
+                        Icon::Info,
+                        IconStyle::on_surface(&p, p.subtle, p.rail, high_contrast_palette(&p)),
+                    );
+                } else {
+                    let x = if compact { rect.center().x } else { rect.left() + size.x / 2. + 4. };
+                    let badge = Rect::from_center_size(pos2(x, rect.center().y), size);
+                    ui.painter().rect_filled(badge, 6., p.field);
+                    ui.painter().text(
+                        badge.center(),
+                        Align2::CENTER_CENTER,
+                        label,
+                        medium(10.5 * rt.scale),
+                        p.text,
+                    );
+                }
                 r.on_hover_text(l.t(
                     "Демо-режим · сеть не меняется",
                     "Demo mode · Network settings are unchanged",
@@ -309,7 +317,7 @@ impl App {
                         ui,
                         area,
                         l.phase(self.store.link.phase),
-                        body(size::BODY),
+                        body(rt.body_size),
                         p.subtle,
                         Align::LEFT,
                     );
@@ -377,9 +385,13 @@ impl App {
                         } else {
                             l.t("Выкл", "Off")
                         };
+                        let reserve = [l.t("Админ", "Admin"), l.t("Вкл", "On"), l.t("Выкл", "Off")]
+                            .iter()
+                            .map(|s| c::text_width(ui, s, medium(11. * rt.scale)))
+                            .fold(0., f32::max) + 14.;
                         let text_rect = Rect::from_min_max(
                             pos2(x + 18., rect.top()),
-                            pos2(rect.right() - 42., rect.bottom()),
+                            pos2(rect.right()-reserve,rect.bottom()),
                         );
                         c::clipped(
                             ui,
@@ -393,7 +405,7 @@ impl App {
                             pos2(rect.right() - 8., rect.center().y),
                             Align2::RIGHT_CENTER,
                             status,
-                            medium(11.),
+                            medium(11.*rt.scale),
                             if active {
                                 p.tint
                             } else if needs_admin {
@@ -544,19 +556,28 @@ impl App {
             .inner_margin(10);
         frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
-            c::line(ui, 34., |ui| {
+            ui.horizontal_wrapped(|ui| {
                 c::glyph(
                     ui,
                     Icon::Warning,
                     20.,
                     if recovery { p.warning } else { p.error },
                 );
-                let space = if recovery || offline { 152. } else { 42. };
-                ui.add_sized(
-                    [ui.available_width() - space, 30.],
-                    egui::Label::new(l.error(issue)).wrap(),
-                );
-                c::trailing(ui, |ui| {
+                let button_w = if recovery {
+                    c::button_width(ui, l.t("Восстановить", "Restore"), false)
+                } else if offline {
+                    c::button_width(ui, l.t("Повторить", "Retry"), true)
+                } else {
+                    ThemeRuntime::get(ui.ctx()).control
+                };
+                let remaining = ui.available_width() - button_w - ui.spacing().item_spacing.x;
+                let width = if remaining < 180. {
+                    ui.available_width()
+                } else {
+                    remaining
+                };
+                ui.add_sized([width, 30.], egui::Label::new(l.error(issue)).wrap());
+                ui.scope(|ui| {
                     if recovery {
                         if c::plain(ui, l.t("Восстановить", "Restore"), None).clicked()
                         {
@@ -596,7 +617,7 @@ impl App {
             .inner_margin(10);
         frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
-            c::line(ui, 34., |ui| {
+            ui.horizontal_wrapped(|ui| {
                 c::glyph(ui, Icon::Update, 20., p.tint);
                 let label = if downloading {
                     format!(
@@ -612,7 +633,7 @@ impl App {
                     )
                 };
                 ui.label(RichText::new(label).color(p.text));
-                c::trailing(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
                     if c::quiet(ui, l.t("Пропустить", "Skip")).clicked() {
                         self.prefs.skipped_update = Some(info.latest_version.clone());
                         self.persist();

@@ -299,7 +299,7 @@ impl App {
         });
         if let Some(text) = &mut form.advanced {
             if form.locked {
-                ScrollArea::vertical().max_height(256.).show(ui, |ui| {
+                c::vertical_scroll().max_height(256.).show(ui, |ui| {
                     ui.add(egui::Label::new(RichText::new(text.as_str()).monospace()).wrap());
                 });
             } else {

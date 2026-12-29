@@ -186,7 +186,7 @@ impl App {
             let mut close = false;
             let busy = self.waiting.is_some();
             let pending = busy && !matches!(dialog, Dialog::Fetch);
-            ScrollArea::vertical()
+            c::vertical_scroll()
                 .id_salt(("body", key))
                 .auto_shrink([false, true])
                 .max_height(
@@ -324,6 +324,16 @@ impl App {
             Dialog::Export(form) => self.export_editor(ui, form),
             Dialog::Move(ids, group, copy) => self.move_editor(ui, ids, group, *copy),
             Dialog::Test(ids, kind, url_input, url_error) => {
+                if *kind == dto::TestKind::Tcp
+                    && ids
+                        .iter()
+                        .any(|id| self.store.profile(*id).is_some_and(|p| !p.supports_tcp()))
+                {
+                    c::caption(ui, self.prefs.lang.t(
+                        "TCP недоступен для профилей без отдельного адреса. Выберите URL для проверки всей группы.",
+                        "TCP is unavailable for profiles without an individual endpoint. Choose URL to test the whole group.",
+                    ));
+                }
                 self.test_editor(ui, ids, kind, url_input, url_error)
             }
             Dialog::RouteImport(form) => self.route_import_editor(ui, form),
@@ -477,6 +487,7 @@ impl App {
         {
             c::server_identity(
                 ui,
+                Palette::get(ui).panel,
                 &profile.label(l),
                 l,
                 self.store.group(profile.group).map(|g| g.name.as_str()),
@@ -674,7 +685,7 @@ impl App {
             }
             let enter = ui.input(|i| i.key_pressed(egui::Key::Enter))
                 && (search.has_focus() || search.lost_focus());
-            let mut scroll = ScrollArea::vertical()
+            let mut scroll = c::vertical_scroll()
                 .id_salt("quick")
                 .max_height(ui.available_height().clamp(row_height, 306.))
                 .auto_shrink([false, true]);
@@ -721,18 +732,30 @@ impl App {
                                 ),
                             )
                         });
-                        c::row_background(ui, &r, picker.cursor.unwrap_or_default() == n);
-                        let area = c::column(rect, 8., (rect.width() - 90.).max(40.));
+                        let bg = c::row_background(ui, &r, picker.cursor.unwrap_or_default() == n);
+                        let ping_w = c::text_width(ui, &ping, body(rt.body_size)) + 8.;
+                        let area = c::column(rect, 8., (rect.width() - ping_w - 18.).max(0.));
                         let mut identity = ui.new_child(
                             egui::UiBuilder::new()
                                 .max_rect(area)
                                 .layout(egui::Layout::top_down(Align::Min)),
                         );
                         identity.set_clip_rect(ui.clip_rect().intersect(area));
-                        c::server_identity(&mut identity, &label, l, group, hc);
+                        c::server_identity(
+                            &mut identity,
+                            if bg == Color32::TRANSPARENT {
+                                p.panel
+                            } else {
+                                bg
+                            },
+                            &label,
+                            l,
+                            group,
+                            hc,
+                        );
                         c::clipped(
                             ui,
-                            c::column(rect, rect.width() - 78., 72.),
+                            c::column(rect, rect.width() - ping_w - 6., ping_w),
                             &ping,
                             body(rt.body_size),
                             p.subtle,
@@ -797,6 +820,7 @@ impl App {
                         p.subtle,
                         Align::RIGHT,
                     );
+                    let r = r.on_hover_text(format!("{name} · {description} {value}"));
                     if r.clicked() {
                         choose = Some(id);
                     }

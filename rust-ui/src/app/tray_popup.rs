@@ -12,9 +12,9 @@ use crate::{
     state::Phase,
 };
 use eframe::egui::{
-    self, Align, Color32, Context, CornerRadius, Frame, Key, Layout, Margin, Pos2, RichText,
-    ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, ViewportBuilder, ViewportClass,
-    ViewportCommand, ViewportId, pos2, vec2,
+    self, Align, Color32, Context, CornerRadius, Frame, Key, Layout, Margin, Pos2, RichText, Sense,
+    Stroke, StrokeKind, Ui, Vec2, ViewportBuilder, ViewportClass, ViewportCommand, ViewportId,
+    pos2, vec2,
 };
 use std::time::{Duration, Instant};
 
@@ -184,7 +184,13 @@ fn status_meta(
     }
 }
 
-fn draw_badge_icon(ui: &mut Ui, profile: &Profile, lang: Lang, high_contrast: bool) {
+fn draw_badge_icon(
+    ui: &mut Ui,
+    surface: Color32,
+    profile: &Profile,
+    lang: Lang,
+    high_contrast: bool,
+) {
     let label = profile.label(lang);
     let flag = label.declared_country.or(label.declared_region);
     if let Some(code) = flag {
@@ -194,6 +200,7 @@ fn draw_badge_icon(ui: &mut Ui, profile: &Profile, lang: Lang, high_contrast: bo
             ui,
             label.category_icon.unwrap_or(CategoryIcon::Globe),
             lang,
+            surface,
         );
     }
 }
@@ -209,7 +216,13 @@ fn draw_mode_tile(
 ) -> bool {
     let p = Palette::get(ui);
     let rt = ThemeRuntime::get(ui.ctx());
-    let height = 52.0;
+    let label_h = ui
+        .painter()
+        .layout_no_wrap(label.into(), medium(rt.caption_size - 0.5), p.text)
+        .size()
+        .y
+        .ceil();
+    let height = (label_h + 16. * rt.scale + 18.).max(52.);
     let (rect, resp) = ui.allocate_exact_size(
         vec2(width, height),
         if enabled {
@@ -259,7 +272,7 @@ fn draw_mode_tile(
         icons::paint(
             ui.painter(),
             Rect::from_center_size(
-                pos2(rect.center().x, rect.top() + 18.0),
+                pos2(rect.center().x, rect.top() + 8. + 8. * rt.scale),
                 Vec2::splat(16.0 * rt.scale),
             ),
             glyph,
@@ -270,7 +283,7 @@ fn draw_mode_tile(
             },
         );
         ui.painter().text(
-            pos2(rect.center().x, rect.bottom() - 14.0),
+            pos2(rect.center().x, rect.bottom() - 6. - label_h / 2.),
             Align2::CENTER_CENTER,
             label,
             medium(rt.caption_size - 0.5),
@@ -300,7 +313,7 @@ fn draw_profile_row(
     let rt = ThemeRuntime::get(ui.ctx());
     let parsed = profile.label(lang);
     let width = ui.available_width();
-    let height = 38.0;
+    let height = rt.pair_height();
     let (rect, resp) = ui.allocate_exact_size(
         vec2(width, height),
         if enabled {
@@ -337,8 +350,35 @@ fn draw_profile_row(
                 .layout(Layout::left_to_right(Align::Center)),
         );
         child.spacing_mut().item_spacing = vec2(8.0, 0.0);
-        draw_badge_icon(&mut child, profile, lang, high_contrast);
-        let text_w = (child.available_width() - if active { 20.0 } else { 0.0 }).max(40.0);
+        draw_badge_icon(
+            &mut child,
+            if bg == Color32::TRANSPARENT {
+                p.panel
+            } else {
+                bg
+            },
+            profile,
+            lang,
+            high_contrast,
+        );
+        let ping = profile
+            .latency
+            .map(|ms| lang.latency(Some(ms), false))
+            .unwrap_or_default();
+        let ping_width = c::text_width(ui, &ping, body(rt.caption_size));
+        let end = inner.right() - if active { 20. * rt.scale } else { 0. };
+        let text_w = (end - child.cursor().left() - ping_width - 8.).max(0.);
+        c::clipped(
+            ui,
+            Rect::from_min_max(
+                pos2(end - ping_width, inner.top()),
+                pos2(end, inner.bottom()),
+            ),
+            &ping,
+            body(rt.caption_size),
+            p.subtle,
+            Align::RIGHT,
+        );
         child.allocate_ui_with_layout(
             vec2(text_w, inner.height()),
             Layout::top_down(Align::LEFT),
@@ -452,8 +492,8 @@ fn render_body(
     let running = link.phase == Phase::Online;
     let mut command = None;
 
-    // Header: logo + brand + optional demo pill + live status pill.
-    ui.horizontal(|ui| {
+    // Keep the status pill intact when it needs a second line.
+    ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         ui.add(egui::Image::from_texture(&app.logo).fit_to_exact_size(vec2(22.0, 22.0)));
         ui.label(
@@ -475,28 +515,34 @@ fn render_body(
                     );
                 });
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let (status_text, status_color) =
-                status_meta(link.phase, link.runtime.recovery_pending, l, p);
-            Frame::new()
-                .fill(p.field)
-                .stroke(Stroke::new(1_f32, p.line))
-                .inner_margin(Margin::symmetric(8, 3))
-                .corner_radius(CornerRadius::same(10))
-                .show(ui, |ui| {
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        let (dot_rect, _) = ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
-                        ui.painter()
-                            .circle_filled(dot_rect.center(), 3.5, status_color);
-                        ui.label(
-                            RichText::new(status_text)
-                                .font(medium(rt.caption_size - 1.0))
-                                .color(p.text),
-                        );
+        let (status_text, status_color) =
+            status_meta(link.phase, link.runtime.recovery_pending, l, p);
+        let status_w = c::text_width(ui, status_text, medium(rt.caption_size - 1.)) + 32.;
+        ui.allocate_ui_with_layout(
+            vec2(status_w, rt.control),
+            Layout::right_to_left(Align::Center),
+            |ui| {
+                Frame::new()
+                    .fill(p.field)
+                    .stroke(Stroke::new(1_f32, p.line))
+                    .inner_margin(Margin::symmetric(8, 3))
+                    .corner_radius(CornerRadius::same(10))
+                    .show(ui, |ui| {
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let (dot_rect, _) =
+                                ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
+                            ui.painter()
+                                .circle_filled(dot_rect.center(), 3.5, status_color);
+                            ui.label(
+                                RichText::new(status_text)
+                                    .font(medium(rt.caption_size - 1.0))
+                                    .color(p.text),
+                            );
+                        });
                     });
-                });
-        });
+            },
+        );
     });
 
     ui.add_space(10.0);
@@ -519,28 +565,46 @@ fn render_body(
                     .unwrap_or_default();
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    draw_badge_icon(ui, profile, l, high_contrast);
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&parsed.short_label)
-                                    .font(medium(rt.body_size))
-                                    .color(p.text),
-                            )
-                            .truncate(),
-                        );
-                        if !group_name.is_empty() {
+                    draw_badge_icon(ui, p.canvas, profile, l, high_contrast);
+                    let ping_w = profile
+                        .latency
+                        .filter(|&v| v > 0)
+                        .map(|ms| {
+                            c::text_width(
+                                ui,
+                                &l.latency(Some(ms), false),
+                                medium(rt.caption_size - 0.5),
+                            ) + ui.spacing().item_spacing.x
+                                + 2.
+                        })
+                        .unwrap_or_default();
+                    let text_w = (ui.available_width() - ping_w).max(0.);
+                    ui.allocate_ui_with_layout(
+                        vec2(text_w, rt.pair_height()),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_width(text_w);
+                            ui.spacing_mut().item_spacing.y = 1.0;
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(group_name)
-                                        .size(rt.caption_size - 0.5)
-                                        .color(p.subtle),
+                                    RichText::new(&parsed.short_label)
+                                        .font(medium(rt.body_size))
+                                        .color(p.text),
                                 )
                                 .truncate(),
                             );
-                        }
-                    });
+                            if !group_name.is_empty() {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(group_name)
+                                            .size(rt.caption_size - 0.5)
+                                            .color(p.subtle),
+                                    )
+                                    .truncate(),
+                                );
+                            }
+                        },
+                    );
                     if let Some(ms) = profile.latency.filter(|&v| v > 0) {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.label(
@@ -702,7 +766,7 @@ fn render_body(
         ui.add_space(10.0);
         c::rule(ui);
         ui.add_space(6.0);
-        ScrollArea::vertical()
+        c::vertical_scroll()
             .id_salt("tray-popup-profiles")
             .max_height(206.0)
             .auto_shrink([false, true])

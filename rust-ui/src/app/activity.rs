@@ -231,17 +231,32 @@ impl App {
         c::rule(ui);
         let mut text = copy.then(|| log.export());
         let file = save.then(|| log.export());
-        ScrollArea::vertical()
+        let rt = ThemeRuntime::get(ui.ctx());
+        let mono = FontId::monospace(13. * rt.scale);
+        let height = (rt.body_size * 1.6).ceil().max(24.);
+        let time_width = c::text_width(ui, "00:00:00", mono.clone()) + 10.;
+        let level_width = [
+            l.t("Ошибка", "Error"),
+            l.t("Внимание", "Warning"),
+            l.t("Инфо", "Info"),
+            l.t("Отладка", "Debug"),
+        ]
+        .into_iter()
+        .map(|s| c::text_width(ui, s, medium(rt.caption_size)))
+        .fold(0., f32::max)
+            + 10.;
+        let start = time_width + level_width + 5.;
+        c::vertical_scroll()
             .auto_shrink([false, false])
             .id_salt("journal")
             .stick_to_bottom(!active)
-            .show_rows(ui, 24., log.len(), |ui, range| {
+            .show_rows(ui, height, log.len(), |ui, range| {
                 for n in range {
                     let Some(e) = log.get(n) else {
                         continue;
                     };
                     let (rect, r) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 24.), Sense::click());
+                        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
                     let (color, level) = match e.level {
                         Level::Error => (p.error, l.t("Ошибка", "Error")),
                         Level::Warn => (p.warning, l.t("Внимание", "Warning")),
@@ -251,25 +266,25 @@ impl App {
                     c::row_background(ui, &r, false);
                     c::clipped(
                         ui,
-                        c::column(rect, 5., 69.),
+                        c::column(rect, 5., time_width),
                         &i18n::timestamp(e.time),
-                        FontId::monospace(13.),
+                        mono.clone(),
                         p.subtle,
                         Align::LEFT,
                     );
                     c::clipped(
                         ui,
-                        c::column(rect, 80., 82.).translate(vec2(0., -4.)),
+                        c::column(rect, 5. + time_width, level_width),
                         level,
-                        medium(size::CAPTION),
+                        medium(rt.caption_size),
                         color,
                         Align::LEFT,
                     );
                     let cut = c::clipped(
                         ui,
-                        c::column(rect, 170., rect.width() - 176.),
+                        c::column(rect, start, rect.width() - start - 6.),
                         &e.message,
-                        FontId::monospace(13.),
+                        mono.clone(),
                         p.text,
                         Align::LEFT,
                     );
@@ -342,8 +357,10 @@ impl App {
         let rt = crate::design::themes::ThemeRuntime::get(ui.ctx());
         let hc = c::server_high_contrast(&self.prefs.theme_preset);
         let caption_h = (rt.caption_size * 1.5).ceil();
-        let row_h = rt.server_height(hc) + caption_h;
-        ScrollArea::vertical()
+        let identity_h = rt.server_height(hc) + caption_h;
+        let stacked = ui.available_width() < 520. * rt.scale;
+        let row_h = identity_h + if stacked { rt.control } else { 0. };
+        c::vertical_scroll()
             .auto_shrink([false, false])
             .id_salt("tests")
             .show_rows(ui, row_h, count, |ui, range| {
@@ -368,8 +385,13 @@ impl App {
                     } else {
                         Some(l.latency(result.latency_ms, false))
                     };
-                    let w = rect.width() * 0.53;
-                    let area = c::column(rect, 0., (w - 12.).max(0.));
+                    let w = if stacked {
+                        rect.width()
+                    } else {
+                        rect.width() * 0.53
+                    };
+                    let mut area = c::column(rect, 0., w - 12.);
+                    area.set_height(identity_h);
                     if let Some(profile) = profile {
                         let group = self.store.group(profile.group).map(|g| g.name.as_str());
                         let mut identity = ui.new_child(
@@ -379,7 +401,14 @@ impl App {
                         );
                         identity.set_clip_rect(ui.clip_rect().intersect(area));
                         identity.spacing_mut().item_spacing.y = 2.;
-                        c::server_identity(&mut identity, &profile.label(l), l, group, hc);
+                        c::server_identity(
+                            &mut identity,
+                            p.canvas,
+                            &profile.label(l),
+                            l,
+                            group,
+                            hc,
+                        );
                         identity.add(
                             egui::Label::new(
                                 RichText::new(profile.endpoint())
@@ -398,9 +427,13 @@ impl App {
                             Align::LEFT,
                         );
                     }
-                    let summary_rect = c::column(rect, w, rect.width() - w - 8.);
+                    let summary_rect = if stacked {
+                        Rect::from_min_max(pos2(rect.left(), area.bottom()), rect.right_bottom())
+                    } else {
+                        c::column(rect, w, rect.width() - w - 8.)
+                    };
                     if let Some(summary) = &summary {
-                        c::clipped(
+                        if c::clipped(
                             ui,
                             summary_rect,
                             summary,
@@ -411,8 +444,16 @@ impl App {
                                 p.text
                             },
                             Align::RIGHT,
-                        );
+                        ) {
+                            ui.interact(
+                                summary_rect,
+                                ui.id().with(("test_status", id)),
+                                Sense::hover(),
+                            )
+                            .on_hover_text(summary);
+                        }
                     } else {
+                        let both = result.bytes.down > 0 && result.bytes.up > 0;
                         let mut x_end = summary_rect.right();
                         for (icon_dir, bytes) in [
                             (Icon::TrafficUp, result.bytes.up),
@@ -421,6 +462,18 @@ impl App {
                             if bytes == 0 {
                                 continue;
                             }
+                            let summary_rect = if both && !stacked {
+                                x_end = summary_rect.right();
+                                let mut half = summary_rect;
+                                if icon_dir == Icon::TrafficUp {
+                                    half.max.y = summary_rect.center().y;
+                                } else {
+                                    half.min.y = summary_rect.center().y;
+                                }
+                                half
+                            } else {
+                                summary_rect
+                            };
                             let bps = bytes.saturating_mul(8000).checked_div(result.elapsed_ms);
                             let label = speedtest::speed(bps, l);
                             let galley =
@@ -555,7 +608,7 @@ impl App {
         let mut exception = None;
         let mut app = None;
         let mut copy = None;
-        ScrollArea::vertical()
+        c::vertical_scroll()
             .auto_shrink([false, false])
             .id_salt("connections")
             .show_rows(ui, layout::ROW, a.matches.len(), |ui, range| {

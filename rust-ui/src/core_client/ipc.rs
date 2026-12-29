@@ -153,8 +153,9 @@ fn serve(
     let read = thread::Builder::new()
         .name("core-events".into())
         .spawn(move || {
-            read_loop(BufReader::new(pipe_out), &output);
+            let result = read_loop(BufReader::new(pipe_out), &output);
             drop(reader);
+            result
         });
     let Ok(read) = read else {
         terminate(&mut child);
@@ -179,24 +180,28 @@ fn serve(
         terminate(&mut child);
     }
     // Deliver the shutdown reply before the terminal transport notification.
-    read.join().map_err(|_| Issue::Protocol)?;
-    result
+    let read_result = read.join().map_err(|_| Issue::Protocol)?;
+    result.and(read_result)
 }
 
 fn wait_for_exit(child: &mut Child) -> Checked<()> {
     let stop = Instant::now() + Duration::from_secs(30);
     loop {
         if let Some(code) = child.try_wait().map_err(|_| Issue::Offline)? {
-            return if code.success() {
-                Ok(())
-            } else {
-                Err(Issue::CoreExit)
-            };
+            return exit_result(code.code());
         }
         if Instant::now() >= stop {
             return Err(Issue::Timeout);
         }
         thread::sleep(Duration::from_millis(15));
+    }
+}
+
+fn exit_result(code: Option<i32>) -> Checked<()> {
+    match code {
+        Some(0) => Ok(()),
+        Some(75) => Err(Issue::AlreadyRunning),
+        _ => Err(Issue::CoreExit),
     }
 }
 
@@ -207,21 +212,25 @@ fn terminate(child: &mut Child) {
     }
 }
 
-fn read_loop(mut reader: impl Read, output: &super::Output) {
+fn read_loop(mut reader: impl Read, output: &super::Output) -> Checked<()> {
+    let mut started = false;
     loop {
         match vaelis_ipc::read::<Frame>(&mut reader) {
             Ok(Some(frame)) => {
+                started = true;
                 if !output.send(Ok(frame)) {
                     break;
                 }
             }
             Ok(None) => break,
+            Err(e) if !started => return Err(e.into()),
             Err(e) => {
                 output.send(Err(e.into()));
                 break;
             }
         }
     }
+    Ok(())
 }
 
 fn write_loop(mut writer: impl Write, mut worker: Worker) {
@@ -231,7 +240,11 @@ fn write_loop(mut writer: impl Write, mut worker: Worker) {
         }
         let last = matches!(request.command, super::Command::Shutdown {});
         if let Err(error) = vaelis_ipc::write(&mut writer, &request) {
-            worker.output.send(Err(error.into()));
+            // Returning drops the writer guard and wakes the supervisor. During
+            // startup its exit status is authoritative even on a broken pipe.
+            if !matches!(request.command, super::Command::Hello {}) {
+                worker.output.send(Err(error.into()));
+            }
             return;
         }
         if last {
@@ -246,6 +259,22 @@ mod tests {
     use crate::core_client::{Command as Op, CoreClient, Event, Reply, Request, dto::Start};
     use serde_json::{Value, json};
 
+    #[test]
+    fn owner_failure_is_specific_to_startup() {
+        assert_eq!(exit_result(Some(75)), Err(Issue::AlreadyRunning));
+        assert_eq!(exit_result(Some(1)), Err(Issue::CoreExit));
+        assert_eq!(
+            Issue::from_operation(super::super::dto::Error::Busy),
+            Issue::Busy
+        );
+        let (mut client, worker) = super::super::channel(|| {});
+        let output = worker.output.clone();
+        client.submit(Request::new(1, Op::Hello {})).unwrap();
+        write_loop(&mut [0u8; 0][..], worker);
+        assert!(matches!(client.poll(), Ok(None)));
+        output.send(Err(Issue::AlreadyRunning));
+        assert!(matches!(client.poll(), Err(Issue::AlreadyRunning)));
+    }
     #[test]
     fn framing_and_operation_fields_match_v1() {
         for (op, expected) in [
@@ -329,7 +358,7 @@ mod tests {
         )
         .unwrap();
         data.extend_from_slice(&[8, 0, 0, 0, b'{']);
-        read_loop(&data[..], &worker.output);
+        read_loop(&data[..], &worker.output).unwrap();
         assert!(matches!(
             client.poll(),
             Ok(Some(Frame::Event { sequence: 1, .. }))

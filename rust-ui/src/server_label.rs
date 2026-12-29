@@ -400,6 +400,32 @@ fn city(word: &str) -> Option<(FlagCode, &'static str, &'static str)> {
     })
 }
 
+/// Configuration names describe routing choices, not just individual nodes.
+pub(crate) fn configuration_label(raw: &str, lang: Lang, country: &str) -> ServerLabel {
+    let mut label = parse_server_label_with_measurement(raw, lang, Some(country));
+    let name = label
+        .raw_safe
+        .replace(|c: char| regional(c) || matches!(c, '⬇' | '\u{fe0f}'), "");
+    let title = name
+        .split('|')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    if !title.is_empty() {
+        label.short_label = title;
+    } else if label.raw_safe.is_empty() {
+        label.short_label = lang.t("Конфигурация Xray", "Xray configuration").to_owned();
+    }
+    if label.short_label.to_lowercase().contains("обход") {
+        label.category_icon = Some(CategoryIcon::Bypass);
+    }
+    label.tags.clear();
+    label.multiplier_text = None;
+    label.search_keys.push(label.short_label.to_lowercase());
+    label
+}
+
 /// Parse provider text in isolation. All geography and tags are display hints.
 pub fn parse_server_label(raw: &str, lang: Lang) -> ServerLabel {
     parse_server_label_with_measurement(raw, lang, None)
@@ -588,6 +614,27 @@ pub fn parse_server_label_with_measurement(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configuration_names_keep_provider_segments() {
+        for (raw, title) in [
+            (
+                "🇪🇺 Авто зарубежный | Самый быстрый",
+                "Авто зарубежный · Самый быстрый",
+            ),
+            ("🇪🇺 Wi-Fi | Зарубежный | Авто", "Wi-Fi · Зарубежный · Авто"),
+        ] {
+            let label = configuration_label(raw, Lang::Ru, "");
+            assert_eq!(label.short_label, title);
+            assert_eq!(label.declared_region, Some(FlagCode("EU")));
+            assert_eq!(label.raw_safe, raw);
+            assert!(label.search_keys.contains(&title.to_lowercase()));
+        }
+        let hub = configuration_label("HUB:BG:MSK:1:DE", Lang::Ru, "");
+        assert_eq!(hub.short_label, "HUB:BG:MSK:1:DE");
+        assert_eq!(hub.declared_country, None);
+        assert_eq!(hub.category_icon, None);
+    }
 
     fn parse(raw: &str) -> ServerLabel {
         parse_server_label(raw, Lang::Ru)

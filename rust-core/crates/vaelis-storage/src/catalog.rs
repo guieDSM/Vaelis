@@ -264,13 +264,17 @@ impl Store {
             {
                 return Err(Error::Conflict);
             }
+            let (_, old) = self.get_profile(id)?;
+            let changed = old.kind != p.kind || old.settings != p.settings;
             require_row(
                 self.db
                     .prepare_cached(
-                        "UPDATE profiles SET name=?,kind=?,server=?,port=? WHERE id=? AND gid=?",
+                        "UPDATE profiles SET name=?,kind=?,server=?,port=?,
+                         latency_ms=CASE WHEN ?5 THEN NULL ELSE latency_ms END,
+                         latency_at=CASE WHEN ?5 THEN 0 ELSE latency_at END WHERE id=?6 AND gid=?7",
                     )
                     .db()?
-                    .execute(params![p.name, kind, server, port, id, gid])
+                    .execute(params![p.name, kind, server, port, changed, id, gid])
                     .db()?,
             )?;
             self.db
@@ -529,10 +533,19 @@ impl Store {
         }
         let mut exact = HashMap::new();
         let mut by_name = HashMap::new();
+        let mut by_settings = HashMap::new();
+        let mut incoming_names = HashMap::new();
+        let mut incoming_settings = HashMap::new();
         let mut existing = HashSet::new();
         for info in self.members(gid)? {
             let (_, p) = self.get_profile(info.id)?;
-            let key = identity(&p)?;
+            let key = import_identity(&p)?;
+            if p.kind == Protocol::XrayConfig {
+                by_settings
+                    .entry(key.0)
+                    .and_modify(|slot| *slot = None)
+                    .or_insert(Some(info.id));
+            }
             exact.entry(key).or_insert((info.id, p.name.clone()));
             by_name
                 .entry(name_key(&p))
@@ -549,29 +562,48 @@ impl Store {
             if size > MAX_FRAME {
                 return Err(Error::LimitExceeded);
             }
-            let key = identity(&p)?;
-            if !seen.insert(key) {
+            let key = import_identity(&p)?;
+            if !seen.insert(key.clone()) {
                 continue;
             }
+            *incoming_names.entry(name_key(&p)).or_insert(0usize) += 1;
+            *incoming_settings.entry(key.0).or_insert(0usize) += 1;
             let matched = exact
                 .get(&key)
                 .map(|(id, name)| (*id, replace && name != &p.name));
             if let Some((id, _)) = matched {
                 existing.remove(&id);
             }
-            planned.push((p, matched));
+            planned.push((p, key.0, matched));
+        }
+        // Reserve all exact matches before renames, and all unambiguous
+        // renames before credential changes, independent of provider order.
+        if replace {
+            for (p, settings, matched) in &mut planned {
+                if matched.is_none()
+                    && p.kind == Protocol::XrayConfig
+                    && incoming_settings.get(settings) == Some(&1)
+                    && let Some(&Some(id)) = by_settings.get(settings)
+                    && existing.remove(&id)
+                {
+                    *matched = Some((id, true));
+                }
+            }
+            for (p, _, matched) in &mut planned {
+                let key = name_key(p);
+                if matched.is_none()
+                    && incoming_names.get(&key) == Some(&1)
+                    && let Some(&Some(id)) = by_name.get(&key)
+                    && existing.remove(&id)
+                {
+                    *matched = Some((id, true));
+                }
+            }
         }
         self.atomic(|| {
             let mut diff = Changes::default();
             let mut order = Vec::with_capacity(planned.len());
-            for (mut p, matched) in planned {
-                let matched = matched.or_else(|| {
-                    if !replace {
-                        return None;
-                    }
-                    let id = by_name.get(&name_key(&p)).copied().flatten()?;
-                    existing.remove(&id).then_some((id, true))
-                });
+            for (mut p, _, matched) in planned {
                 let id = match matched {
                     Some((id, false)) => {
                         diff.unchanged += 1;
@@ -810,10 +842,17 @@ fn identity(p: &Profile) -> Result<[u8; 32]> {
     );
     Ok(Sha256::digest(&*bytes).into())
 }
+// Explicit user pruning keeps the settings-only identity above.
+fn import_identity(p: &Profile) -> Result<([u8; 32], Option<String>)> {
+    Ok((
+        identity(p)?,
+        (p.kind == Protocol::XrayConfig).then(|| p.name.trim().to_owned()),
+    ))
+}
 fn name_key(p: &Profile) -> (String, String, Option<(String, u16)>) {
     (
         p.kind.as_str().into(),
-        p.name.clone(),
+        p.name.trim().to_owned(),
         endpoint(p).map(|(s, port)| (s.into(), port)),
     )
 }

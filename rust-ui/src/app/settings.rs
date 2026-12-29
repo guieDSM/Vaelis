@@ -232,7 +232,7 @@ impl App {
             );
         }
         ui.add_space(4.);
-        ScrollArea::vertical()
+        c::vertical_scroll()
             .id_salt(("prefs", self.settings.tab))
             .auto_shrink([false, false])
             .animated(!self.settings.scroll_to_app_icon)

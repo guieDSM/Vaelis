@@ -335,7 +335,7 @@ impl App {
                     } else {
                         (ui.available_height() * 0.62).clamp(180., 380.)
                     };
-                    ScrollArea::vertical()
+                    c::vertical_scroll()
                         .id_salt("extension_guide_body")
                         .max_height(max_scroll)
                         .show(ui, |ui| {
