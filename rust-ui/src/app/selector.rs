@@ -94,7 +94,7 @@ impl App {
                 c::trailing(ui, |ui| {
                     if c::tool(
                         ui,
-                        icon::MINUS,
+                        crate::design::icons::Icon::Minus,
                         l.t("Убрать из цепочки", "Remove from chain"),
                     )
                     .clicked()
@@ -103,7 +103,11 @@ impl App {
                     }
                     if ui
                         .add_enabled_ui(i + 1 < ids.len(), |ui| {
-                            c::tool(ui, icon::ARROW_DOWN, l.t("Ниже", "Move down"))
+                            c::tool(
+                                ui,
+                                crate::design::icons::Icon::ArrowDown,
+                                l.t("Ниже", "Move down"),
+                            )
                         })
                         .inner
                         .clicked()
@@ -112,7 +116,11 @@ impl App {
                     }
                     if ui
                         .add_enabled_ui(i > 0, |ui| {
-                            c::tool(ui, icon::ARROW_UP, l.t("Выше", "Move up"))
+                            c::tool(
+                                ui,
+                                crate::design::icons::Icon::ArrowUp,
+                                l.t("Выше", "Move up"),
+                            )
                         })
                         .inner
                         .clicked()

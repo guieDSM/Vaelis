@@ -1,6 +1,10 @@
 use super::*;
 use crate::{
     core_client::dto::{Group, Secret},
+    design::{
+        icons::{self, Icon, IconStyle},
+        themes::{ThemeRuntime, high_contrast_palette},
+    },
     forms::GroupForm,
 };
 
@@ -112,10 +116,11 @@ impl App {
             c::title(ui, Page::Groups.name(l));
             c::trailing(ui, |ui| {
                 ui.add_enabled_ui(ready, |ui| {
-                    if c::primary(ui, l.add(), icon::PLUS).clicked() {
+                    if c::primary(ui, l.add(), Some(Icon::Plus)).clicked() {
                         self.new_group(Some(Secret::default()));
                     }
-                    if c::plain(ui, l.t("Новая группа", "New group"), icon::FOLDER_PLUS).clicked()
+                    if c::plain(ui, l.t("Новая группа", "New group"), Some(Icon::FolderAdd))
+                        .clicked()
                     {
                         self.new_group(None);
                     }
@@ -123,7 +128,7 @@ impl App {
                 ui.add_enabled_ui(can_refresh, |ui| {
                     if c::tool(
                         ui,
-                        icon::ARROWS_CLOCKWISE,
+                        Icon::Refresh,
                         l.t("Обновить подписки", "Refresh subscriptions"),
                     )
                     .clicked()
@@ -190,7 +195,7 @@ impl App {
         if groups.is_empty() {
             c::empty(
                 ui,
-                icon::FOLDER,
+                Icon::Folder,
                 l.t("Групп нет", "No groups"),
                 if self.catalog.archived {
                     l.t(
@@ -223,17 +228,25 @@ impl App {
                             r.widget_info(|| {
                                 egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &g.name)
                             });
+                            let rt = ThemeRuntime::get(ui.ctx());
+                            let hc = high_contrast_palette(&p);
                             let symbol = if g.subscribed {
-                                icon::RSS
+                                Icon::Subscription
                             } else {
-                                icon::FOLDER
+                                Icon::Folder
                             };
-                            ui.painter().text(
-                                pos2(rect.left() + 17., rect.center().y),
-                                Align2::CENTER_CENTER,
+                            icons::paint(
+                                ui.painter(),
+                                Rect::from_center_size(
+                                    pos2(rect.left() + 17., rect.center().y),
+                                    Vec2::splat(21. * rt.scale),
+                                ),
                                 symbol,
-                                icon_font(21.),
-                                if g.subscribed { p.tint } else { p.subtle },
+                                IconStyle {
+                                    active: g.subscribed,
+                                    high_contrast: hc,
+                                    ..IconStyle::new(if g.subscribed { p.tint } else { p.subtle })
+                                },
                             );
                             let (quota, expiry) = quota_summary(g, now, l);
                             let mut heading = g.name.clone();
@@ -282,7 +295,7 @@ impl App {
                                 ui.add_enabled_ui(can_refresh && !g.archived, |ui| {
                                     if c::tool(
                                         ui,
-                                        icon::ARROWS_CLOCKWISE,
+                                        Icon::Refresh,
                                         l.t("Обновить эту подписку", "Refresh this subscription"),
                                     )
                                     .clicked()
@@ -293,10 +306,10 @@ impl App {
                             } else {
                                 ui.add_space(32.);
                             }
-                            if c::tool(ui, icon::PENCIL_SIMPLE, l.edit()).clicked() {
+                            if c::tool(ui, Icon::Edit, l.edit()).clicked() {
                                 command = Some((g.id, GroupAction::Edit));
                             }
-                            let more = c::tool(ui, icon::DOTS_THREE, l.t("Действия", "Actions"));
+                            let more = c::tool(ui, Icon::More, l.t("Действия", "Actions"));
                             egui::Popup::menu(&more).show(|ui| {
                                 for (a, label) in [
                                     (GroupAction::Open, l.t("Открыть", "Open")),

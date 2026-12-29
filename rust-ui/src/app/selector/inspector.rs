@@ -145,7 +145,7 @@ impl App {
                 c::choice(ui, &mut f.view, View::Live, l.t("Сейчас", "Live"));
             });
             c::trailing(ui, |ui| {
-                c::tool(ui, icon::ARROWS_CLOCKWISE, l.refresh()).clicked()
+                c::tool(ui, crate::design::icons::Icon::Refresh, l.refresh()).clicked()
             })
         });
         if f.view == View::Live && !running {
@@ -212,7 +212,7 @@ impl App {
                 );
                 c::trailing(ui, |ui| {
                     ui.add_enabled_ui(f.pin != s.pinned_id, |ui| {
-                        if c::primary(ui, l.t("Применить", "Apply"), "").clicked() {
+                        if c::primary(ui, l.t("Применить", "Apply"), None).clicked() {
                             self.submit(
                                 Op::Select {
                                     member: f.pin.unwrap_or(-1),
@@ -256,8 +256,12 @@ impl App {
             ui.add_enabled_ui(
                 self.store.jobs.is_empty() && !self.store.pending(Purpose::Refresh),
                 |ui| {
-                    if c::plain(ui, l.t("Проверить ещё раз", "Recheck servers"), icon::TIMER)
-                        .clicked()
+                    if c::plain(
+                        ui,
+                        l.t("Проверить ещё раз", "Recheck servers"),
+                        Some(crate::design::icons::Icon::Timer),
+                    )
+                    .clicked()
                     {
                         self.store.queue(Op::Recheck {}, Purpose::Refresh);
                     }

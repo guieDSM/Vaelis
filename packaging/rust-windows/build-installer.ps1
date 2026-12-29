@@ -20,6 +20,7 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'extension-assets.ps1')
 
 if (-not $ConfigPath) {
     $ConfigPath = Join-Path $PSScriptRoot 'package-config.json'
@@ -127,6 +128,10 @@ try {
     if (-not (Test-Path -LiteralPath $stageDir -PathType Container)) {
         throw "Unexpected staged layout: missing $stageDir"
     }
+
+    $extensionDir = Join-Path $stageDir 'tools/chrome-route-capture'
+    Assert-ExtensionAssets -Root $extensionDir
+    Assert-ExtensionZip -Archive $portable.Archive -Root $extensionDir -Prefix "$bundleName/tools/chrome-route-capture/"
 
     $iconDefine = ''
     if ($config.iconFile) {

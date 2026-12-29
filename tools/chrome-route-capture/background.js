@@ -4,6 +4,7 @@ const MAX_HOSTS = 500;
 const MAX_EVENTS = 100;
 let capture = null;
 let lastCapture = null;
+let pendingCommand = null;
 
 function hostOf(url) {
   try {
@@ -98,7 +99,8 @@ async function saveCapture(snapshot) {
 }
 
 async function captureStatus() {
-  return {active: Boolean(capture), snapshot: capture ? snapshotOf(capture) : await savedCapture(), message: ''};
+  const snapshot = capture ? snapshotOf(capture) : await savedCapture();
+  return {active: Boolean(capture), snapshot, pendingCommand};
 }
 
 async function enableSession(source) {
@@ -112,10 +114,10 @@ async function enableSession(source) {
 }
 
 async function startCapture() {
-  if (capture) return {active: true, message: 'Захват уже запущен.'};
+  if (capture) return;
   const [tab] = await chrome.tabs.query({active: true, currentWindow: true});
   const site = hostOf(tab?.url);
-  if (!tab?.id || !site) return {active: false, message: 'Откройте обычную страницу http(s).'};
+  if (!tab?.id || !site) return 'invalidTab';
   const state = {
     tabId: tab.id,
     site,
@@ -137,19 +139,20 @@ async function startCapture() {
     await enableSession({tabId: tab.id});
     await chrome.action.setBadgeText({tabId: tab.id, text: 'REC'});
     await chrome.action.setBadgeBackgroundColor({tabId: tab.id, color: '#b73535'});
-    state.timer = setTimeout(() => { stopCapture().catch(() => {}); }, 180000);
+    state.timer = setTimeout(() => { runCommand('stop').catch(() => {}); }, 180000);
     await chrome.tabs.reload(tab.id, {bypassCache: true});
-    return {active: true, message: 'Захват идёт. Запустите плеер, затем завершите проверку.'};
-  } catch (error) {
+  } catch {
+    clearTimeout(state.timer);
     capture = null;
     try { await chrome.debugger.detach({tabId: tab.id}); } catch {}
-    return {active: false, message: `Не удалось подключиться к вкладке: ${error.message}. Закройте DevTools и повторите.`};
+    try { await chrome.action.setBadgeText({tabId: tab.id, text: ''}); } catch {}
+    return 'attachFailed';
   }
 }
 
 async function stopCapture() {
   const state = capture;
-  if (!state) return {active: false, message: 'Захват не запущен.'};
+  if (!state) return 'notActive';
   clearTimeout(state.timer);
   await Promise.allSettled([...state.pending]);
   capture = null;
@@ -162,7 +165,7 @@ async function stopCapture() {
 
 async function sendCapture() {
   const snapshot = await savedCapture();
-  if (!snapshot) return {active: false, message: 'Сначала выполните захват вкладки.'};
+  if (!snapshot) return 'noCapture';
   const payload = JSON.stringify({site: snapshot.site, events: snapshot.events,
     observed: snapshot.observed || [], blocked: snapshot.blocked});
   try {
@@ -174,27 +177,35 @@ async function sendCapture() {
       headers: {'Content-Type': 'text/plain', 'X-Throne-Capture': '1'},
       body: payload
     });
-    if (response.status !== 204) throw new Error(`HTTP ${response.status}`);
-    snapshot.delivered = true;
-    await saveCapture(snapshot);
-    return {active: false, snapshot, message: `Передано в Vaelis: ${snapshot.events.length} событий с ошибками, ${snapshot.observed?.length || 0} замеченных доменов. Проверьте кандидатов перед сохранением.`};
-  } catch (error) {
+    snapshot.delivered = response.status === 204;
+  } catch {
     snapshot.delivered = false;
-    await saveCapture(snapshot);
-    return {active: false, snapshot, message: `Vaelis не принял захват (${error.message}). Откройте окно «Добавить исключение» и нажмите «Повторить передачу».`};
   }
+  await saveCapture(snapshot);
+  if (!snapshot.delivered) return 'deliveryFailed';
+}
+
+// A reopened popup can poll while the previous popup or the timeout is sending.
+async function runCommand(command) {
+  const operation = command === 'start' ? startCapture
+    : command === 'stop' ? stopCapture
+    : command === 'send' ? sendCapture : null;
+  if (command === 'status' || pendingCommand) return captureStatus();
+  if (!operation) return {...await captureStatus(), errorCode: 'unknownCommand'};
+  pendingCommand = command;
+  let errorCode;
+  try {
+    errorCode = await operation();
+  } finally {
+    pendingCommand = null;
+  }
+  return {...await captureStatus(), errorCode};
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  const operation = message.command === 'status' ? captureStatus
-    : message.command === 'start' ? startCapture
-    : message.command === 'stop' ? stopCapture
-    : message.command === 'send' ? sendCapture : null;
-  if (!operation) {
-    sendResponse({active: Boolean(capture), message: 'Неизвестная команда.'});
-    return;
-  }
-  operation().then(sendResponse, error => sendResponse({active: Boolean(capture), message: error.message}));
+  runCommand(message.command).then(sendResponse, () => sendResponse({
+    active: Boolean(capture), errorCode: 'workerError'
+  }));
   return true;
 });
 

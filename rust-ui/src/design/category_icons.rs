@@ -1,37 +1,47 @@
-//! Wave 0 category glyphs from the bundled Phosphor Regular font.
-use eframe::egui::{self, Response, RichText, Ui};
-use egui_phosphor::regular;
+//! Bespoke vector category icons with localized accessibility metadata.
+use eframe::egui::{self, Response, Sense, Ui, Vec2};
 
-use super::tokens::{icon_font, layout};
+use super::{
+    icons::{self, Icon, IconStyle},
+    themes::{ThemeRuntime, high_contrast_palette},
+    tokens::{Palette, layout},
+};
 use crate::{i18n::Lang, server_label::CategoryIcon};
 
-pub const fn icon_glyph(icon: CategoryIcon) -> &'static str {
-    match icon {
-        CategoryIcon::Globe => regular::GLOBE,
-        CategoryIcon::Bypass => regular::ARROW_BEND_UP_RIGHT,
-        CategoryIcon::Gaming => regular::GAME_CONTROLLER,
-        CategoryIcon::Video => regular::VIDEO_CAMERA,
-        CategoryIcon::Rocket => regular::ROCKET_LAUNCH,
-        CategoryIcon::Bolt => regular::LIGHTNING,
-        CategoryIcon::Ai => regular::BRAIN,
+pub const fn icon_for_category(category: CategoryIcon) -> Icon {
+    match category {
+        CategoryIcon::Globe => Icon::CategoryGlobe,
+        CategoryIcon::Bypass => Icon::CategoryBypass,
+        CategoryIcon::Gaming => Icon::CategoryGaming,
+        CategoryIcon::Video => Icon::CategoryVideo,
+        CategoryIcon::Rocket => Icon::CategoryRocket,
+        CategoryIcon::Bolt => Icon::CategoryBolt,
+        CategoryIcon::Ai => Icon::CategoryAi,
     }
 }
 
-/// Uses the localized category name for accessibility and as a visible fallback.
-pub fn draw_category_icon(ui: &mut Ui, icon: CategoryIcon, lang: Lang) -> Response {
-    let name = icon.name(lang);
-    let glyph = icon_glyph(icon);
-    let font = icon_font(layout::ICON);
-    let available = ui.fonts_mut(|fonts| {
-        fonts.definitions().families.contains_key(&font.family) && fonts.has_glyphs(&font, glyph)
-    });
-    if !available {
-        return ui.label(name);
+/// Renders the custom Vaelis vector icon for a server category with localized label metadata.
+pub fn draw_category_icon(ui: &mut Ui, category: CategoryIcon, lang: Lang) -> Response {
+    let name = icon_name(category, lang);
+    let rt = ThemeRuntime::get(ui.ctx());
+    let p = Palette::get(ui);
+    let side = (layout::ICON * rt.scale).round();
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let icon = icon_for_category(category);
+        let style = IconStyle {
+            secondary: p.tint,
+            ..IconStyle::on_surface(&p, p.subtle, p.panel, high_contrast_palette(&p))
+        };
+        icons::paint(ui.painter(), rect, icon, style);
     }
-    let response = ui.label(RichText::new(glyph).font(font));
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), name));
     response.on_hover_text(name)
+}
+
+fn icon_name(category: CategoryIcon, lang: Lang) -> &'static str {
+    category.name(lang)
 }
 
 #[cfg(test)]
@@ -39,9 +49,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_category_has_a_distinct_glyph_and_a_name() {
-        let mut glyphs = std::collections::HashSet::new();
-        for icon in [
+    fn every_category_has_a_distinct_vector_icon_and_a_name() {
+        let mut seen = std::collections::HashSet::new();
+        for category in [
             CategoryIcon::Globe,
             CategoryIcon::Bypass,
             CategoryIcon::Gaming,
@@ -50,11 +60,10 @@ mod tests {
             CategoryIcon::Bolt,
             CategoryIcon::Ai,
         ] {
-            let glyph = icon_glyph(icon);
-            assert_eq!(glyph.chars().count(), 1);
-            assert!(glyphs.insert(glyph));
-            assert!(!icon.name(Lang::En).is_empty());
-            assert!(!icon.name(Lang::Ru).is_empty());
+            let icon = icon_for_category(category);
+            assert!(seen.insert(icon));
+            assert!(!category.name(Lang::En).is_empty());
+            assert!(!category.name(Lang::Ru).is_empty());
         }
     }
 }

@@ -1,6 +1,13 @@
 use super::*;
-use crate::preferences::Scope;
-use crate::{forms::ProfileForm, search::Sort};
+use crate::{
+    design::{
+        icons::{self, Icon, IconStyle},
+        themes::high_contrast_palette,
+    },
+    forms::ProfileForm,
+    preferences::{PingMode, Scope},
+    search::Sort,
+};
 use std::sync::Arc;
 
 #[derive(Default)]
@@ -340,8 +347,9 @@ impl App {
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 2.;
+                            let hc = high_contrast_palette(&p);
                             let quick_row = |ui: &mut Ui,
-                                             symbol: &str,
+                                             symbol: Icon,
                                              label: &str,
                                              count: usize,
                                              active: bool|
@@ -359,12 +367,18 @@ impl App {
                                     )
                                 });
                                 c::row_background(ui, &r, active);
-                                ui.painter().text(
-                                    pos2(rect.left() + 18., rect.center().y),
-                                    Align2::CENTER_CENTER,
+                                icons::paint(
+                                    ui.painter(),
+                                    Rect::from_center_size(
+                                        pos2(rect.left() + 18., rect.center().y),
+                                        Vec2::splat(16. * rt.scale),
+                                    ),
                                     symbol,
-                                    icon_font(16.),
-                                    if active { p.tint } else { p.subtle },
+                                    IconStyle {
+                                        active,
+                                        high_contrast: hc,
+                                        ..IconStyle::new(if active { p.tint } else { p.subtle })
+                                    },
                                 );
                                 let count_galley = ui.painter().layout_no_wrap(
                                     count.to_string(),
@@ -401,19 +415,19 @@ impl App {
                             for (value, symbol, label, count) in [
                                 (
                                     Scope::All,
-                                    icon::STACK,
+                                    Icon::Profiles,
                                     l.t("Все", "All"),
                                     total_active as usize,
                                 ),
                                 (
                                     Scope::Favorites,
-                                    icon::STAR,
+                                    Icon::Star,
                                     l.t("Избранное", "Favorites"),
                                     fav_count,
                                 ),
                                 (
                                     Scope::Recent,
-                                    icon::CLOCK,
+                                    Icon::Clock,
                                     l.t("Недавние", "Recent"),
                                     recent_count,
                                 ),
@@ -434,7 +448,7 @@ impl App {
                                         ui.add_enabled_ui(can_refresh && has_active_sub, |ui| {
                                             if c::tool(
                                                 ui,
-                                                icon::ARROWS_CLOCKWISE,
+                                                Icon::Refresh,
                                                 l.t(
                                                     "Обновить все подписки",
                                                     "Refresh all subscriptions",
@@ -581,12 +595,17 @@ impl App {
                                     if pointer_on_refresh {
                                         ui.painter().rect_filled(refresh_rect, 6, p.panel);
                                     }
-                                    ui.painter().text(
-                                        refresh_rect.center(),
-                                        Align2::CENTER_CENTER,
-                                        icon::ARROWS_CLOCKWISE,
-                                        icon_font(14.),
-                                        icon_color,
+                                    icons::paint(
+                                        ui.painter(),
+                                        Rect::from_center_size(
+                                            refresh_rect.center(),
+                                            Vec2::splat(14. * rt.scale),
+                                        ),
+                                        Icon::Refresh,
+                                        IconStyle {
+                                            high_contrast: hc,
+                                            ..IconStyle::new(icon_color)
+                                        },
                                     );
                                     if r.clicked() && pointer_on_refresh && can_refresh {
                                         clicked_refresh = true;
@@ -633,7 +652,7 @@ impl App {
                                 for (gid, name, count, _archived) in &locals {
                                     if quick_row(
                                         ui,
-                                        icon::FOLDER,
+                                        Icon::Folder,
                                         name,
                                         *count as usize,
                                         scope == Scope::Group(*gid),
@@ -796,34 +815,65 @@ impl App {
                     && self.store.jobs.is_empty()
                     && !self.store.pending(Purpose::Test)
                     && shown.peek().is_some();
+                let ping_mode = self.prefs.ping_mode;
+                let default_kind = match ping_mode {
+                    PingMode::Tcp => dto::TestKind::Tcp,
+                    PingMode::Url => dto::TestKind::Url,
+                };
+                let ping_tip = match ping_mode {
+                    PingMode::Tcp => l.t(
+                        "TCP-проверка времени подключения к каждому серверу (по умолчанию)",
+                        "TCP connection time test for each server (default)",
+                    ),
+                    PingMode::Url => l.t(
+                        "URL-проверка доступности сайта через каждый сервер",
+                        "URL website latency test through each server",
+                    ),
+                };
                 let (ping, advanced) = ui
                     .add_enabled_ui(enabled, |ui| {
                         (
-                            c::plain(ui, l.t("Пинг", "Ping"), icon::PULSE)
-                                .on_hover_text(l.t(
-                                    "URL-проверка задержки через каждый сервер",
-                                    "URL latency test through each server",
-                                ))
+                            c::plain(ui, l.t("Пинг", "Ping"), Some(Icon::Latency))
+                                .on_hover_text(ping_tip)
                                 .clicked(),
-                            c::quiet(ui, "…")
-                                .on_hover_text(l.t("Другие проверки", "More tests"))
-                                .clicked(),
+                            c::tool_with_id(
+                                ui,
+                                egui::Id::new("more_tests"),
+                                Icon::More,
+                                l.t("Другие проверки", "More tests"),
+                            )
+                            .clicked(),
                         )
                     })
                     .inner;
+                let mode_tag = match ping_mode {
+                    PingMode::Tcp => "TCP",
+                    PingMode::Url => "URL",
+                };
+                let p = Palette::get(ui);
+                Frame::new()
+                    .fill(p.field)
+                    .stroke(Stroke::new(1_f32, p.line))
+                    .corner_radius(6)
+                    .inner_margin(Margin::symmetric(6, 2))
+                    .show(ui, |ui| {
+                        c::caption(ui, mode_tag);
+                    })
+                    .response
+                    .on_hover_text(ping_tip);
                 if ping || advanced {
                     let ids = shown.map(|p| p.id).collect();
                     if ping {
                         self.store.queue(
                             Op::Test {
                                 ids,
-                                kind: dto::TestKind::Url,
+                                kind: default_kind,
                                 url: None,
                             },
                             Purpose::Test,
                         );
                     } else {
-                        self.show(Dialog::Test(ids, dto::TestKind::Url, String::new(), None));
+                        self.show(Dialog::Test(ids, default_kind, String::new(), None));
                     }
                 }
             }
@@ -947,10 +997,10 @@ impl App {
                     c::title(ui, Page::Profiles.name(l));
                     c::trailing(ui, |ui| {
                         ui.add_enabled_ui(ready, |ui| {
-                            if c::primary(ui, l.add(), icon::PLUS).clicked() {
+                            if c::primary(ui, l.add(), Some(Icon::Plus)).clicked() {
                                 self.new_profile();
                             }
-                            if c::plain(ui, l.import(), icon::TRAY_ARROW_DOWN).clicked() {
+                            if c::plain(ui, l.import(), Some(Icon::Import)).clicked() {
                                 self.import_profiles(None);
                             }
                         });
@@ -1048,7 +1098,7 @@ impl App {
                     let empty = source.is_empty();
                     c::empty(
                         ui,
-                        icon::STACK,
+                        Icon::Profiles,
                         if empty {
                             l.t("Добавьте первый профиль", "Add your first profile")
                         } else {
@@ -1071,7 +1121,7 @@ impl App {
                             && c::plain(
                                 ui,
                                 l.t("Вставить из буфера", "Paste from clipboard"),
-                                icon::CLIPBOARD_TEXT,
+                                Some(Icon::Clipboard),
                             )
                             .clicked()
                         {
@@ -1092,7 +1142,7 @@ impl App {
                                     c::section(ui, l.t("Сведения о сервере", "Server details"));
                                     close = c::tool(
                                         ui,
-                                        icon::X,
+                                        Icon::Close,
                                         l.t("Закрыть сведения", "Close details"),
                                     )
                                     .clicked();
@@ -1211,21 +1261,22 @@ impl App {
                             }
                             ui.add_enabled_ui(ready, |ui| {
                                 ui.horizontal_wrapped(|ui| {
-                                    if c::plain(ui, l.t("Проверить", "Test"), icon::PULSE).clicked()
+                                    if c::plain(ui, l.t("Проверить", "Test"), Some(Icon::Activity))
+                                        .clicked()
                                     {
                                         action = Some((ItemAction::Test, vec![id]));
                                     }
                                     if c::plain(
                                         ui,
                                         if active { l.disconnect() } else { l.connect() },
-                                        "",
+                                        None,
                                     )
                                     .clicked()
                                     {
                                         action = Some((ItemAction::Connect, vec![id]));
                                     }
                                     let more =
-                                        c::tool(ui, icon::DOTS_THREE, l.t("Действия", "Actions"));
+                                        c::tool(ui, Icon::More, l.t("Действия", "Actions"));
                                     egui::Popup::menu(&more).show(|ui| {
                                         if let Some(a) = item_menu(
                                             ui,
@@ -1427,8 +1478,7 @@ impl App {
                                         if connect.clicked() {
                                             action = Some((ItemAction::Connect, vec![id]));
                                         }
-                                        let more =
-                                            c::tool(ui, icon::DOTS_THREE, l.t("Ещё", "More"));
+                                        let more = c::tool(ui, Icon::More, l.t("Ещё", "More"));
                                         #[cfg(test)]
                                         {
                                             self.catalog.action_rects =
@@ -1496,7 +1546,7 @@ impl App {
                 );
                 let test = |ui: &mut Ui| {
                     ui.add_enabled_ui(ready && test_count > 0, |ui| {
-                        c::plain(ui, &test_label, icon::PULSE).clicked()
+                        c::plain(ui, &test_label, Some(Icon::Activity)).clicked()
                     })
                     .inner
                 };
@@ -1510,7 +1560,8 @@ impl App {
                             }
                         });
                     } else {
-                        if c::tool(ui, icon::X, l.t("Снять выделение", "Clear selection")).clicked()
+                        if c::tool(ui, Icon::Close, l.t("Снять выделение", "Clear selection"))
+                            .clicked()
                         {
                             self.catalog.selection.clear();
                         }
@@ -1527,27 +1578,27 @@ impl App {
                                 if c::primary(
                                     ui,
                                     if active { l.disconnect() } else { l.connect() },
-                                    icon::POWER,
+                                    Some(Icon::Power),
                                 )
                                 .clicked()
                                 {
                                     do_action(ItemAction::Connect);
                                 }
-                                if c::tool(ui, icon::PENCIL_SIMPLE, l.edit()).clicked() {
+                                if c::tool(ui, Icon::Edit, l.edit()).clicked() {
                                     do_action(ItemAction::Edit);
                                 }
                             }
-                            if c::tool(ui, icon::TRASH, l.delete()).clicked() {
+                            if c::tool(ui, Icon::Trash, l.delete()).clicked() {
                                 do_action(ItemAction::Delete);
                             }
-                            if c::tool(ui, icon::SHARE_FAT, l.export()).clicked() {
+                            if c::tool(ui, Icon::Share, l.export()).clicked() {
                                 do_action(ItemAction::Export);
                             }
-                            if c::tool(ui, icon::FOLDER, l.t("Переместить", "Move")).clicked()
+                            if c::tool(ui, Icon::Folder, l.t("Переместить", "Move")).clicked()
                             {
                                 do_action(ItemAction::Move);
                             }
-                            if c::tool(ui, icon::COPY, l.t("Копировать в группу", "Copy to group"))
+                            if c::tool(ui, Icon::Copy, l.t("Копировать в группу", "Copy to group"))
                                 .clicked()
                             {
                                 do_action(ItemAction::Copy);
@@ -1853,7 +1904,7 @@ mod tests {
         tokens::install_runtime(&ctx, tokens::Appearance::Light, Default::default(), false);
         // Reserve room for compact navigation and account for a 130% zoom.
         let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(720. / 1.3 - 64., 520. / 1.3));
-        let mut frame = |events| {
+        let run_frame = |app: &mut App, events| {
             ctx.run(
                 egui::RawInput {
                     screen_rect: Some(screen),
@@ -1865,8 +1916,8 @@ mod tests {
                 },
             )
         };
-        let _ = frame(vec![]);
-        let output = frame(vec![]);
+        let _ = run_frame(&mut app, vec![]);
+        let output = run_frame(&mut app, vec![]);
         let visible_text = |predicate: &dyn Fn(&str, egui::Pos2) -> bool| {
             output.shapes.iter().find_map(|shape| {
                 let egui::Shape::Text(text) = &shape.shape else {
@@ -1881,23 +1932,26 @@ mod tests {
         };
         let row = visible_text(&|text, _| text.contains("Monko")).expect("clean name");
         let ping = visible_text(&|text, _| text == "33 ms").expect("ping");
-        let favorite =
-            visible_text(&|text, point| text == icon::STAR && (point.y - ping.y).abs() < 5.)
-                .expect("favorite");
+        let favorite_rect = app.catalog.action_rects.expect("action rects")[1];
+        let favorite = favorite_rect.center();
+        assert!((favorite.y - ping.y).abs() < 5.);
         let connect = visible_text(&|text, _| text == "Disconnect").expect("connection button");
         assert!(row.x < ping.x && ping.x < connect.x);
         assert!(favorite.x < connect.x);
-        let _ = frame(vec![egui::Event::PointerMoved(row)]);
+        let _ = run_frame(&mut app, vec![egui::Event::PointerMoved(row)]);
         for pressed in [true, false] {
-            let _ = frame(vec![
-                egui::Event::PointerMoved(row),
-                egui::Event::PointerButton {
-                    pos: row,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ]);
+            let _ = run_frame(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(row),
+                    egui::Event::PointerButton {
+                        pos: row,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
         }
         assert_eq!(app.catalog.inspected, Some(21));
         assert_eq!(app.store.link.phase, Phase::Online);

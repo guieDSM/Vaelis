@@ -223,7 +223,7 @@ impl App {
             if c::plain(
                 ui,
                 l.t("Создать локальную группу", "Create local group"),
-                icon::PLUS,
+                Some(crate::design::icons::Icon::Plus),
             )
             .clicked()
             {
@@ -294,13 +294,24 @@ impl App {
                 }
             }
             c::line(ui, 32., |ui| {
-                if c::plain(ui, l.t("Из буфера", "Paste"), icon::CLIPBOARD_TEXT).clicked() {
+                if c::plain(
+                    ui,
+                    l.t("Из буфера", "Paste"),
+                    Some(crate::design::icons::Icon::Clipboard),
+                )
+                .clicked()
+                {
                     match self.clipboard.read() {
                         Ok(text) => form.data = text,
                         Err(e) => self.dialog_issue = Some(e),
                     }
                 }
-                if c::plain(ui, l.t("Файл или QR", "File or QR"), icon::FOLDER_OPEN).clicked()
+                if c::plain(
+                    ui,
+                    l.t("Файл или QR", "File or QR"),
+                    Some(crate::design::icons::Icon::FolderOpen),
+                )
+                .clicked()
                 {
                     self.file(ui.ctx(), FileJob::Read(None, Destination::Profiles));
                 }
@@ -447,13 +458,19 @@ impl App {
         }
         if let Some(value) = &form.data {
             c::line(ui, 38., |ui| {
-                if c::primary(ui, l.t("Скопировать", "Copy"), icon::COPY).clicked() {
+                if c::primary(
+                    ui,
+                    l.t("Скопировать", "Copy"),
+                    Some(crate::design::icons::Icon::Copy),
+                )
+                .clicked()
+                {
                     self.copy(&value.0, true);
                 }
                 if c::plain(
                     ui,
                     l.t("Сохранить файл", "Save file"),
-                    icon::FILE_ARROW_DOWN,
+                    Some(crate::design::icons::Icon::FileDownload),
                 )
                 .clicked()
                 {
@@ -472,7 +489,7 @@ impl App {
                         },
                     );
                 }
-                if c::plain(ui, "QR", icon::QR_CODE).clicked() {
+                if c::plain(ui, "QR", Some(crate::design::icons::Icon::Qr)).clicked() {
                     if form.qr.is_some() {
                         form.qr = None;
                     } else {

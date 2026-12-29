@@ -149,7 +149,12 @@ impl App {
         c::line(ui, 36., |ui| {
             ui.spacing_mut().item_spacing.x = 4.;
             if let Some(subject) = &a.subject {
-                back = c::tool(ui, icon::ARROW_LEFT, l.t("К списку", "Back to list")).clicked();
+                back = c::tool(
+                    ui,
+                    crate::design::icons::Icon::ArrowLeft,
+                    l.t("К списку", "Back to list"),
+                )
+                .clicked();
                 let name = subject_name(&self.store, subject, l);
                 ui.add_sized(
                     [ui.available_width() - 310., 30.],
@@ -170,7 +175,7 @@ impl App {
                 );
             }
             c::trailing(ui, |ui| {
-                reset |= c::tool(ui, icon::ARROWS_CLOCKWISE, l.refresh()).clicked();
+                reset |= c::tool(ui, crate::design::icons::Icon::Refresh, l.refresh()).clicked();
                 for (n, label) in [
                     (90, l.t("90 дн.", "90d")),
                     (30, l.t("30 дн.", "30d")),
@@ -229,14 +234,25 @@ impl App {
                 c::trailing(ui, |ui| {
                     if a.has_more || a.offset > 0 {
                         ui.add_enabled_ui(a.has_more, |ui| {
-                            if c::tool(ui, icon::CARET_RIGHT, l.t("Далее", "Next")).clicked() {
+                            if c::tool(
+                                ui,
+                                crate::design::icons::Icon::ChevronRight,
+                                l.t("Далее", "Next"),
+                            )
+                            .clicked()
+                            {
                                 a.offset += u32::from(PAGE);
                                 navigate = true;
                             }
                         });
                         c::caption(ui, format!("{}", a.offset / u32::from(PAGE) + 1));
                         ui.add_enabled_ui(a.offset > 0, |ui| {
-                            if c::tool(ui, icon::CARET_LEFT, l.t("Назад", "Previous")).clicked()
+                            if c::tool(
+                                ui,
+                                crate::design::icons::Icon::ChevronLeft,
+                                l.t("Назад", "Previous"),
+                            )
+                            .clicked()
                             {
                                 a.offset = a.offset.saturating_sub(u32::from(PAGE));
                                 navigate = true;
@@ -254,7 +270,7 @@ impl App {
         if a.history.is_empty() && a.rows.is_empty() {
             c::empty(
                 ui,
-                icon::CHART_BAR,
+                crate::design::icons::Icon::Chart,
                 l.t("Нет данных за период", "No data for this period"),
                 if self.store.settings.stats {
                     l.t(
@@ -281,8 +297,8 @@ impl App {
                         let row = &a.rows[n];
                         let title = subject_name(&self.store, &row.subject, l);
                         let symbol = match row.subject {
-                            Subject::App(_) => icon::APP_WINDOW,
-                            _ => icon::GLOBE,
+                            Subject::App(_) => crate::design::icons::Icon::AppWindow,
+                            _ => crate::design::icons::Icon::Globe,
                         };
                         let stats = format!(
                             "↓ {}     ↑ {}",

@@ -667,13 +667,10 @@ impl Store {
                             self.speed.job = None;
                             self.speed.running = false;
                             if let Some(error) = error {
-                                let issue = Issue::from(*error);
-                                self.speed.error = Some(if issue == Issue::Timeout {
-                                    Issue::OperationTimeout
-                                } else {
-                                    issue
-                                });
+                                self.speed.error = Some(Issue::from_operation(*error));
                             }
+                            // Only the comparison card reports this job, even if it was closed.
+                            return Ok(());
                         }
                         if let Some(s) = self
                             .series
@@ -705,12 +702,7 @@ impl Store {
                             self.dirty = true;
                             if known && let Some(error) = error {
                                 self.last_code = Some(*error);
-                                let issue = Issue::from(*error);
-                                self.issue = Some(if issue == Issue::Timeout {
-                                    Issue::OperationTimeout
-                                } else {
-                                    issue
-                                });
+                                self.issue = Some(Issue::from_operation(*error));
                             }
                         }
                     }
@@ -756,12 +748,7 @@ impl Store {
             Frame::Error { id, code } => {
                 let (purpose, _) = self.pending.remove(&id).ok_or(Issue::Protocol)?;
                 self.last_code = Some(code);
-                let raw_issue = Issue::from(code);
-                let issue = if raw_issue == Issue::Timeout {
-                    Issue::OperationTimeout
-                } else {
-                    raw_issue
-                };
+                let issue = Issue::from_operation(code);
                 if issue == Issue::Protocol
                     || matches!(
                         purpose,
@@ -1784,7 +1771,81 @@ mod tests {
     }
 
     #[test]
+    fn speed_completion_never_emits_a_generic_toast_or_catalog_refresh() {
+        for (sample_error, job_error) in [
+            (None, None),
+            (Some(Error::Timeout), None),
+            (None, Some(Error::Timeout)),
+            (None, Some(Error::Cancelled)),
+        ] {
+            let mut store = Store {
+                pending_speed: Some((1, 7, true)),
+                ..Store::default()
+            };
+            store
+                .reply(1, Purpose::SpeedCompare, Reply::Job(42))
+                .unwrap();
+            store
+                .accept(Frame::Event {
+                    sequence: 1,
+                    event: Event::Speed {
+                        job_id: 42,
+                        sample: SpeedSample {
+                            phase: SpeedPhase::Direct,
+                            latency_ms: Some(26),
+                            download_bps: sample_error.is_none().then_some(70_000_000),
+                            upload_bps: Some(49_600_000),
+                            error: sample_error,
+                            ..Default::default()
+                        },
+                    },
+                })
+                .unwrap();
+            store
+                .accept(Frame::Event {
+                    sequence: 2,
+                    event: Event::Finished {
+                        job_id: 42,
+                        error: job_error,
+                        changes: None,
+                    },
+                })
+                .unwrap();
+            assert!(!store.speed.running && store.speed.job.is_none());
+            assert!(!store.jobs.contains(&42));
+            let sample = store.speed.direct.as_ref().unwrap();
+            assert_eq!(sample.latency_ms, Some(26));
+            assert_eq!(sample.error, sample_error);
+            assert_eq!(store.speed.error, job_error.map(Issue::from_operation));
+            assert_eq!(store.issue, None);
+            assert!(!store.dirty && store.effects.is_empty());
+
+            store.jobs.insert(43);
+            store
+                .accept(Frame::Event {
+                    sequence: 3,
+                    event: Event::Finished {
+                        job_id: 43,
+                        error: None,
+                        changes: None,
+                    },
+                })
+                .unwrap();
+            assert!(store.dirty);
+            assert!(matches!(
+                store.effects.pop_front(),
+                Some(Effect::Event(Event::Finished { job_id: 43, .. }))
+            ));
+        }
+    }
+
+    #[test]
     fn timeout_origin_distinguishes_unknown_jobs_and_command_timeouts() {
+        assert_eq!(Issue::from(Error::Timeout), Issue::Timeout);
+        assert_eq!(
+            Issue::from_operation(Error::Timeout),
+            Issue::OperationTimeout
+        );
         let mut store = Store::default();
         store.link.phase = Phase::Online;
         store

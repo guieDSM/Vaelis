@@ -128,6 +128,27 @@ pub(crate) fn is_elevated() -> Option<bool> {
     None
 }
 
+pub(crate) fn open_directory(path: &std::path::Path) -> bool {
+    if cfg!(test) || !path.is_absolute() {
+        return false;
+    }
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.is_dir() || crate::files::is_reparse(&meta) {
+        return false;
+    }
+    let opener = if cfg!(windows) {
+        "explorer.exe"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(opener).arg(path).spawn().is_ok()
+}
+
+#[cfg(any(windows, test))]
 pub(crate) fn parse_elevation_groups(csv: &str) -> Option<bool> {
     let mut saw_low_or_medium = false;
     for line in csv.lines() {
@@ -321,6 +342,7 @@ pub(crate) struct TrayAnchor {
     pub click_y: f64,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) enum TrayEvent {
     Action(Action),
     Popup(TrayAnchor),

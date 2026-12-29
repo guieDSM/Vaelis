@@ -1,4 +1,8 @@
 use super::*;
+use crate::design::{
+    icons::{self, Icon, IconStyle},
+    themes::{ThemeRuntime, high_contrast_palette},
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Page {
@@ -30,14 +34,14 @@ impl Page {
         }
     }
 
-    fn symbol(self) -> &'static str {
+    fn symbol(self) -> Icon {
         match self {
-            Self::Home => icon::POWER,
-            Self::Profiles => icon::STACK,
-            Self::Groups => icon::RSS,
-            Self::Routes => icon::GIT_BRANCH,
-            Self::Activity => icon::PULSE,
-            Self::Settings => icon::GEAR_SIX,
+            Self::Home => Icon::Home,
+            Self::Profiles => Icon::Profiles,
+            Self::Groups => Icon::Subscription,
+            Self::Routes => Icon::Route,
+            Self::Activity => Icon::Activity,
+            Self::Settings => Icon::Settings,
         }
     }
 }
@@ -115,6 +119,8 @@ impl App {
     }
     fn nav_item(&mut self, ui: &mut Ui, page: Page, compact: bool) {
         let p = Palette::get(ui);
+        let rt = ThemeRuntime::get(ui.ctx());
+        let hc = high_contrast_palette(&p);
         let current = self.page == page;
         let label = page.name(self.prefs.lang);
         let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 38.), Sense::click());
@@ -133,12 +139,15 @@ impl App {
             rect.left() + 20.
         };
         let color = if current { p.tint } else { p.text };
-        ui.painter().text(
-            pos2(x, rect.center().y),
-            Align2::CENTER_CENTER,
+        icons::paint(
+            ui.painter(),
+            Rect::from_center_size(pos2(x, rect.center().y), Vec2::splat(20. * rt.scale)),
             page.symbol(),
-            icon_font(20.),
-            if current { p.tint } else { p.subtle },
+            IconStyle {
+                active: current,
+                high_contrast: hc,
+                ..IconStyle::new(if current { p.tint } else { p.subtle })
+            },
         );
         if !compact {
             let font = if current {
@@ -231,12 +240,17 @@ impl App {
             );
         }
         if !compact {
-            ui.painter().text(
-                top.right_center() - vec2(14., 0.),
-                Align2::CENTER_CENTER,
-                icon::CARET_DOWN,
-                icon_font(14.),
-                p.subtle,
+            icons::paint(
+                ui.painter(),
+                Rect::from_center_size(
+                    top.right_center() - vec2(14., 0.),
+                    Vec2::splat(14. * ThemeRuntime::get(ui.ctx()).scale),
+                ),
+                Icon::ChevronDown,
+                IconStyle {
+                    high_contrast: high_contrast_palette(&p),
+                    ..IconStyle::new(p.subtle)
+                },
             );
         }
         ui.add_space(18.);
@@ -310,8 +324,9 @@ impl App {
                 let can_proxy =
                     ready && self.store.capabilities.system_proxy && self.store.settings.mixed_enabled;
                 let demo = self.backend.demo();
+                let hc = high_contrast_palette(&p);
                 let quick_mode = |ui: &mut Ui,
-                                  symbol: &str,
+                                  symbol: Icon,
                                   label: &str,
                                   active: bool,
                                   needs_admin: bool|
@@ -320,7 +335,7 @@ impl App {
                         vec2(ui.available_width(), 30.),
                         Sense::click(),
                     );
-                    let rt = crate::design::themes::ThemeRuntime::get(ui.ctx());
+                    let rt = ThemeRuntime::get(ui.ctx());
                     let bg = if active {
                         p.selected
                     } else if r.hovered() {
@@ -341,12 +356,18 @@ impl App {
                     } else {
                         p.subtle
                     };
-                    ui.painter().text(
-                        pos2(x, rect.center().y),
-                        Align2::CENTER_CENTER,
+                    icons::paint(
+                        ui.painter(),
+                        Rect::from_center_size(
+                            pos2(x, rect.center().y),
+                            Vec2::splat(16. * rt.scale),
+                        ),
                         symbol,
-                        icon_font(16.),
-                        fg,
+                        IconStyle {
+                            active,
+                            high_contrast: hc,
+                            ..IconStyle::new(fg)
+                        },
                     );
                     if !compact {
                         let status = if needs_admin {
@@ -393,14 +414,21 @@ impl App {
                         l.t("Нажмите, чтобы включить", "Click to enable")
                     };
                     r.on_hover_cursor(egui::CursorIcon::PointingHand)
-                         .on_hover_text(format!("{} · {tip}", if symbol == icon::DESKTOP { l.proxy() } else { label }))
+                        .on_hover_text(format!(
+                            "{} · {tip}",
+                            if symbol == Icon::Proxy {
+                                l.proxy()
+                            } else {
+                                label
+                            }
+                        ))
                         .clicked()
                 };
                 if ui
                     .add_enabled_ui(ready, |ui| {
                         quick_mode(
                             ui,
-                            icon::NETWORK,
+                            Icon::Tunnel,
                             "TUN",
                             plan.tun && privileged,
                             !privileged && !demo,
@@ -416,7 +444,13 @@ impl App {
                 }
                 if ui
                     .add_enabled_ui(can_proxy, |ui| {
-                        quick_mode(ui, icon::DESKTOP, l.t("Прокси", "Proxy"), plan.system_proxy, false)
+                        quick_mode(
+                            ui,
+                            Icon::Proxy,
+                            l.t("Прокси", "Proxy"),
+                            plan.system_proxy,
+                            false,
+                        )
                     })
                     .inner
                 {
@@ -513,7 +547,7 @@ impl App {
             c::line(ui, 34., |ui| {
                 c::glyph(
                     ui,
-                    icon::WARNING_CIRCLE,
+                    Icon::Warning,
                     20.,
                     if recovery { p.warning } else { p.error },
                 );
@@ -524,16 +558,17 @@ impl App {
                 );
                 c::trailing(ui, |ui| {
                     if recovery {
-                        if c::plain(ui, l.t("Восстановить", "Restore"), "").clicked() {
+                        if c::plain(ui, l.t("Восстановить", "Restore"), None).clicked()
+                        {
                             self.store.recover();
                             self.store.issue = None;
                         }
                     } else if offline {
-                        if c::plain(ui, l.t("Повторить", "Retry"), icon::ARROWS_CLOCKWISE).clicked()
+                        if c::plain(ui, l.t("Повторить", "Retry"), Some(Icon::Refresh)).clicked()
                         {
                             self.reconnect(ui.ctx());
                         }
-                    } else if c::tool(ui, icon::X, l.close()).clicked() {
+                    } else if c::tool(ui, Icon::Close, l.close()).clicked() {
                         self.store.issue = None;
                     }
                 });
@@ -562,7 +597,7 @@ impl App {
         frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
             c::line(ui, 34., |ui| {
-                c::glyph(ui, icon::ARROW_CIRCLE_UP, 20., p.tint);
+                c::glyph(ui, Icon::Update, 20., p.tint);
                 let label = if downloading {
                     format!(
                         "{} v{}…",
@@ -582,7 +617,7 @@ impl App {
                         self.prefs.skipped_update = Some(info.latest_version.clone());
                         self.persist();
                     }
-                    if c::plain(ui, "GitHub", icon::ARROW_SQUARE_OUT).clicked() {
+                    if c::plain(ui, "GitHub", Some(Icon::External)).clicked() {
                         crate::updater::open_release_page(&info.release_url);
                     }
                     if info.has_sha256 {
@@ -594,7 +629,7 @@ impl App {
                                 } else {
                                     l.t("Обновить", "Update")
                                 },
-                                icon::DOWNLOAD_SIMPLE,
+                                Some(Icon::Download),
                             )
                             .clicked()
                             {

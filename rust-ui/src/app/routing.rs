@@ -1,8 +1,12 @@
 //! Browsing never switches a live route. Keep a single route body and only
 //! build/filter rule keys when the snapshot or the query changes.
+pub(super) mod extension;
 use super::rule_editor::{Inspector, RouteForm, RuleForm};
 use super::*;
-use crate::routes::{self, Target};
+use crate::{
+    design::icons::Icon,
+    routes::{self, Target},
+};
 
 #[derive(Default)]
 pub(super) struct Routing {
@@ -10,6 +14,7 @@ pub(super) struct Routing {
     pub focus: bool,
     pub request: Option<(u64, Id)>,
     pub failed: bool,
+    pub(in crate::app) extension: extension::ExtensionState,
     query: String,
     only_quick: bool,
     keys: Vec<String>,
@@ -128,14 +133,14 @@ impl App {
             c::trailing(ui, |ui| {
                 ui.add_enabled_ui(ready, |ui| {
                     ui.add_enabled_ui(!self.store.routes.is_empty(), |ui| {
-                        if c::primary(ui, l.exception(), icon::PLUS).clicked() {
+                        if c::primary(ui, l.exception(), Some(Icon::Plus)).clicked() {
                             command = Some(Command::Exception);
                         }
                     });
                     let exchange = c::plain(
                         ui,
                         l.t("Обмен маршрутами", "Route import / export"),
-                        icon::TRAY_ARROW_DOWN,
+                        Some(Icon::Import),
                     );
                     egui::Popup::menu(&exchange).show(|ui| {
                         if ui
@@ -166,7 +171,7 @@ impl App {
         let Some(id) = self.routing.selected else {
             c::empty(
                 ui,
-                icon::GIT_BRANCH,
+                Icon::Route,
                 l.t("Нет маршрутов", "No routing profiles"),
                 l.t(
                     "Импортируйте правила или создайте маршрут.",
@@ -174,7 +179,7 @@ impl App {
                 ),
             );
             ui.vertical_centered(|ui| {
-                if c::plain(ui, l.t("Новый маршрут", "New route"), icon::PLUS).clicked()
+                if c::plain(ui, l.t("Новый маршрут", "New route"), Some(Icon::Plus)).clicked()
                 {
                     self.show(Dialog::RouteForm(Box::default()));
                 }
@@ -191,7 +196,7 @@ impl App {
                 if c::plain(
                     ui,
                     l.t("Добавить приложение / игру…", "Add app / game…"),
-                    icon::PLUS,
+                    Some(Icon::Plus),
                 )
                 .clicked()
                 {
@@ -200,7 +205,7 @@ impl App {
                 if c::plain(
                     ui,
                     l.t("Добавить сайт / домен…", "Add site / domain…"),
-                    icon::PLUS,
+                    Some(Icon::Plus),
                 )
                 .clicked()
                 {
@@ -209,31 +214,17 @@ impl App {
                 c::caption(ui, l.t("Напрямую (без VPN)", "Direct (bypass VPN)"));
             });
         });
-        let extension = l.t(
-            "Расширение Chrome (захват доменов)",
-            "Chrome extension (domain capture)",
-        );
-        ui.collapsing(extension, |ui| {
-            let relative = std::path::Path::new("tools").join("chrome-route-capture");
-            let folder = std::env::current_exe().ok()
-                .and_then(|exe| exe.parent().map(|dir| dir.join(&relative)))
-                .unwrap_or(relative);
-            c::caption(ui, l.t(
-                "На chrome://extensions или edge://extensions включите режим разработчика и загрузите распакованное расширение из папки ниже.",
-                "Open chrome://extensions or edge://extensions, enable Developer mode and choose Load unpacked. Select this folder.",
-            ));
-            ui.add(egui::Label::new(folder.display().to_string()).wrap());
-            ui.horizontal_wrapped(|ui| {
-                if c::quiet(ui, l.t("Копировать путь", "Copy path")).clicked() {
-                    ui.ctx().copy_text(folder.display().to_string());
-                }
-                c::caption(ui, self.capture_status());
-                let import = l.t("Импортировать домены…", "Import captured domains…");
-                if ui.add_enabled(ready && !locked, egui::Button::new(import)).clicked() {
-                    command = Some(Command::Capture);
-                }
-            });
+        c::line(ui, 36., |ui| {
+            let import = l.t("Импортировать домены…", "Import captured domains…");
+            if ui
+                .add_enabled(ready && !locked, egui::Button::new(import))
+                .clicked()
+            {
+                command = Some(Command::Capture);
+            }
+            c::caption(ui, self.capture_status());
         });
+        self.extension_onboarding(ui, ui.available_height() < 577., true);
         let mut selected = Some(id);
         c::surface(ui, |ui| {
             c::caption(
@@ -259,7 +250,7 @@ impl App {
                     (ui.available_width() * 0.40).clamp(180., 322.),
                 );
                 if current || active {
-                    c::glyph(ui, icon::CHECK_CIRCLE, 17., p.positive);
+                    c::glyph(ui, Icon::CheckCircle, 17., p.positive);
                     c::secondary(
                         ui,
                         if current {
@@ -273,7 +264,7 @@ impl App {
                     command = Some(Command::Activate);
                 }
                 c::trailing(ui, |ui| {
-                    let more = c::tool(ui, icon::DOTS_THREE, l.t("Действия", "Actions"));
+                    let more = c::tool(ui, Icon::More, l.t("Действия", "Actions"));
                     egui::Popup::menu(&more).show(|ui| {
                         if ui.button(l.t("Создать копию", "Duplicate")).clicked() {
                             command = Some(Command::Clone);
@@ -300,11 +291,7 @@ impl App {
                     });
                     if c::tool(
                         ui,
-                        if locked {
-                            icon::EYE
-                        } else {
-                            icon::PENCIL_SIMPLE
-                        },
+                        if locked { Icon::Eye } else { Icon::Edit },
                         if locked {
                             l.t("Просмотреть", "View")
                         } else {
@@ -317,7 +304,8 @@ impl App {
                     }
                 });
             });
-            if c::plain(ui, l.t("Новый маршрут", "New route"), icon::PLUS).clicked() {
+            if c::plain(ui, l.t("Новый маршрут", "New route"), Some(Icon::Plus)).clicked()
+            {
                 command = Some(Command::Create);
             }
             if let Some((_, route)) = &self.route_view {
@@ -409,7 +397,7 @@ impl App {
                     } else {
                         l.t("Добавить правило", "Add rule")
                     };
-                    if c::plain(ui, label, icon::PLUS).clicked() {
+                    if c::plain(ui, label, Some(Icon::Plus)).clicked() {
                         command = Some(if a.only_quick {
                             Command::Exception
                         } else {
@@ -439,7 +427,7 @@ impl App {
             if count == 0 {
                 c::empty(
                     ui,
-                    icon::LIST_BULLETS,
+                    Icon::List,
                     l.t("Правил нет", "No rules"),
                     if self.routing.query.is_empty() {
                         l.t(
@@ -509,8 +497,7 @@ impl App {
                                             "{title}\n{detail}\n{action}\n{raw}"
                                         ));
                                     }
-                                    let more =
-                                        c::tool(ui, icon::DOTS_THREE, l.t("Действия", "Actions"));
+                                    let more = c::tool(ui, Icon::More, l.t("Действия", "Actions"));
                                     egui::Popup::menu(&more).show(|ui| {
                                         for (label, enabled, action) in [
                                             (
@@ -550,7 +537,7 @@ impl App {
                 });
             }
         } else if self.routing.failed {
-            if c::plain(ui, l.t("Повторить", "Retry"), icon::ARROWS_CLOCKWISE).clicked() {
+            if c::plain(ui, l.t("Повторить", "Retry"), Some(Icon::Refresh)).clicked() {
                 command = Some(Command::Retry);
             }
         } else {

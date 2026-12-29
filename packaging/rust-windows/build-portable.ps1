@@ -2,7 +2,7 @@
 .SYNOPSIS
     Builds a clean, reproducible portable Windows x64 zip for the Rust client.
 .DESCRIPTION
-    Stages vaelis-ui.exe, vaelis-core.exe, vaelis-mcp.exe, engines/, LICENSE,
+    Stages vaelis-ui.exe, vaelis-core.exe, vaelis-mcp.exe, engines/, tools/chrome-route-capture/, LICENSE,
     README-PORTABLE.txt and SHA256SUMS.txt into a temporary directory, verifies
     there are no reparse points or stray user data files, and packs them into a
     zip archive plus a companion .sha256 file.
@@ -20,6 +20,7 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'extension-assets.ps1')
 
 if (-not $ConfigPath) {
     $ConfigPath = Join-Path $PSScriptRoot 'package-config.json'
@@ -159,6 +160,8 @@ try {
     Copy-Item -LiteralPath $coreFull -Destination (Join-Path $stageDir $config.coreExe) -Force
     Copy-Item -LiteralPath $mcpFull -Destination (Join-Path $stageDir $mcpBinaryName) -Force
     Copy-Item -LiteralPath $licenseFull -Destination (Join-Path $stageDir 'LICENSE') -Force
+    $extensionDir = Join-Path $stageDir 'tools/chrome-route-capture'
+    Copy-ExtensionAssets -Destination $extensionDir
 
     $copiedEngines = @()
     $missingEngines = @()
@@ -294,6 +297,7 @@ Integrity:
         $archive.Dispose()
     }
 
+    Assert-ExtensionZip -Archive $zipPath -Root $extensionDir -Prefix "$bundleName/tools/chrome-route-capture/"
     $zipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash.ToLowerInvariant()
     $zipFileName = [IO.Path]::GetFileName($zipPath)
     Write-Utf8NoBom -Path $zipHashPath -Content "$zipHash  $zipFileName`n"

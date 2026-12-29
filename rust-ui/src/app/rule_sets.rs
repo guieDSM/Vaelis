@@ -188,8 +188,12 @@ impl App {
                 c::checkbox(ui, &mut f.reveal, l.t("Показать адрес", "Show URL"));
             } else {
                 c::line(ui, 38., |ui| {
-                    if c::plain(ui, l.t("Выбрать файл SRS", "Choose SRS file"), icon::FOLDER)
-                        .clicked()
+                    if c::plain(
+                        ui,
+                        l.t("Выбрать файл SRS", "Choose SRS file"),
+                        Some(crate::design::icons::Icon::Folder),
+                    )
+                    .clicked()
                     {
                         self.file(ui.ctx(), FileJob::Read(None, Destination::RuleSet));
                     }
@@ -306,7 +310,7 @@ impl App {
                                     && !demo;
                                 if ui
                                     .add_enabled_ui(available, |ui| {
-                                        c::tool(ui, icon::TRASH, l.delete())
+                                        c::tool(ui, crate::design::icons::Icon::Trash, l.delete())
                                     })
                                     .inner
                                     .clicked()
@@ -316,7 +320,7 @@ impl App {
                             }
                             if c::tool(
                                 ui,
-                                icon::COPY,
+                                crate::design::icons::Icon::Copy,
                                 l.t("Скопировать имя файла", "Copy filename"),
                             )
                             .clicked()
@@ -328,14 +332,20 @@ impl App {
                 }
             });
         c::line(ui, 38., |ui| {
-            if c::tool(ui, icon::ARROWS_CLOCKWISE, l.refresh()).clicked() {
+            if c::tool(ui, crate::design::icons::Icon::Refresh, l.refresh()).clicked() {
                 self.submit(Op::RuleSets {}, Purpose::RuleSets)
             }
             c::trailing(ui, |ui| {
-                if c::plain(ui, l.close(), "").clicked() {
+                if c::plain(ui, l.close(), None).clicked() {
                     return true;
                 }
-                if !demo && c::primary(ui, l.t("Установить", "Install"), icon::PLUS).clicked()
+                if !demo
+                    && c::primary(
+                        ui,
+                        l.t("Установить", "Install"),
+                        Some(crate::design::icons::Icon::Plus),
+                    )
+                    .clicked()
                 {
                     f.installing = true;
                 }
@@ -374,7 +384,7 @@ impl App {
                         if !locked
                             && c::tool(
                                 ui,
-                                icon::MINUS,
+                                crate::design::icons::Icon::Minus,
                                 l.t("Убрать из маршрута", "Detach from route"),
                             )
                             .clicked()
@@ -384,7 +394,7 @@ impl App {
                         if let Some(origin) = &set.origin
                             && c::tool(
                                 ui,
-                                icon::COPY,
+                                crate::design::icons::Icon::Copy,
                                 l.t(
                                     "Скопировать адрес источника с ключом",
                                     "Copy source URL including credentials",
@@ -478,7 +488,7 @@ impl App {
             )
             .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, tag_label));
             c::trailing(ui, |ui| {
-                if c::plain(ui, l.add(), icon::PLUS).clicked() {
+                if c::plain(ui, l.add(), Some(crate::design::icons::Icon::Plus)).clicked() {
                     self.dialog_issue = b.add(route).err();
                 }
             });

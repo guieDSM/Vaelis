@@ -388,7 +388,7 @@ impl App {
                 && c::primary(
                     ui,
                     l.t("Сохранить привязки файлов", "Save file bindings"),
-                    "",
+                    None,
                 )
                 .clicked()
             {
@@ -401,7 +401,13 @@ impl App {
                     "Make a local copy to edit these rules.",
                 ),
             );
-            if c::plain(ui, l.t("Создать копию", "Duplicate"), icon::COPY).clicked() {
+            if c::plain(
+                ui,
+                l.t("Создать копию", "Duplicate"),
+                Some(crate::design::icons::Icon::Copy),
+            )
+            .clicked()
+            {
                 form.advanced = None;
                 form.duplicate(l);
             }
@@ -530,7 +536,7 @@ impl App {
         if let Some(text) = &mut form.advanced {
             if form.locked {
                 ui.add(egui::Label::new(RichText::new(text.as_str()).monospace()).wrap());
-                return c::plain(ui, l.close(), "").clicked();
+                return c::plain(ui, l.close(), None).clicked();
             }
             c::multi(ui, l.t("Правило ядра (JSON)", "Core rule (JSON)"), text, 12);
             if form.index.is_none()
@@ -589,7 +595,12 @@ impl App {
                 if let Some(path) = self.picker.show(ui, l) {
                     form.set_app(path);
                 }
-                if c::plain(ui, l.t("Выбрать файл…", "Choose file…"), icon::FOLDER_OPEN).clicked()
+                if c::plain(
+                    ui,
+                    l.t("Выбрать файл…", "Choose file…"),
+                    Some(crate::design::icons::Icon::FolderOpen),
+                )
+                .clicked()
                 {
                     self.file(ui.ctx(), FileJob::Read(None, Destination::Application));
                 }
@@ -755,7 +766,13 @@ impl App {
             self.dialog_issue = None;
         }
         ui.add_space(4.);
-        if c::primary(ui, l.t("Проверить", "Inspect"), icon::MAGNIFYING_GLASS).clicked() {
+        if c::primary(
+            ui,
+            l.t("Проверить", "Inspect"),
+            Some(crate::design::icons::Icon::Search),
+        )
+        .clicked()
+        {
             match form.probe() {
                 Ok(probe) => self.submit(
                     Op::Explain {

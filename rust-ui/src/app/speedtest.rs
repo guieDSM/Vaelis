@@ -1,6 +1,8 @@
 //! Presentation state for one comparison. The caller owns job IDs and cancellation.
 use super::*;
-use crate::server_label::ServerLabel;
+use crate::{design::icons::Icon, server_label::ServerLabel};
+
+const SHORT_SAMPLE_BYTES: u64 = 1_048_576;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
@@ -13,6 +15,7 @@ pub enum Phase {
 pub struct Sample {
     /// Decimal bits per second. Missing measurements are distinct from zero.
     pub download_bps: Option<u64>,
+    pub download_bytes: u64,
     pub upload_bps: Option<u64>,
     pub latency_ms: Option<u32>,
     pub error: Option<Issue>,
@@ -41,15 +44,22 @@ pub(super) fn speed(bps: Option<u64>, l: Lang) -> String {
     )
 }
 
+fn is_short_sample(sample: &Sample) -> bool {
+    sample.download_bps.is_some()
+        && sample.download_bytes > 0
+        && sample.download_bytes <= SHORT_SAMPLE_BYTES
+}
+
 fn fraction(value: Option<u64>, peer: Option<u64>) -> f32 {
     let v = value.unwrap_or_default();
     v as f32 / v.max(peer.unwrap_or_default()).max(1) as f32
 }
 
-fn summary(direct: &Sample, vpn: &Sample, l: Lang) -> String {
+pub(super) fn summary(direct: &Sample, vpn: &Sample, l: Lang) -> String {
     let mut parts = Vec::new();
     if let (Some(base), Some(rate)) = (direct.download_bps, vpn.download_bps)
         && base > 0
+        && is_short_sample(direct) == is_short_sample(vpn)
     {
         parts.push(format!(
             "{:.0}% {}",
@@ -67,9 +77,46 @@ fn summary(direct: &Sample, vpn: &Sample, l: Lang) -> String {
     parts.join(" · ")
 }
 
+pub(super) fn sample_error_text(sample: &Sample, error: Issue, l: Lang) -> String {
+    let mut missing = Vec::new();
+    if sample.download_bps.is_none() {
+        missing.push(l.t("Скачивание", "Download"));
+    }
+    if sample.upload_bps.is_none() {
+        missing.push(l.t("Отдача", "Upload"));
+    }
+    if sample.latency_ms.is_none() {
+        missing.push(l.t("Пинг", "Ping"));
+    }
+    if error == Issue::OperationTimeout {
+        return match missing.as_slice() {
+            [metric] => format!(
+                "{metric} · {}",
+                l.t(
+                    "Сервер измерения не ответил вовремя.",
+                    "The test server did not respond in time.",
+                )
+            ),
+            _ => l
+                .t(
+                    "Не удалось завершить измерение вовремя.",
+                    "Could not finish measurement in time.",
+                )
+                .to_owned(),
+        };
+    }
+    if missing.is_empty() {
+        l.error(error).to_owned()
+    } else {
+        format!("{} · {}", missing.join(", "), l.error(error))
+    }
+}
+
 fn metrics(ui: &mut Ui, l: Lang, sample: &Sample, peer: &Sample, color: Color32) {
     let p = Palette::get(ui);
+    let rt = ThemeRuntime::get(ui.ctx());
     let ping = sample.latency_ms.map(u64::from);
+    let short_download = is_short_sample(sample);
     for (i, (label, value, other)) in [
         (
             l.t("Скачивание", "Download"),
@@ -87,11 +134,18 @@ fn metrics(ui: &mut Ui, l: Lang, sample: &Sample, peer: &Sample, color: Color32)
         } else {
             speed(value, l)
         };
-        ui.add_space(6.);
-        c::caption(ui, label);
+        ui.add_space(12.);
+        if i == 0 && short_download {
+            ui.horizontal_wrapped(|ui| {
+                c::caption(ui, label);
+                c::caption(ui, format!("· {}", l.t("Короткий замер", "Short sample")));
+            });
+        } else {
+            c::caption(ui, label);
+        }
         ui.label(
             RichText::new(text)
-                .font(medium(19.))
+                .font(medium(19. * rt.scale))
                 .color(if value.is_some() { p.text } else { p.subtle }),
         );
         let fill = ui.ctx().animate_value_with_time(
@@ -108,32 +162,17 @@ fn metrics(ui: &mut Ui, l: Lang, sample: &Sample, peer: &Sample, color: Color32)
         }
     }
     if let Some(error) = sample.error {
-        let mut missing = Vec::new();
-        if sample.download_bps.is_none() {
-            missing.push(l.t("Скачивание", "Download"));
-        }
-        if sample.upload_bps.is_none() {
-            missing.push(l.t("Отдача", "Upload"));
-        }
-        if sample.latency_ms.is_none() {
-            missing.push(l.t("Пинг", "Ping"));
-        }
-        ui.add_space(6.);
+        ui.add_space(10.);
         egui::Frame::new()
             .fill(p.error.linear_multiply(0.10))
             .stroke(Stroke::new(1_f32, p.error.linear_multiply(0.35)))
             .corner_radius(6)
-            .inner_margin(egui::Margin::symmetric(8, 6))
+            .inner_margin(egui::Margin::symmetric(10, 8))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                let text = if missing.is_empty() {
-                    l.error(error).to_owned()
-                } else {
-                    format!("{} · {}", missing.join(", "), l.error(error))
-                };
                 ui.label(
-                    RichText::new(text)
-                        .size(ThemeRuntime::get(ui.ctx()).caption_size - 0.5)
+                    RichText::new(sample_error_text(sample, error, l))
+                        .size(rt.caption_size)
                         .color(p.error),
                 );
             });
@@ -172,6 +211,7 @@ impl Comparison {
     ) -> Option<Intent> {
         let p = Palette::get(ui);
         let rt = ThemeRuntime::get(ui.ctx());
+        let two_cols_min = (520. * rt.scale.max(1.)).max(520.);
         let cards = |index: usize, ui: &mut Ui| {
             let direct = index == 0;
             let (sample, peer, color, title) = if direct {
@@ -185,7 +225,8 @@ impl Comparison {
                 (&self.vpn, &self.direct, p.tint, l.t("С VPN", "With VPN"))
             };
             ui.push_id(index, |ui| {
-                c::surface(ui, |ui| {
+                c::surface_with_margin(ui, Margin::same(16), |ui| {
+                    ui.spacing_mut().item_spacing = vec2(rt.item_gap[0], rt.item_gap[1]);
                     ui.label(
                         RichText::new(title)
                             .color(color)
@@ -204,7 +245,7 @@ impl Comparison {
                         |ui| {
                             if direct {
                                 c::line(ui, rt.control, |ui| {
-                                    c::glyph(ui, icon::DESKTOP, 18., p.subtle);
+                                    c::glyph(ui, Icon::Proxy, 18., p.subtle);
                                     c::caption(ui, l.t("Напрямую", "Direct connection"));
                                 });
                             } else {
@@ -216,27 +257,31 @@ impl Comparison {
                 })
             });
         };
-        if ui.available_width() >= 520. {
-            ui.columns(2, |cols| {
-                for (index, col) in cols.iter_mut().enumerate() {
-                    cards(index, col);
-                }
+        if ui.available_width() >= two_cols_min {
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.x = 20.;
+                ui.columns(2, |cols| {
+                    for (index, col) in cols.iter_mut().enumerate() {
+                        cards(index, col);
+                    }
+                });
             });
         } else {
             cards(0, ui);
-            ui.add_space(6.);
+            ui.add_space(12.);
             cards(1, ui);
         }
-        ui.add_space(8.);
+        ui.add_space(16.);
         let badge = summary(&self.direct, &self.vpn, l);
         if !badge.is_empty() {
             egui::Frame::new()
                 .fill(p.selected)
                 .corner_radius(8)
-                .inner_margin(8)
+                .inner_margin(Margin::symmetric(10, 7))
                 .show(ui, |ui| {
                     ui.label(RichText::new(badge).color(p.tint).strong());
                 });
+            ui.add_space(12.);
         }
         if let Some(phase) = self.running {
             let cancel = ui
@@ -246,7 +291,7 @@ impl Comparison {
                         Phase::Direct => l.t("Измерение без VPN…", "Testing without VPN…"),
                         Phase::Vpn => l.t("Измерение через VPN…", "Testing through VPN…"),
                     });
-                    c::plain(ui, l.cancel(), "").clicked()
+                    c::plain(ui, l.cancel(), None).clicked()
                 })
                 .inner;
             return cancel.then_some(Intent::Cancel);
@@ -267,9 +312,14 @@ impl Comparison {
         if let Err(message) = &url {
             ui.colored_label(p.error, *message);
         }
+        ui.add_space(8.);
         if ui
             .add_enabled_ui(can_rerun && url.is_ok(), |ui| {
-                c::primary(ui, l.t("Запустить заново", "Run again"), icon::PULSE)
+                c::primary(
+                    ui,
+                    l.t("Запустить заново", "Run again"),
+                    Some(Icon::SpeedGauge),
+                )
             })
             .inner
             .clicked()
@@ -284,9 +334,10 @@ impl From<&dto::SpeedSample> for Sample {
     fn from(sample: &dto::SpeedSample) -> Self {
         Self {
             download_bps: sample.download_bps,
+            download_bytes: sample.download_bytes,
             upload_bps: sample.upload_bps,
             latency_ms: sample.latency_ms,
-            error: sample.error.map(Into::into),
+            error: sample.error.map(Issue::from_operation),
         }
     }
 }
@@ -341,12 +392,13 @@ impl App {
 
     pub(super) fn speedtest_card(&mut self, ui: &mut Ui) {
         let l = self.prefs.lang;
+        let outer_pad = if ui.available_height() < 577. { 16 } else { 20 };
         let id = self
             .store
             .speed
             .profile_id
             .or_else(|| self.store.link.current());
-        let (dismiss, intent) = c::surface(ui, |ui| {
+        let (dismiss, intent) = c::surface_with_margin(ui, Margin::same(outer_pad), |ui| {
             let header = ui.scope(|ui| dialog_header(ui, l, l.t("Спидтест", "Speed test")));
             if self.speed_ui.scroll_requested {
                 header.response.scroll_to_me(Some(egui::Align::TOP));
@@ -355,13 +407,14 @@ impl App {
             if header.inner {
                 return (true, None);
             }
+            ui.add_space(12.);
             let Some(id) = id else {
                 c::secondary(ui, l.t("Профиль не выбран", "No profile selected"));
                 return (false, None);
             };
             let Some(profile) = self.store.profile(id) else {
                 c::secondary(ui, l.t("Профиль удалён", "Profile deleted"));
-                if self.store.speed.running && c::plain(ui, l.cancel(), "").clicked() {
+                if self.store.speed.running && c::plain(ui, l.cancel(), None).clicked() {
                     return (false, Some((id, Intent::Cancel)));
                 }
                 return (false, None);
@@ -443,6 +496,7 @@ mod tests {
             Phase::Direct,
             Sample {
                 download_bps: Some(100),
+                download_bytes: 2_000_000,
                 latency_ms: Some(9),
                 ..Default::default()
             },
@@ -452,8 +506,9 @@ mod tests {
             Phase::Vpn,
             Sample {
                 download_bps: Some(78),
+                download_bytes: 2_000_000,
                 latency_ms: Some(41),
-                error: Some(Issue::Timeout),
+                error: Some(Issue::OperationTimeout),
                 ..Default::default()
             },
         );

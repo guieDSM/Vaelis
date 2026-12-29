@@ -2,6 +2,18 @@
 
 All notable changes to **Vaelis** are documented in this file.
 
+## [0.3.6] — 2026-12-29
+
+### Added
+- **Bespoke Vaelis Vector Icon System:** replaced all bundled `egui-phosphor` font glyphs across the desktop client, tray popup, and category badges with original pixel-aligned vector pictograms in `design/icons.rs`, and removed `egui-phosphor` and `icon_font()`.
+- **Configurable Default Group Ping (`TCP` / `URL`):** restored `TCP` as the default one-click subscription Ping method and added an immediately persisted **Default ping method** toggle under **Settings → General**, plus a `TCP`/`URL` mode pill alongside the advanced `…` dialog.
+- **Persistent Window Geometry:** saved and restored normal window dimensions and maximized state (`window` in `ui.json`), ignoring hidden/minimized/popup viewports and clamping restored sizes cleanly to active displays.
+- **Redesigned Chrome Route Capture Extension & Version-Aware Onboarding:** restyled the popup in the Obsidian palette with full RU/EN localization, PNG icons, structured errors, native extension bundle discovery (`tools/chrome-route-capture`) inside portable/installer/Linux archives, multi-browser URL selector (`Chrome`, `Edge`, `Brave`, `Yandex`), and version-aware collapsible instructions (`extension_setup_version`) that remain reopenable indefinitely and auto-complete on setup confirmation or first captured domain response.
+
+### Changed & Fixed
+- **Direct Speedtest Download Reliability & Error Clarity:** diversified built-in download to `proof.ovh.net` (`5 s` primary) with an automatic Hetzner (`fsn1-speed.hetzner.com`, `Range: bytes=0-1048575`) fallback inside a deterministic supervising budget, capped per-request connection time at `3 s`, surfaced short-sample indicators (`Короткий замер` / `Short sample`) when <= `1 MiB` and suppressed mismatched direct-to-VPN percentages, separated remote operation timeouts (`Issue::OperationTimeout`) from core IPC timeouts, and suppressed the generic `"Готово"` completion toast after `SpeedCompare`.
+- **Home Redesign & Optical Header Alignment:** separated the Hero status header using measured glyph `mesh_bounds` optical centering with an inline tabular session timer and a larger `hero_action` Connect/Disconnect button, redesigned the Server/Plan and Mode cards with generous spacing (`HomeMetrics`), a non-clickable latency badge, enlarged server title typography, narrow-width status reflow, and CI clippy cleanups.
+
 ## [0.3.5] — 2026-12-28
 
 ### Fixed

@@ -1,7 +1,10 @@
 //! The core owns key generation, HOTP counters, TOTP time and protection at
 //! rest. Never request a fresh code in response to a repaint.
 use super::*;
-use crate::core_client::dto::{OtpAlgorithm, OtpKind, Secret};
+use crate::{
+    core_client::dto::{OtpAlgorithm, OtpKind, Secret},
+    design::icons::Icon,
+};
 
 pub(super) fn import(data: Secret) -> Op {
     let raw = data.0.trim();
@@ -109,10 +112,10 @@ impl App {
             return true;
         }
         c::line(ui, 34., |ui| {
-            if c::plain(ui, l.add(), icon::PLUS).clicked() {
+            if c::plain(ui, l.add(), Some(Icon::Plus)).clicked() {
                 self.show(Dialog::OtpNew(Box::default()));
             }
-            if c::plain(ui, l.t("Импорт", "Import"), icon::QR_CODE).clicked() {
+            if c::plain(ui, l.t("Импорт", "Import"), Some(Icon::Qr)).clicked() {
                 self.show(Dialog::OtpNew(Box::new(NewOtp {
                     from_link: true,
                     ..Default::default()
@@ -120,7 +123,7 @@ impl App {
             }
             if !entries.is_empty() {
                 c::trailing(ui, |ui| {
-                    if c::plain(ui, l.export(), icon::SHARE_FAT).clicked() {
+                    if c::plain(ui, l.export(), Some(Icon::Share)).clicked() {
                         self.show(Dialog::ChooseKeys(entries.to_vec(), BTreeSet::new()));
                     }
                 });
@@ -144,7 +147,7 @@ impl App {
         if entries.is_empty() {
             c::empty(
                 ui,
-                icon::KEY,
+                Icon::Key,
                 l.t("Ключей нет", "No keys"),
                 l.t(
                     "Добавьте запись TOTP или HOTP.",
@@ -176,8 +179,7 @@ impl App {
                                 };
                                 c::pair(ui, rect, &entry.name, &detail, false);
                                 c::trailing(ui, |ui| {
-                                    let more =
-                                        c::tool(ui, icon::DOTS_THREE, l.t("Действия", "Actions"));
+                                    let more = c::tool(ui, Icon::More, l.t("Действия", "Actions"));
                                     egui::Popup::menu(&more).show(|ui| {
                                         if ui.button(l.export()).clicked() {
                                             self.export_otp(vec![id]);
@@ -269,7 +271,7 @@ impl App {
                 ),
             );
             ui.add_space(8.);
-            if c::primary(ui, l.t("Копировать код", "Copy code"), icon::COPY).clicked()
+            if c::primary(ui, l.t("Копировать код", "Copy code"), Some(Icon::Copy)).clicked()
             {
                 self.copy(&code.value.0, true);
             }
@@ -305,7 +307,7 @@ impl App {
             if c::plain(
                 ui,
                 l.t("Файл или QR-код", "File or QR image"),
-                icon::QR_CODE,
+                Some(Icon::Qr),
             )
             .clicked()
             {
@@ -330,7 +332,12 @@ impl App {
                 !form.reveal,
             );
             ui.add_enabled_ui(!entry.secret.0.trim().is_empty(), |ui| {
-                if c::plain(ui, l.t("Копировать секрет", "Copy secret"), icon::COPY).clicked()
+                if c::plain(
+                    ui,
+                    l.t("Копировать секрет", "Copy secret"),
+                    Some(Icon::Copy),
+                )
+                .clicked()
                 {
                     self.copy(entry.secret.0.trim(), true);
                 }
@@ -427,7 +434,7 @@ impl App {
                     .selectable(false),
                 );
                 c::trailing(ui, |ui| {
-                    if c::tool(ui, icon::COPY, l.t("Скопировать", "Copy")).clicked() {
+                    if c::tool(ui, Icon::Copy, l.t("Скопировать", "Copy")).clicked() {
                         self.copy(value, true);
                     }
                 });

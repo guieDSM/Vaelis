@@ -308,12 +308,13 @@ fn millis(start: Instant) -> u32 {
 }
 
 pub const SPEED_DOWNLOAD: &str = "https://proof.ovh.net/files/10Mb.dat";
-pub const SPEED_DOWNLOAD_FALLBACK: &str = "https://proof.ovh.net/files/10Mb.dat";
+pub const SPEED_DOWNLOAD_FALLBACK: &str = "https://fsn1-speed.hetzner.com/100MB.bin";
 pub const SPEED_UPLOAD: &str = "https://speed.cloudflare.com/__up";
 pub const SPEED_LATENCY: &str = "https://www.gstatic.com/generate_204";
 
 const DOWNLOAD_LIMIT: u64 = 32 * 1024 * 1024;
 const DOWNLOAD_FALLBACK_LIMIT: u64 = 1024 * 1024;
+const MIN_SAMPLE_BYTES: u64 = 64 * 1024;
 const UPLOAD_BYTES: usize = 4 * 1024 * 1024;
 const UPLOAD_FALLBACK_BYTES: usize = 1024 * 1024;
 const EXIT_IP_LIMIT: usize = 16 * 1024;
@@ -344,13 +345,16 @@ fn map_read_error(err: std::io::Error) -> Error {
 }
 
 fn should_retry_download_status(status: u16) -> bool {
-    !matches!(status, 401 | 403 | 407 | 429) && !(200..300).contains(&status)
+    matches!(status, 408 | 500 | 502..=504)
 }
 
 fn is_retryable_ureq(err: &ureq::Error) -> bool {
-    !matches!(
+    matches!(
         err,
-        ureq::Error::Tls(_) | ureq::Error::NativeTls(_) | ureq::Error::InvalidProxyUrl
+        ureq::Error::Timeout(_)
+            | ureq::Error::Io(_)
+            | ureq::Error::HostNotFound
+            | ureq::Error::ConnectionFailed
     )
 }
 
@@ -547,6 +551,8 @@ fn measure(
         ..TestResult::default()
     };
     let (default_download_limit, _) = transfer_budget(kind);
+    let builtin_download =
+        kind == TestKind::Download && (url == SPEED_DOWNLOAD || download_limit_override.is_some());
     let download_limit = download_limit_override.map_or(default_download_limit, |cap| {
         cap.min(default_download_limit)
     });
@@ -563,22 +569,23 @@ fn measure(
         result.bytes.up = payload.len() as u64;
         response
     } else {
-        agent
-            .get(url)
-            .config()
-            .timeout_global(Some(timeout))
-            .build()
-            .header("Accept-Encoding", "identity")
-            .call()
-            .map_err(|e| {
-                let retryable = kind == TestKind::Download && is_retryable_ureq(&e);
-                let mapped = map_error(e);
-                if retryable {
-                    TransferIssue::RetryableDownload(mapped)
-                } else {
-                    TransferIssue::Error(mapped)
-                }
-            })?
+        let mut config = agent.get(url).config().timeout_global(Some(timeout));
+        if builtin_download {
+            config = config.timeout_connect(Some(timeout.min(Duration::from_secs(3))));
+        }
+        let mut request = config.build().header("Accept-Encoding", "identity");
+        if download_limit_override.is_some() {
+            request = request.header("Range", format!("bytes=0-{}", download_limit - 1));
+        }
+        request.call().map_err(|e| {
+            let retryable = kind == TestKind::Download && is_retryable_ureq(&e);
+            let mapped = map_error(e);
+            if retryable {
+                TransferIssue::RetryableDownload(mapped)
+            } else {
+                TransferIssue::Error(mapped)
+            }
+        })?
     };
     let status = response.status().as_u16();
     let challenged = response.headers().get("cf-mitigated").is_some();
@@ -611,19 +618,20 @@ fn measure(
             result.country = country;
         }
         TestKind::Download => {
+            // Headers and TLS consume the same deadline. Time only the body for throughput.
+            let max_duration = timeout
+                .saturating_sub(start.elapsed())
+                .min(Duration::from_secs(7));
             start = Instant::now();
-            // Keep explicit reader limit well above 16 MiB and cap active
-            // sampling to 7 s so slow links still produce valid throughput.
             let mut body = response.into_body();
             let mut stream = body.with_config().limit(download_limit).reader();
             let mut buf = [0; 16384];
-            let max_duration = Duration::from_secs(7);
             loop {
                 if cancel.load(Ordering::Relaxed) {
                     return Err(TransferIssue::Error(Error::Cancelled));
                 }
                 if result.bytes.down >= download_limit
-                    || (result.bytes.down >= 64 * 1024 && start.elapsed() >= max_duration)
+                    || (result.bytes.down >= MIN_SAMPLE_BYTES && start.elapsed() >= max_duration)
                 {
                     break;
                 }
@@ -633,7 +641,7 @@ fn measure(
                         let remaining_cap = download_limit.saturating_sub(result.bytes.down);
                         result.bytes.down += (n as u64).min(remaining_cap);
                     }
-                    Err(_) if result.bytes.down >= 64 * 1024 => break,
+                    Err(_) if result.bytes.down >= MIN_SAMPLE_BYTES => break,
                     Err(err) => {
                         let mapped = map_read_error(err);
                         return Err(if mapped == Error::Cancelled {
@@ -644,7 +652,8 @@ fn measure(
                     }
                 }
             }
-            if result.bytes.down == 0 {
+            if result.bytes.down == 0 || (builtin_download && result.bytes.down < MIN_SAMPLE_BYTES)
+            {
                 return Err(TransferIssue::RetryableDownload(Error::Network));
             }
         }
@@ -761,13 +770,25 @@ mod tests {
         use std::io::{BufRead, BufReader, Write};
         for (response, expect_retry) in [
             ("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", true),
+            (
+                "HTTP/1.1 302 Found\r\nLocation: /other\r\nContent-Length: 0\r\n\r\n",
+                false,
+            ),
+            (
+                "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n",
+                false,
+            ),
             ("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n", false),
+            (
+                "HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n",
+                false,
+            ),
             (
                 "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n",
                 false,
             ),
             (
-                "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n",
+                "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nContent-Length: 0\r\n\r\n",
                 true,
             ),
         ] {
@@ -806,12 +827,13 @@ mod tests {
         assert_eq!(map_read_error(wrapped), Error::Timeout);
         let native = std::io::Error::from(std::io::ErrorKind::TimedOut);
         assert_eq!(map_read_error(native), Error::Timeout);
+        assert!(!is_retryable_ureq(&ureq::Error::Tls("invalid certificate")));
     }
 
     #[test]
-    fn rejects_challenge_and_html_and_caps_fallback_download_and_accepts_204() {
+    fn rejects_challenge_and_html_and_accepts_204() {
         use std::io::{BufRead, BufReader, Write};
-        let serve_once = |response: &'static str, body: Vec<u8>| {
+        let serve_once = |response: &'static str| {
             let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
             let url = format!("http://{}/", listener.local_addr().unwrap());
             let handle = std::thread::spawn(move || {
@@ -822,19 +844,13 @@ mod tests {
                     assert_ne!(reader.read_line(&mut line).unwrap(), 0);
                 }
                 let _ = socket.write_all(response.as_bytes());
-                if !body.is_empty() {
-                    let _ = socket.write_all(&body);
-                }
             });
             (url, handle)
         };
         let agent = config(Duration::from_secs(4)).build().new_agent();
         let cancel = AtomicBool::new(false);
 
-        let (url, h) = serve_once(
-            "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n",
-            vec![],
-        );
+        let (url, h) = serve_once("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n");
         let res = measure(
             &agent,
             1,
@@ -851,10 +867,11 @@ mod tests {
 
         for resp in [
             "HTTP/1.1 200 OK\r\nCf-Mitigated: challenge\r\nContent-Length: 5\r\n\r\nhello",
+            "HTTP/1.1 502 Bad Gateway\r\nCf-Mitigated: challenge\r\nContent-Length: 0\r\n\r\n",
             "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 10\r\n\r\n<html>hi!</html>",
             "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 10\r\n\r\n<html>no!</html>",
         ] {
-            let (url, h) = serve_once(resp, vec![]);
+            let (url, h) = serve_once(resp);
             let err = measure(
                 &agent,
                 1,
@@ -869,24 +886,68 @@ mod tests {
             h.join().unwrap();
             assert_eq!(err, TransferIssue::Error(Error::Network), "{resp}");
         }
+    }
 
-        let (url, h) = serve_once(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 2097152\r\n\r\n",
-            vec![0u8; 2 * 1024 * 1024],
+    #[test]
+    fn hetzner_range_and_reader_cap_survive_ignored_range_and_stalled_body() {
+        use std::io::{BufRead, BufReader, Write};
+        assert_eq!(
+            SPEED_DOWNLOAD_FALLBACK,
+            "https://fsn1-speed.hetzner.com/100MB.bin"
         );
-        let res = measure(
-            &agent,
-            1,
-            TestKind::Download,
-            &url,
-            0,
-            Some(DOWNLOAD_FALLBACK_LIMIT),
-            Duration::from_secs(6),
-            &cancel,
-        )
-        .unwrap();
-        h.join().unwrap();
-        assert_eq!(res.bytes.down, DOWNLOAD_FALLBACK_LIMIT);
+        for (sent, stall) in [
+            (2 * DOWNLOAD_FALLBACK_LIMIT, false),
+            (MIN_SAMPLE_BYTES, true),
+            (32, false),
+        ] {
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let url = format!("http://{}/100MB.bin", listener.local_addr().unwrap());
+            let (release, wait) = std::sync::mpsc::channel::<()>();
+            let server = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(&socket);
+                let mut request = String::new();
+                while !request.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut request).unwrap(), 0);
+                }
+                let request = request.to_ascii_lowercase();
+                assert!(request.contains("\r\nrange: bytes=0-1048575\r\n"));
+                assert!(request.contains("\r\naccept-encoding: identity\r\n"));
+                let length = if stall { sent + 1 } else { sent };
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {length}\r\n\r\n").unwrap();
+                let _ = socket.write_all(&vec![1; sent as usize]);
+                if stall {
+                    let _ = wait.recv_timeout(Duration::from_secs(4));
+                }
+            });
+            let timeout = if stall {
+                Duration::from_millis(500)
+            } else {
+                Duration::from_secs(4)
+            };
+            let result = measure(
+                &config(timeout).build().new_agent(),
+                1,
+                TestKind::Download,
+                &url,
+                0,
+                Some(DOWNLOAD_FALLBACK_LIMIT),
+                timeout,
+                &AtomicBool::new(false),
+            );
+            drop(release);
+            server.join().unwrap();
+            if sent < MIN_SAMPLE_BYTES {
+                assert_eq!(
+                    result,
+                    Err(TransferIssue::RetryableDownload(Error::Network))
+                );
+            } else {
+                let result = result.unwrap();
+                assert_eq!(result.bytes.down, sent.min(DOWNLOAD_FALLBACK_LIMIT));
+                assert!(result.elapsed_ms > 0);
+            }
+        }
     }
 
     #[test]

@@ -150,7 +150,7 @@ impl App {
                 );
             }
             if routes.is_empty() {
-                return c::plain(ui, l.close(), "").clicked();
+                return c::plain(ui, l.close(), None).clicked();
             }
         }
         match &mut form.preview {
@@ -171,14 +171,24 @@ impl App {
                     c::secondary(ui, l.bytes(form.data.0.len() as u64));
                 }
                 c::line(ui, 32., |ui| {
-                    if c::plain(ui, l.t("Из буфера", "Paste"), icon::CLIPBOARD_TEXT).clicked()
+                    if c::plain(
+                        ui,
+                        l.t("Из буфера", "Paste"),
+                        Some(crate::design::icons::Icon::Clipboard),
+                    )
+                    .clicked()
                     {
                         match self.clipboard.read() {
                             Ok(text) => form.data = text,
                             Err(e) => self.dialog_issue = Some(e),
                         }
                     }
-                    if c::plain(ui, l.t("Открыть файл", "Open file"), icon::FOLDER_OPEN).clicked()
+                    if c::plain(
+                        ui,
+                        l.t("Открыть файл", "Open file"),
+                        Some(crate::design::icons::Icon::FolderOpen),
+                    )
+                    .clicked()
                     {
                         self.file(ui.ctx(), FileJob::Read(None, Destination::Route));
                     }

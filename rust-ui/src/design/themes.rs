@@ -928,6 +928,10 @@ pub fn contrast(a: Color32, b: Color32) -> f64 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
+pub(crate) fn high_contrast_palette(p: &Palette) -> bool {
+    contrast(p.subtle, p.panel) >= 7.0 && contrast(p.outline, p.panel) >= 4.5
+}
+
 pub fn best_on_color(bg: Color32) -> Color32 {
     let white = rgb(0xfefeff);
     let dark = rgb(0x0d1117);

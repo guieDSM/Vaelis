@@ -1,7 +1,7 @@
 //! Presentation preferences apply immediately. Engine preferences form one
 //! checked snapshot across tabs and are never applied while typing.
 use super::*;
-use crate::model::Settings;
+use crate::{design::icons::Icon, model::Settings, preferences::PingMode};
 mod answers;
 mod appearance;
 mod tls;
@@ -193,7 +193,7 @@ impl App {
                     ui.add_enabled_ui(
                         self.store.link.ready() && !conflict && self.store.ready_settings,
                         |ui| {
-                            if c::primary(ui, l.save(), "").clicked() {
+                            if c::primary(ui, l.save(), None).clicked() {
                                 self.save_settings();
                             }
                         },
@@ -328,7 +328,7 @@ impl App {
                                             c::line(ui, 36., |ui| {
                                                 c::glyph(
                                                     ui,
-                                                    icon::SHIELD_CHECK,
+                                                    Icon::ShieldCheck,
                                                     18.,
                                                     Palette::get(ui).warning,
                                                 );
@@ -343,7 +343,7 @@ impl App {
                                                             "Перезапустить от админа",
                                                             "Relaunch as admin",
                                                         ),
-                                                        "",
+                                                        None,
                                                     )
                                                     .clicked()
                                                     {
@@ -414,11 +414,11 @@ impl App {
 
     fn general(&mut self, ui: &mut Ui) {
         let l = self.prefs.lang;
-        let prefs = &mut self.prefs;
-        let old_auto_connect = prefs.auto_connect_on_start;
+        let old_auto_connect = self.prefs.auto_connect_on_start;
+        let old_ping_mode = self.prefs.ping_mode;
         header(ui, l.t("Оформление", "Appearance"));
         let open_appearance = c::surface(ui, |ui| {
-            let mut mode = prefs.theme;
+            let mut mode = self.prefs.theme;
             options(
                 ui,
                 l.t("Тема", "Theme"),
@@ -429,27 +429,27 @@ impl App {
                     (Appearance::Dark, l.t("Тёмная", "Dark")),
                 ],
             );
-            if mode != prefs.theme {
-                prefs.theme = mode;
-                prefs.theme_preset = mode.preset_id().into();
+            if mode != self.prefs.theme {
+                self.prefs.theme = mode;
+                self.prefs.theme_preset = mode.preset_id().into();
             }
             c::rule(ui);
             options(
                 ui,
                 l.t("Язык", "Language"),
-                &mut prefs.lang,
+                &mut self.prefs.lang,
                 &[(Lang::Ru, "Русский"), (Lang::En, "English")],
             );
             c::rule(ui);
             c::switch_line(
                 ui,
                 l.t("Уменьшить движение", "Reduce motion"),
-                &mut prefs.reduce_motion,
+                &mut self.prefs.reduce_motion,
             );
             c::rule(ui);
             c::action_row(
                 ui,
-                icon::PAINT_BRUSH,
+                Icon::Brush,
                 l.t(
                     "Все 14 тем, акценты и редактор",
                     "All 14 themes, accents & editor",
@@ -463,14 +463,15 @@ impl App {
         }
         header(ui, l.t("Окно и клавиатура", "Window and keyboard"));
         let shortcuts = c::surface(ui, |ui| {
-            ui.add_enabled_ui(self.shell.available(), |ui| {
+            let shell_available = self.shell.available();
+            ui.add_enabled_ui(shell_available, |ui| {
                 c::switch_line(
                     ui,
                     l.t("При закрытии сворачивать в трей", "Close window to tray"),
-                    &mut prefs.close_to_tray,
+                    &mut self.prefs.close_to_tray,
                 );
             });
-            if !self.shell.available() {
+            if !shell_available {
                 c::caption(
                     ui,
                     l.t(
@@ -480,22 +481,22 @@ impl App {
                 );
             }
             c::rule(ui);
-            let before_remember = prefs.remember_selection;
+            let before_remember = self.prefs.remember_selection;
             c::switch_line(
                 ui,
                 l.t(
                     "Запоминать сервер, маршрут и режимы подключения",
                     "Remember server, route, and connection modes",
                 ),
-                &mut prefs.remember_selection,
+                &mut self.prefs.remember_selection,
             );
-            if prefs.remember_selection != before_remember && !prefs.remember_selection {
-                prefs.auto_connect_on_start = false;
-                prefs.selected = None;
-                prefs.route = None;
-                prefs.tun = false;
-                prefs.system_proxy = false;
-                prefs.system_dns = false;
+            if self.prefs.remember_selection != before_remember && !self.prefs.remember_selection {
+                self.prefs.auto_connect_on_start = false;
+                self.prefs.selected = None;
+                self.prefs.route = None;
+                self.prefs.tun = false;
+                self.prefs.system_proxy = false;
+                self.prefs.system_dns = false;
             }
             if cfg!(windows) {
                 c::rule(ui);
@@ -505,48 +506,48 @@ impl App {
                         "Запрашивать права администратора при запуске (для TUN)",
                         "Request administrator access on startup (for TUN)",
                     ),
-                    &mut prefs.prefer_admin,
+                    &mut self.prefs.prefer_admin,
                 );
                 c::caption(
-            ui,
-            l.t(
-                "Запрос UAC показывается до открытия окна. Без прав администратора доступен режим «Прокси», а TUN отключён.",
-                "Prompts UAC before the window opens. Without admin access, Proxy mode works while TUN stays disabled.",
-            ),
-        );
+                    ui,
+                    l.t(
+                        "Запрос UAC показывается до открытия окна. Без прав администратора доступен режим «Прокси», а TUN отключён.",
+                        "Prompts UAC before the window opens. Without admin access, Proxy mode works while TUN stays disabled.",
+                    ),
+                );
             }
             c::rule(ui);
-            ui.add_enabled_ui(prefs.remember_selection, |ui| {
+            ui.add_enabled_ui(self.prefs.remember_selection, |ui| {
                 c::switch_line(
                     ui,
                     l.t(
                         "Автоматически подключаться к последнему серверу при запуске",
                         "Auto-connect last server on startup",
                     ),
-                    &mut prefs.auto_connect_on_start,
+                    &mut self.prefs.auto_connect_on_start,
                 );
             });
-            if !prefs.remember_selection {
-                prefs.auto_connect_on_start = false;
-                prefs.selected = None;
-                prefs.route = None;
+            if !self.prefs.remember_selection {
+                self.prefs.auto_connect_on_start = false;
+                self.prefs.selected = None;
+                self.prefs.route = None;
             }
             c::rule(ui);
             ui.add_enabled_ui(cfg!(windows), |ui| {
                 if c::switch_line(
                     ui,
                     l.t("Глобальные сочетания", "Global shortcuts"),
-                    &mut prefs.hotkeys,
-                ) && let Err(issue) = self.shell.keys(prefs.hotkeys)
+                    &mut self.prefs.hotkeys,
+                ) && let Err(issue) = self.shell.keys(self.prefs.hotkeys)
                 {
-                    prefs.hotkeys = false;
+                    self.prefs.hotkeys = false;
                     self.store.issue = Some(issue);
                 }
             });
             c::rule(ui);
             c::action_row(
                 ui,
-                icon::KEYBOARD,
+                Icon::Keyboard,
                 l.t("Сочетания клавиш", "Keyboard shortcuts"),
                 "",
             )
@@ -556,11 +557,29 @@ impl App {
             self.show(Dialog::Shortcuts);
         }
 
+        header(ui, l.t("Проверка серверов", "Server tests"));
+        c::surface(ui, |ui| {
+            options(
+                ui,
+                l.t("Метод пинга по умолчанию", "Default ping method"),
+                &mut self.prefs.ping_mode,
+                &[(PingMode::Tcp, "TCP"), (PingMode::Url, "URL")],
+            );
+            c::caption(
+                ui,
+                l.t(
+                    "TCP измеряет время подключения к серверу. URL проверяет доступность сайта через профиль.",
+                    "TCP measures the connection time to the server. URL tests a website through the profile.",
+                ),
+            );
+        });
+
         header(ui, l.t("Обновления", "Updates"));
         let mut trigger_check = false;
         let mut trigger_download = false;
         let mut open_url: Option<String> = None;
-        let mut persist_prefs = old_auto_connect != self.prefs.auto_connect_on_start;
+        let mut persist_prefs = old_auto_connect != self.prefs.auto_connect_on_start
+            || old_ping_mode != self.prefs.ping_mode;
         c::surface(ui, |ui| {
             let checking = self.update.checking();
             let downloading = self.update.downloading();
@@ -622,7 +641,7 @@ impl App {
                     if c::plain(
                         ui,
                         l.t("Проверить обновления", "Check for updates"),
-                        icon::ARROWS_CLOCKWISE,
+                        Some(Icon::Refresh),
                     )
                     .clicked()
                     {
@@ -641,7 +660,7 @@ impl App {
                             } else {
                                 l.t("Скачать и установить", "Download & install")
                             },
-                            icon::DOWNLOAD_SIMPLE,
+                            Some(Icon::Download),
                         )
                         .clicked()
                         {
@@ -1204,7 +1223,7 @@ impl App {
             ui.add_enabled_ui(self.store.link.ready(), |ui| {
                 if c::action_row(
                     ui,
-                    icon::KEY,
+                    Icon::Key,
                     l.t("Одноразовые пароли", "One-time passwords"),
                     "OTP",
                 )
@@ -1216,7 +1235,7 @@ impl App {
                 ui.add_enabled_ui(!self.backend.demo(), |ui| {
                     if c::action_row(
                         ui,
-                        icon::LOCK_KEY,
+                        Icon::Lock,
                         l.t("Создать пару ключей", "Generate key pair"),
                         "WireGuard",
                     )
@@ -1295,7 +1314,7 @@ impl App {
             c::surface(ui, |ui| {
                 if c::action_row(
                     ui,
-                    icon::ARCHIVE,
+                    Icon::Archive,
                     l.t("Резервные копии", "Backups"),
                     l.t("Создание и восстановление", "Create and restore"),
                 )
@@ -1306,7 +1325,7 @@ impl App {
                 c::rule(ui);
                 if c::action_row(
                     ui,
-                    icon::STACK,
+                    Icon::Profiles,
                     l.t("Наборы правил", "Rule sets"),
                     l.t("Файлы SRS", "SRS files"),
                 )
@@ -1318,7 +1337,7 @@ impl App {
                     c::rule(ui);
                     if c::action_row(
                         ui,
-                        icon::FILES,
+                        Icon::Files,
                         l.t("Архив переноса", "Migration archive"),
                         l.t("Исходные записи", "Original records"),
                     )

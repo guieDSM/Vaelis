@@ -1,18 +1,134 @@
 use super::*;
-use crate::model::Rate;
+use crate::{
+    design::{
+        icons::{self, Icon, IconStyle},
+        themes::{ThemeRuntime, high_contrast_palette},
+    },
+    model::Rate,
+};
+use std::time::Duration;
+
+struct HomeMetrics {
+    compact: bool,
+    hero_h: f32,
+    card_gap: f32,
+    card_padding_x: i8,
+    server_padding_top: i8,
+    server_padding_bottom: i8,
+    heading_row_h: f32,
+    heading_to_identity: f32,
+    identity_to_actions: f32,
+    action_h: f32,
+    action_gap: f32,
+    actions_to_divider: f32,
+    divider_to_route: f32,
+    route_h: f32,
+    mode_padding_y: i8,
+    mode_h: f32,
+    mode_to_exception: f32,
+    exception_h: f32,
+    exception_to_speedtest: f32,
+    speedtest_to_next: f32,
+}
+
+impl HomeMetrics {
+    fn from_viewport(width: f32, height: f32, rt: ThemeRuntime) -> Self {
+        let compact = height < 577. || width < 480.;
+        if compact {
+            Self {
+                compact: true,
+                hero_h: 58_f32.max(46. * rt.scale.max(0.95) + 8.),
+                card_gap: 12.,
+                card_padding_x: 16,
+                server_padding_top: 14,
+                server_padding_bottom: 8,
+                heading_row_h: 18_f32.max(rt.label_size + 4.),
+                heading_to_identity: 4.,
+                identity_to_actions: 10.,
+                action_h: 34_f32.max(rt.control),
+                action_gap: 8.,
+                actions_to_divider: 10.,
+                divider_to_route: 6.,
+                route_h: 36_f32.max(rt.control),
+                mode_padding_y: 6,
+                mode_h: 44_f32.max(rt.control),
+                mode_to_exception: 6.,
+                exception_h: 36_f32.max(rt.control),
+                exception_to_speedtest: 12.,
+                speedtest_to_next: 16.,
+            }
+        } else {
+            Self {
+                compact: false,
+                hero_h: 68_f32.max(46. * rt.scale.max(0.95) + 12.),
+                card_gap: 16.,
+                card_padding_x: 20,
+                server_padding_top: 18,
+                server_padding_bottom: 10,
+                heading_row_h: 20_f32.max(rt.label_size + 4.),
+                heading_to_identity: 6.,
+                identity_to_actions: 14.,
+                action_h: 36_f32.max(rt.control),
+                action_gap: 10.,
+                actions_to_divider: 14.,
+                divider_to_route: 8.,
+                route_h: 40_f32.max(rt.control),
+                mode_padding_y: 8,
+                mode_h: 48_f32.max(rt.control),
+                mode_to_exception: 8.,
+                exception_h: 40_f32.max(rt.control),
+                exception_to_speedtest: 16.,
+                speedtest_to_next: 20.,
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum HeroAction {
+    Reconnect,
+    Recover,
+    Toggle,
+}
+
+fn snap_px(ctx: &Context, value: f32) -> f32 {
+    let ppp = ctx.pixels_per_point().max(1.);
+    (value * ppp).round() / ppp
+}
+
+fn hero_text_origin_y(galley: &egui::Galley, center_y: f32) -> f32 {
+    let ink = galley.mesh_bounds;
+    if ink.is_finite() && ink.height() > 0. {
+        center_y - ink.center().y
+    } else {
+        center_y - galley.size().y * 0.5
+    }
+}
+
+fn block_ink_bounds(galley: &egui::Galley, y_offset: f32) -> Rect {
+    let ink = galley.mesh_bounds;
+    if ink.is_finite() && ink.height() > 0. {
+        ink.translate(vec2(0., y_offset))
+    } else {
+        Rect::from_min_size(pos2(0., y_offset), galley.size())
+    }
+}
 
 impl App {
     pub(super) fn home(&mut self, ui: &mut Ui) {
+        let width = ui.available_width();
         let height = ui.available_height();
         let l = self.prefs.lang;
         let p = Palette::get(ui);
+        let rt = ThemeRuntime::get(ui.ctx());
+        let hc = high_contrast_palette(&p);
+        let metrics = HomeMetrics::from_viewport(width, height, rt);
         let link = &self.store.link;
         let running = link.running();
         let phase = link.phase;
         let recovery = link.runtime.recovery_pending;
         let unavailable = recovery || phase == Phase::Offline;
-        let short = height < 577.;
-        let ready = link.ready() && !link.runtime.recovery_pending;
+        let ready = link.ready() && !recovery;
         let has_profile = link.current().is_some();
         let current = self.store.current();
         let speed_id = current.filter(|p| !self.store.is_archived(p)).map(|p| p.id);
@@ -23,6 +139,7 @@ impl App {
             (
                 profile.label(l),
                 l.latency(profile.latency, profile.unavailable),
+                profile.latency.is_some() && !profile.unavailable,
                 self.store.group(profile.group).map(|g| g.name.clone()),
             )
         });
@@ -37,18 +154,413 @@ impl App {
             .filter(|result| result.error.is_none())
             .and_then(|result| result.exit_ip.as_deref())
             .map(mask_exit);
-        let subtitle = match phase {
+        ScrollArea::vertical()
+            .id_salt("home")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let bottom = ui.cursor().top() + height;
+                self.home_hero(ui, &metrics, hc);
+                ui.add_space(metrics.card_gap);
+                if unavailable {
+                    if let Some(issue) = self.store.issue
+                        && !matches!(issue, Issue::Recovery | Issue::Offline)
+                    {
+                        c::secondary(ui, l.error(issue));
+                        ui.add_space(8.);
+                    }
+                    c::rule(ui);
+                    ui.add_space(8.);
+                    if c::plain(ui, l.t("Открыть журнал", "Open log"), Some(Icon::Log)).clicked()
+                    {
+                        self.activity.tab = activity::Tab::Logs;
+                        self.go(Page::Activity);
+                    }
+                    return;
+                }
+                if !has_profile && phase == Phase::Idle && self.store.catalog_version > 0 {
+                    self.first_profile(ui);
+                    return;
+                }
+                ui.add_enabled_ui(ready, |ui| {
+                    c::surface_with_margin(
+                        ui,
+                        Margin {
+                            left: metrics.card_padding_x,
+                            right: metrics.card_padding_x,
+                            top: metrics.server_padding_top,
+                            bottom: metrics.server_padding_bottom,
+                        },
+                        |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.;
+                            let heading = if phase == Phase::Online {
+                                l.t("Подключён", "Connected")
+                            } else {
+                                l.t("План", "Plan")
+                            };
+                            c::line(ui, metrics.heading_row_h, |ui| {
+                                ui.label(
+                                    RichText::new(heading)
+                                        .font(medium(rt.label_size))
+                                        .color(p.subtle),
+                                );
+                                if let Some((_, latency, has_ping, _)) = &server {
+                                    c::trailing(ui, |ui| {
+                                        let fg = if *has_ping { p.text } else { p.subtle };
+                                        let frame_resp = Frame::new()
+                                            .fill(p.field)
+                                            .stroke(Stroke::new(1_f32, p.line))
+                                            .corner_radius(8)
+                                            .inner_margin(Margin::symmetric(10, 3))
+                                            .show(ui, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 5.;
+                                                    c::glyph(ui, Icon::Latency, 13., fg);
+                                                    ui.label(
+                                                        RichText::new(latency)
+                                                            .font(medium(rt.caption_size))
+                                                            .color(fg),
+                                                    );
+                                                });
+                                            })
+                                            .response;
+                                        frame_resp.widget_info(|| {
+                                            egui::WidgetInfo::labeled(
+                                                egui::WidgetType::Label,
+                                                ui.is_enabled(),
+                                                format!(
+                                                    "{}: {latency}",
+                                                    l.t("Задержка", "Latency")
+                                                ),
+                                            )
+                                        });
+                                    });
+                                }
+                            });
+                            if let Some((label, _, _, group)) = &server {
+                                ui.add_space(metrics.heading_to_identity);
+                                ui.scope(|ui| {
+                                    ui.spacing_mut().item_spacing.y = rt.item_gap[1];
+                                    c::home_server_identity(ui, label, l, group.as_deref(), hc);
+                                });
+                            }
+                            ui.add_space(metrics.identity_to_actions);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing =
+                                    vec2(metrics.action_gap, metrics.action_gap);
+                                if c::button_sized(
+                                    ui,
+                                    l.t("Сменить сервер", "Change server"),
+                                    Some(Icon::SwitchServer),
+                                    c::Kind::Default,
+                                    vec2(0., metrics.action_h),
+                                    13.,
+                                    rt.body_size,
+                                    16.,
+                                    8.,
+                                    Some(11),
+                                    None,
+                                )
+                                .clicked()
+                                {
+                                    if has_profile {
+                                        self.show(Dialog::Server(Box::default()));
+                                    } else {
+                                        self.go(Page::Profiles);
+                                    }
+                                }
+                                if let Some(id) = speed_id
+                                    && c::button_sized(
+                                        ui,
+                                        l.t("Спидтест", "Speed test"),
+                                        Some(Icon::SpeedGauge),
+                                        c::Kind::Default,
+                                        vec2(0., metrics.action_h),
+                                        13.,
+                                        rt.body_size,
+                                        16.,
+                                        8.,
+                                        Some(11),
+                                        None,
+                                    )
+                                    .clicked()
+                                {
+                                    self.start_speedtest(id, true);
+                                }
+                            });
+                            if let Some(address) = &exit {
+                                ui.add_space(8.);
+                                c::caption(
+                                    ui,
+                                    format!(
+                                        "{} · {address}",
+                                        l.t(
+                                            "Выход · По последней проверке профиля",
+                                            "Exit · Last profile check"
+                                        )
+                                    ),
+                                );
+                            }
+                            ui.add_space(metrics.actions_to_divider);
+                            c::rule(ui);
+                            ui.add_space(metrics.divider_to_route);
+                            if c::action_row_sized(
+                                ui,
+                                Icon::Route,
+                                l.route(),
+                                &route,
+                                metrics.route_h,
+                            )
+                            .clicked()
+                            {
+                                self.show(Dialog::Route(Box::default()));
+                            }
+                        },
+                    );
+                    ui.add_space(metrics.card_gap);
+                    let modes = self.current_plan();
+                    let caps = &self.store.capabilities;
+                    let rows = [
+                        (
+                            Action::Proxy,
+                            Icon::Proxy,
+                            modes.system_proxy,
+                            caps.system_proxy && self.store.settings.mixed_enabled,
+                            l.t(
+                                "Прокси Windows для совместимых приложений. При включённом TUN обычно не нужен",
+                                "Windows proxy for supported apps. Usually unnecessary when TUN is on",
+                            ),
+                        ),
+                        (
+                            Action::Tun,
+                            Icon::Tunnel,
+                            modes.tun,
+                            caps.privileged,
+                            l.t(
+                                "Весь интернет-трафик компьютера, включая браузеры",
+                                "All computer internet traffic, including browsers",
+                            ),
+                        ),
+                    ];
+                    c::surface_with_margin(
+                        ui,
+                        Margin::symmetric(metrics.card_padding_x, metrics.mode_padding_y),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.;
+                            for (i, (action, symbol, mut on, enabled, hint)) in
+                                rows.into_iter().enumerate()
+                            {
+                                if i > 0 {
+                                    c::rule(ui);
+                                }
+                                let narrow = ui.available_width() < 470.;
+                                let status_text = if enabled && ready {
+                                    if running {
+                                        if on {
+                                            l.t(
+                                                "Вкл. · смена с перезапуском",
+                                                "On · restart to change",
+                                            )
+                                        } else {
+                                            l.t(
+                                                "Выкл. · смена с перезапуском",
+                                                "Off · restart to change",
+                                            )
+                                        }
+                                    } else if on {
+                                        l.t("Включится при запуске", "On at startup")
+                                    } else {
+                                        l.t("Выкл. при запуске", "Off at startup")
+                                    }
+                                } else if action == Action::Tun {
+                                    l.t(
+                                        "Нужны права администратора",
+                                        "Requires administrator access",
+                                    )
+                                } else if action == Action::Proxy
+                                    && !self.store.settings.mixed_enabled
+                                {
+                                    l.t("Включите локальный прокси", "Enable local proxy")
+                                } else {
+                                    l.t("Недоступно", "Unavailable")
+                                };
+                                let needs_admin_btn = !enabled
+                                    && action == Action::Tun
+                                    && !self.backend.demo()
+                                    && cfg!(windows);
+                                let row_h = if narrow {
+                                    metrics.mode_h.max(36. * rt.scale)
+                                } else {
+                                    metrics.mode_h
+                                };
+                                c::line(ui, row_h, |ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.;
+                                    c::glyph_styled(
+                                        ui,
+                                        symbol,
+                                        20.,
+                                        IconStyle {
+                                            active: enabled && on,
+                                            high_contrast: hc,
+                                            ..IconStyle::new(if enabled && on {
+                                                p.tint
+                                            } else {
+                                                p.subtle
+                                            })
+                                        },
+                                        rt.scale,
+                                    );
+                                    ui.add_space(10.);
+                                    ui.label(RichText::new(action.label(l)).size(rt.label_size))
+                                        .on_hover_text(hint);
+                                    ui.add_space(4.);
+                                    mode_info(ui, action, l);
+                                    c::trailing(ui, |ui| {
+                                        ui.spacing_mut().item_spacing.x = rt.item_gap[0];
+                                        ui.add_enabled_ui(enabled, |ui| {
+                                            if c::toggle(ui, action.label(l), &mut on)
+                                                .on_hover_text(hint)
+                                                .changed()
+                                            {
+                                                self.action(ui.ctx(), action);
+                                            }
+                                        });
+                                        if !narrow {
+                                            if needs_admin_btn
+                                                && c::plain(
+                                                    ui,
+                                                    l.t(
+                                                        "Запустить от администратора",
+                                                        "Relaunch as administrator",
+                                                    ),
+                                                    Some(Icon::ShieldCheck),
+                                                )
+                                                .clicked()
+                                            {
+                                                self.request_elevation(ui.ctx());
+                                            }
+                                            c::caption(ui, status_text);
+                                        }
+                                    });
+                                });
+                                if narrow {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.add_space(30. * rt.scale);
+                                        ui.spacing_mut().item_spacing = vec2(8., 4.);
+                                        c::caption(ui, status_text);
+                                        if needs_admin_btn
+                                            && c::plain(
+                                                ui,
+                                                l.t(
+                                                    "Запустить от администратора",
+                                                    "Relaunch as administrator",
+                                                ),
+                                                Some(Icon::ShieldCheck),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.request_elevation(ui.ctx());
+                                        }
+                                    });
+                                    ui.add_space(6.);
+                                }
+                            }
+                        },
+                    );
+                    ui.add_space(metrics.mode_to_exception);
+                    c::line(ui, metrics.exception_h, |ui| {
+                        if c::button_sized(
+                            ui,
+                            l.exception(),
+                            Some(Icon::Plus),
+                            c::Kind::Quiet,
+                            vec2(0., metrics.exception_h),
+                            12.,
+                            rt.body_size,
+                            16.,
+                            8.,
+                            None,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            self.action(ui.ctx(), Action::Exception);
+                        }
+                        if let Some(id) = selector {
+                            c::trailing(ui, |ui| {
+                                if c::quiet(ui, l.t("Автовыбор · участники", "Auto · members"))
+                                    .clicked()
+                                {
+                                    self.show_selector(id);
+                                }
+                            });
+                        }
+                    });
+                    if self.speed_ui.visible {
+                        ui.add_space(metrics.exception_to_speedtest);
+                        self.speedtest_card(ui);
+                    }
+                });
+                ui.add_space(if self.speed_ui.visible {
+                    metrics.speedtest_to_next
+                } else {
+                    metrics.card_gap
+                });
+                if phase == Phase::Idle && !self.store.rates.iter().any(|r| r.down > 0 || r.up > 0)
+                {
+                    self.quick_access(ui);
+                } else {
+                    self.traffic(ui, bottom);
+                }
+            });
+    }
+
+    fn home_hero(&mut self, ui: &mut Ui, metrics: &HomeMetrics, hc: bool) {
+        let l = self.prefs.lang;
+        let p = Palette::get(ui);
+        let rt = ThemeRuntime::get(ui.ctx());
+        let link = &self.store.link;
+        let running = link.running();
+        let phase = link.phase;
+        let recovery = link.runtime.recovery_pending;
+        let ready = link.ready() && !recovery;
+        let has_profile = link.current().is_some();
+
+        let (fg, bg, orb_icon, anim_phase) = match phase {
+            _ if recovery => (p.warning, p.panel, Icon::Warning, 0.),
+            Phase::Online => (p.positive, p.positive_bg, Icon::Connected, 0.),
+            Phase::Offline => (p.error, p.panel, Icon::Warning, 0.),
+            Phase::Idle => (p.subtle, p.panel, Icon::Power, 0.),
+            _ => {
+                let anim = if self.prefs.reduce_motion {
+                    0.
+                } else {
+                    ui.ctx().request_repaint_after(Duration::from_millis(33));
+                    (ui.input(|i| i.time) * 0.9).fract() as f32
+                };
+                (p.tint, p.selected, Icon::Connecting, anim)
+            }
+        };
+
+        let title = if recovery && phase != Phase::Recovering {
+            l.t("Сеть не восстановлена", "Network recovery pending")
+        } else {
+            l.phase(phase)
+        };
+        let duration = if !recovery && phase == Phase::Online {
+            link.runtime
+                .started_at
+                .map(|t| i18n::duration(dto::now().saturating_sub(t)))
+        } else {
+            None
+        };
+        let subtitle: String = match phase {
             _ if recovery => l
                 .t(
                     "Восстановите параметры сети перед подключением",
                     "Restore network settings before connecting",
                 )
                 .into(),
-            Phase::Online => link
-                .runtime
-                .started_at
-                .map(|t| i18n::duration(dto::now().saturating_sub(t)))
-                .unwrap_or_default(),
             Phase::Idle if !has_profile => l
                 .t(
                     "Добавьте профиль для первого подключения",
@@ -63,298 +575,225 @@ impl App {
                 .into(),
             _ => String::new(),
         };
-        ScrollArea::vertical()
-            .id_salt("home")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let bottom = ui.cursor().top() + height;
-                if short {
-                    ui.spacing_mut().item_spacing.y = 3.;
+
+        let (btn_label, btn_icon, primary_style, btn_enabled, action_kind) =
+            if phase == Phase::Offline {
+                (
+                    l.t("Повторить", "Retry"),
+                    Icon::Refresh,
+                    true,
+                    true,
+                    HeroAction::Reconnect,
+                )
+            } else if recovery {
+                (
+                    l.t("Восстановить сеть", "Restore network"),
+                    Icon::Refresh,
+                    true,
+                    phase != Phase::Recovering,
+                    HeroAction::Recover,
+                )
+            } else if !ready {
+                (
+                    l.phase(phase),
+                    Icon::Connecting,
+                    false,
+                    false,
+                    HeroAction::Toggle,
+                )
+            } else if running {
+                (
+                    l.t("Отключиться", "Disconnect"),
+                    Icon::Power,
+                    false,
+                    true,
+                    HeroAction::Toggle,
+                )
+            } else if !has_profile && phase == Phase::Idle {
+                (
+                    l.t("Импорт", "Import"),
+                    Icon::Import,
+                    true,
+                    true,
+                    HeroAction::Toggle,
+                )
+            } else {
+                (
+                    l.t("Подключиться", "Connect"),
+                    Icon::Power,
+                    true,
+                    true,
+                    HeroAction::Toggle,
+                )
+            };
+
+        let (btn_min_w, btn_h, btn_pad_x, btn_font_base, btn_icon_base, btn_gap) =
+            if metrics.compact {
+                (156., 42., 16., 15., 20., 8.)
+            } else {
+                (176., 46., 20., 16., 21., 9.)
+            };
+        let btn_galley =
+            ui.painter()
+                .layout_no_wrap(btn_label.into(), medium(btn_font_base * rt.scale), p.text);
+        let est_btn_w = (btn_galley.size().x.ceil()
+            + btn_pad_x * 2.
+            + (btn_icon_base * rt.scale).round()
+            + btn_gap * rt.scale)
+            .max((btn_min_w * rt.scale.max(0.95)).round());
+        let avail_w = ui.available_width();
+        let orb_d = 46.;
+        let orb_gap = 14.;
+        let stacked_button = avail_w < est_btn_w + orb_d + orb_gap + 120.;
+        let text_budget = if stacked_button {
+            (avail_w - orb_d - orb_gap).max(80.)
+        } else {
+            (avail_w - est_btn_w - orb_d - orb_gap - 14.).max(80.)
+        };
+
+        let title_font = medium(rt.title_size);
+        let timer_font = egui::FontId::monospace(14.5 * rt.scale);
+        let sub_font = body(rt.body_size);
+        let single_title =
+            ui.painter()
+                .layout_no_wrap(title.to_owned(), title_font.clone(), p.text);
+        let timer_reserve_w = ui
+            .painter()
+            .layout_no_wrap("00:00:00".into(), timer_font.clone(), p.subtle)
+            .size()
+            .x
+            .ceil();
+        let timer_galley = duration.as_ref().map(|dur| {
+            ui.painter()
+                .layout_no_wrap(dur.clone(), timer_font, p.subtle)
+        });
+        let single_inline_w = single_title.size().x
+            + if timer_galley.is_some() {
+                12. + timer_reserve_w
+            } else {
+                0.
+            };
+        let use_single_line = subtitle.is_empty() && single_inline_w <= text_budget;
+
+        let line1 = if use_single_line {
+            single_title
+        } else {
+            ui.painter()
+                .layout(title.to_owned(), title_font, p.text, text_budget)
+        };
+        let line2_text = if !subtitle.is_empty() {
+            Some(subtitle.as_str())
+        } else if !use_single_line {
+            duration.as_deref()
+        } else {
+            None
+        };
+        let line2 = line2_text.map(|txt| {
+            ui.painter()
+                .layout(txt.to_owned(), sub_font, p.subtle, text_budget)
+        });
+
+        let block_h = if use_single_line {
+            line1.size().y.max(orb_d)
+        } else if let Some(ref g2) = line2 {
+            (line1.size().y + 3. + g2.size().y).max(orb_d)
+        } else {
+            line1.size().y.max(orb_d)
+        };
+        let row_h = metrics.hero_h.max(block_h + 6.).max(if stacked_button {
+            0.
+        } else {
+            btn_h * rt.scale.max(0.95)
+        });
+
+        let mut clicked = false;
+        let paint_status = |ui: &mut Ui, status_rect: Rect| {
+            let cy = snap_px(ui.ctx(), status_rect.center().y);
+            let orb_cx = snap_px(ui.ctx(), status_rect.left() + orb_d * 0.5);
+            let orb_center = pos2(orb_cx, cy);
+            ui.painter().circle_filled(orb_center, orb_d * 0.5, bg);
+            icons::paint(
+                ui.painter(),
+                Rect::from_center_size(orb_center, Vec2::splat(26.)),
+                orb_icon,
+                IconStyle {
+                    active: orb_icon == Icon::Connected,
+                    high_contrast: hc,
+                    anim_phase,
+                    ..IconStyle::new(fg)
+                },
+            );
+            let text_x = snap_px(ui.ctx(), orb_center.x + orb_d * 0.5 + orb_gap);
+            if use_single_line {
+                let title_y = snap_px(ui.ctx(), hero_text_origin_y(&line1, cy));
+                let title_w = line1.size().x;
+                ui.painter().galley(pos2(text_x, title_y), line1, p.text);
+                if let Some(tg) = timer_galley {
+                    let timer_y = snap_px(ui.ctx(), hero_text_origin_y(&tg, cy));
+                    let timer_x = snap_px(ui.ctx(), text_x + title_w + 12.);
+                    ui.painter().galley(pos2(timer_x, timer_y), tg, p.subtle);
                 }
-                c::line(ui, if short { 54. } else { 64. }, |ui| {
-                    let (rect, _) = ui.allocate_exact_size(vec2(46., 52.), Sense::hover());
-                    let (fg, bg, symbol) = match phase {
-                        _ if recovery => (p.warning, p.panel, icon::WARNING_CIRCLE),
-                        Phase::Online => (p.positive, p.positive_bg, icon::CHECK_CIRCLE),
-                        Phase::Offline => (p.error, p.panel, icon::WARNING_CIRCLE),
-                        Phase::Idle => (p.subtle, p.panel, icon::POWER),
-                        _ => (p.tint, p.selected, icon::ARROWS_CLOCKWISE),
-                    };
-                    ui.painter().circle_filled(rect.center(), 23., bg);
-                    ui.painter().text(
-                        rect.center(),
-                        Align2::CENTER_CENTER,
-                        symbol,
-                        icon_font(26.),
-                        fg,
-                    );
-                    ui.add_space(6.);
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 1.;
-                        c::title(
-                            ui,
-                            if recovery && phase != Phase::Recovering {
-                                l.t("Сеть не восстановлена", "Network recovery pending")
-                            } else {
-                                l.phase(phase)
-                            },
-                        );
-                        if !subtitle.is_empty() {
-                            c::secondary(ui, &subtitle);
-                        }
-                    });
+            } else if let Some(g2) = line2 {
+                let l2_offset = line1.size().y + 3.;
+                let union_ink =
+                    block_ink_bounds(&line1, 0.).union(block_ink_bounds(&g2, l2_offset));
+                let top_y = snap_px(ui.ctx(), cy - union_ink.center().y);
+                let l2_y = snap_px(ui.ctx(), top_y + l2_offset);
+                ui.painter().galley(pos2(text_x, top_y), line1, p.text);
+                ui.painter().galley(pos2(text_x, l2_y), g2, p.subtle);
+            } else {
+                let title_y = snap_px(ui.ctx(), hero_text_origin_y(&line1, cy));
+                ui.painter().galley(pos2(text_x, title_y), line1, p.text);
+            }
+        };
+
+        if stacked_button {
+            let (status_rect, _) = ui.allocate_exact_size(vec2(avail_w, row_h), Sense::hover());
+            paint_status(ui, status_rect);
+            ui.add_space(10.);
+            clicked = ui
+                .add_enabled_ui(btn_enabled, |ui| {
+                    c::hero_action(ui, btn_label, btn_icon, primary_style, metrics.compact)
+                })
+                .inner
+                .clicked();
+        } else {
+            ui.allocate_ui_with_layout(
+                vec2(avail_w, row_h),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    let status_w = (avail_w - est_btn_w - 12.).max(orb_d + orb_gap + 40.);
+                    let (status_rect, _) =
+                        ui.allocate_exact_size(vec2(status_w, row_h), Sense::hover());
+                    paint_status(ui, status_rect);
                     c::trailing(ui, |ui| {
-                        if phase == Phase::Offline {
-                            if c::primary(ui, l.t("Повторить", "Retry"), icon::ARROWS_CLOCKWISE)
-                                .clicked()
-                            {
-                                self.reconnect(ui.ctx());
-                            }
-                        } else if recovery {
-                            ui.add_enabled_ui(phase != Phase::Recovering, |ui| {
-                                if c::primary(
+                        clicked = ui
+                            .add_enabled_ui(btn_enabled, |ui| {
+                                c::hero_action(
                                     ui,
-                                    l.t("Восстановить сеть", "Restore network"),
-                                    icon::ARROWS_CLOCKWISE,
+                                    btn_label,
+                                    btn_icon,
+                                    primary_style,
+                                    metrics.compact,
                                 )
-                                .clicked()
-                                {
-                                    self.store.recover();
-                                    self.store.issue = None;
-                                }
-                            });
-                        } else {
-                            ui.add_enabled_ui(ready, |ui| {
-                                let r = if !ready {
-                                    c::plain(ui, l.phase(phase), icon::POWER)
-                                } else if running {
-                                    c::plain(ui, l.t("Отключиться", "Disconnect"), icon::POWER)
-                                } else if !has_profile && phase == Phase::Idle {
-                                    c::primary(ui, l.t("Импорт", "Import"), icon::PLUS)
-                                } else {
-                                    c::primary(ui, l.t("Подключиться", "Connect"), icon::POWER)
-                                };
-                                if r.clicked() {
-                                    self.toggle(ui.ctx());
-                                }
-                            });
-                        }
+                            })
+                            .inner
+                            .clicked();
                     });
-                });
-                ui.add_space(if short { 5. } else { 12. });
-                if unavailable {
-                    if let Some(issue) = self.store.issue
-                        && !matches!(issue, Issue::Recovery | Issue::Offline)
-                    {
-                        c::secondary(ui, l.error(issue));
-                    }
-                    c::rule(ui);
-                    if c::plain(ui, l.t("Открыть журнал", "Open log"), icon::SCROLL).clicked()
-                    {
-                        self.activity.tab = activity::Tab::Logs;
-                        self.go(Page::Activity);
-                    }
-                    return;
+                },
+            );
+        }
+
+        if clicked {
+            match action_kind {
+                HeroAction::Reconnect => self.reconnect(ui.ctx()),
+                HeroAction::Recover => {
+                    self.store.recover();
+                    self.store.issue = None;
                 }
-                if !has_profile && phase == Phase::Idle && self.store.catalog_version > 0 {
-                    self.first_profile(ui);
-                    return;
-                }
-                ui.add_enabled_ui(ready, |ui| {
-                    c::surface(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 2.;
-                        if let Some((label, _, group)) = &server {
-                            c::section(
-                                ui,
-                                if phase == Phase::Online {
-                                    l.t("Подключён", "Connected")
-                                } else {
-                                    l.t("План", "Plan")
-                                },
-                            );
-                            c::server_identity(
-                                ui,
-                                label,
-                                l,
-                                group.as_deref(),
-                                c::server_high_contrast(&self.prefs.theme_preset),
-                            );
-                        }
-                        ui.horizontal_wrapped(|ui| {
-                            if c::plain(ui, l.t("Сменить сервер", "Change server"), "").clicked()
-                            {
-                                if has_profile {
-                                    self.show(Dialog::Server(Box::default()));
-                                } else {
-                                    self.go(Page::Profiles);
-                                }
-                            }
-                            if let Some(id) = speed_id
-                                && c::plain(ui, l.t("Спидтест", "Speed test"), icon::PULSE)
-                                    .clicked()
-                            {
-                                self.start_speedtest(id, true);
-                            }
-                            if let Some((_, latency, _)) = &server {
-                                c::caption(ui, latency);
-                            }
-                        });
-                        if let Some(address) = &exit {
-                            c::caption(
-                                ui,
-                                format!(
-                                    "{} · {address}",
-                                    l.t(
-                                        "Выход · По последней проверке профиля",
-                                        "Exit · Last profile check"
-                                    )
-                                ),
-                            );
-                        }
-                        c::rule(ui);
-                        if c::action_row(ui, icon::GIT_BRANCH, l.route(), &route).clicked() {
-                            self.show(Dialog::Route(Box::default()));
-                        }
-                    });
-                    ui.add_space(if short { 4. } else { 9. });
-                    let modes = self.current_plan();
-                    let caps = &self.store.capabilities;
-                    let rows = [
-                        (
-                            Action::Proxy,
-                            icon::DESKTOP,
-                            modes.system_proxy,
-                            caps.system_proxy && self.store.settings.mixed_enabled,
-                            l.t(
-                                "Прокси Windows для совместимых приложений. При включённом TUN обычно не нужен",
-                                "Windows proxy for supported apps. Usually unnecessary when TUN is on",
-                            ),
-                        ),
-                        (
-                            Action::Tun,
-                            icon::NETWORK,
-                            modes.tun,
-                            caps.privileged,
-                            l.t(
-                                "Весь интернет-трафик компьютера, включая браузеры",
-                                "All computer internet traffic, including browsers",
-                            ),
-                        ),
-                    ];
-                    c::surface(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 1.;
-                        for (i, (action, symbol, mut on, enabled, hint)) in
-                            rows.into_iter().enumerate()
-                        {
-                            if i > 0 {
-                                c::rule(ui);
-                            }
-                            c::line(ui, if short { 33. } else { 40. }, |ui| {
-                                ui.add_space(4.);
-                                c::glyph(ui, symbol, 19., p.subtle);
-                                ui.add_space(2.);
-                                ui.label(RichText::new(action.label(l)).size(size::LABEL))
-                                    .on_hover_text(hint);
-                                mode_info(ui, action, l);
-                                c::trailing(ui, |ui| {
-                                    ui.add_enabled_ui(enabled, |ui| {
-                                        if c::toggle(ui, action.label(l), &mut on)
-                                            .on_hover_text(hint)
-                                            .changed()
-                                        {
-                                            self.action(ui.ctx(), action);
-                                        }
-                                    });
-                                    if enabled && ready {
-                                        c::caption(
-                                            ui,
-                                            if running {
-                                                if on {
-                                                    l.t(
-                                                        "Вкл. · смена с перезапуском",
-                                                        "On · restart to change",
-                                                    )
-                                                } else {
-                                                    l.t(
-                                                        "Выкл. · смена с перезапуском",
-                                                        "Off · restart to change",
-                                                    )
-                                                }
-                                            } else if on {
-                                                l.t("Включится при запуске", "On at startup")
-                                            } else {
-                                                l.t("Выкл. при запуске", "Off at startup")
-                                            },
-                                        );
-                                    } else if !enabled {
-                                        if action == Action::Tun
-                                            && !self.backend.demo()
-                                            && cfg!(windows)
-                                            && c::plain(
-                                                ui,
-                                                l.t(
-                                                    "Запустить от администратора",
-                                                    "Relaunch as administrator",
-                                                ),
-                                                icon::SHIELD_CHECK,
-                                            )
-                                            .clicked()
-                                        {
-                                            self.request_elevation(ui.ctx());
-                                        }
-                                        c::caption(
-                                            ui,
-                                            if action == Action::Tun {
-                                                l.t(
-                                                    "Нужны права администратора",
-                                                    "Requires administrator access",
-                                                )
-                                            } else if action == Action::Proxy
-                                                && !self.store.settings.mixed_enabled
-                                            {
-                                                l.t(
-                                                    "Включите локальный прокси",
-                                                    "Enable local proxy",
-                                                )
-                                            } else {
-                                                l.t("Недоступно", "Unavailable")
-                                            },
-                                        );
-                                    }
-                                });
-                            });
-                        }
-                    });
-                    c::line(ui, 34., |ui| {
-                        if c::button(ui, l.exception(), icon::PLUS, c::Kind::Quiet).clicked() {
-                            self.action(ui.ctx(), Action::Exception);
-                        }
-                        if let Some(id) = selector {
-                            c::trailing(ui, |ui| {
-                                if c::quiet(ui, l.t("Автовыбор · участники", "Auto · members"))
-                                    .clicked()
-                                {
-                                    self.show_selector(id);
-                                }
-                            });
-                        }
-                    });
-                    if self.speed_ui.visible {
-                        ui.add_space(if short { 4. } else { 8. });
-                        self.speedtest_card(ui);
-                    }
-                });
-                if !short {
-                    ui.add_space(8.);
-                }
-                if phase == Phase::Idle && !self.store.rates.iter().any(|r| r.down > 0 || r.up > 0)
-                {
-                    self.quick_access(ui);
-                } else {
-                    self.traffic(ui, bottom);
-                }
-            });
+                HeroAction::Toggle => self.toggle(ui.ctx()),
+            }
+        }
     }
 
     fn quick_access(&mut self, ui: &mut Ui) {
@@ -363,7 +802,7 @@ impl App {
         c::section(ui, l.t("Быстрый доступ", "Quick access"));
         c::surface(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                if c::plain(ui, l.t("Все серверы", "All servers"), icon::NETWORK).clicked()
+                if c::plain(ui, l.t("Все серверы", "All servers"), Some(Icon::Profiles)).clicked()
                 {
                     target = Some(crate::search::Filter::default());
                 }
@@ -375,7 +814,7 @@ impl App {
                     .take(3)
                 {
                     let title = format!("{} · {}", group.name, l.profiles(group.count as usize));
-                    if c::plain(ui, &title, icon::RSS).clicked() {
+                    if c::plain(ui, &title, Some(Icon::Subscription)).clicked() {
                         target = Some(crate::search::Filter {
                             group: Some(group.id),
                             ..Default::default()
@@ -392,7 +831,7 @@ impl App {
                     .filter(|p| self.store.group(p.group).is_some_and(|g| !g.archived))
                     .take(3)
                 {
-                    if c::plain(ui, &profile.label(l).short_label, icon::STAR).clicked() {
+                    if c::plain(ui, &profile.label(l).short_label, Some(Icon::Star)).clicked() {
                         target = Some(crate::search::Filter {
                             group: Some(profile.group),
                             favorites: true,
@@ -413,7 +852,12 @@ impl App {
     fn first_profile(&mut self, ui: &mut Ui) {
         let l = self.prefs.lang;
         c::surface(ui, |ui| {
-            if c::primary(ui, l.t("Добавить подписку", "Add subscription"), icon::RSS).clicked()
+            if c::primary(
+                ui,
+                l.t("Добавить подписку", "Add subscription"),
+                Some(Icon::Subscription),
+            )
+            .clicked()
             {
                 self.new_group(Some(dto::Secret::default()));
             }
@@ -427,7 +871,7 @@ impl App {
             c::rule(ui);
             if c::action_row(
                 ui,
-                icon::CLIPBOARD_TEXT,
+                Icon::Clipboard,
                 l.t("Вставить из буфера", "Paste from clipboard"),
                 l.t("Ссылка или конфигурация", "Link or configuration"),
             )
@@ -438,7 +882,7 @@ impl App {
             c::rule(ui);
             if c::action_row(
                 ui,
-                icon::FOLDER_OPEN,
+                Icon::FolderOpen,
                 l.t("Открыть файл", "Open file"),
                 l.t("Профили или QR-код", "Profiles or QR code"),
             )
@@ -449,7 +893,7 @@ impl App {
             c::rule(ui);
             if c::action_row(
                 ui,
-                icon::PENCIL_SIMPLE,
+                Icon::Edit,
                 l.t("Создать вручную", "Create manually"),
                 l.t("Адрес и протокол", "Host and protocol"),
             )
@@ -511,14 +955,14 @@ impl App {
             for (ui, (label, symbol, color, rate, total)) in columns.iter_mut().zip([
                 (
                     l.t("Приём", "Download"),
-                    icon::ARROW_DOWN,
+                    Icon::TrafficDown,
                     p.down,
                     latest.down,
                     totals.down,
                 ),
                 (
                     l.t("Отдача", "Upload"),
-                    icon::ARROW_UP,
+                    Icon::TrafficUp,
                     p.up,
                     latest.up,
                     totals.up,
@@ -661,14 +1105,27 @@ pub(super) fn mode_info(ui: &mut Ui, action: Action, l: Lang) {
     let description = match action {
         Action::Tun => l.t(
             "По умолчанию TUN направляет через VPN весь интернет-трафик компьютера, включая браузеры, игры, Discord, Telegram и приложения без настроек прокси. Браузеры работают через VPN даже при выключенном системном прокси. Для отдельных сайтов и приложений можно настроить исключения. Нужны права администратора.",
-            "By default, TUN routes all internet traffic from your computer through the VPN, including browsers, games, Discord, Telegram and apps without proxy settings. Browsers use the VPN even when System Proxy is off. You can configure exceptions for individual websites and apps. Administrator access is required."),
+            "By default, TUN routes all internet traffic from your computer through the VPN, including browsers, games, Discord, Telegram and apps without proxy settings. Browsers use the VPN even when System Proxy is off. You can configure exceptions for individual websites and apps. Administrator access is required.",
+        ),
         Action::Proxy => l.t(
-            "Vaelis настраивает системный прокси Windows для браузеров и приложений, которые используют эти настройки. При включённом TUN браузеры уже работают через VPN, поэтому системный прокси обычно не нужен. При выключенном TUN приложения, игнорирующие настройки прокси Windows, могут подключаться напрямую.",
-            "Vaelis configures the Windows system proxy for browsers and apps that follow these settings. When TUN is on, browsers already use the VPN, so System Proxy is usually unnecessary. When TUN is off, apps that ignore Windows proxy settings may connect directly."),
+            "Vaelis настраивает системный прокси Windows для браузеров и приложений, которые используют эти настройки. При включённом TUN браузеры уже работают через VPN, поэтому системный прокси обычно не нужен. При выключённом TUN приложения, игнорирующие настройки прокси Windows, могут подключаться напрямую.",
+            "Vaelis configures the Windows system proxy for browsers and apps that follow these settings. When TUN is on, browsers already use the VPN, so System Proxy is usually unnecessary. When TUN is off, apps that ignore Windows proxy settings may connect directly.",
+        ),
         Action::Dns => settings::dns_hint(l),
         _ => return,
     };
-    let button = c::tool(ui, icon::INFO, l.t("Как это работает", "How it works"));
+    let meta = format!(
+        "{} · {}",
+        action.label(l),
+        l.t("Как это работает", "How it works")
+    );
+    let id = match action {
+        Action::Proxy => egui::Id::new("mode_info_proxy"),
+        Action::Tun => egui::Id::new("mode_info_tun"),
+        Action::Dns => egui::Id::new("mode_info_dns"),
+        _ => egui::Id::new("mode_info_other"),
+    };
+    let button = c::tool_with_id(ui, id, Icon::Info, &meta);
     let p = Palette::get(ui);
     egui::Popup::from_toggle_button_response(&button)
         .frame(

@@ -162,9 +162,6 @@ pub fn medium(pt: f32) -> FontId {
 pub fn body(pt: f32) -> FontId {
     FontId::proportional(pt)
 }
-pub fn icon_font(pt: f32) -> FontId {
-    FontId::new(pt, FontFamily::Name("phosphor".into()))
-}
 
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
@@ -209,13 +206,6 @@ pub fn install_fonts(ctx: &egui::Context) {
     fonts
         .families
         .insert(FontFamily::Name("medium".into()), medium_keys);
-    fonts.font_data.insert(
-        "phosphor".into(),
-        egui_phosphor::Variant::Regular.font_data().into(),
-    );
-    fonts
-        .families
-        .insert(FontFamily::Name("phosphor".into()), vec!["phosphor".into()]);
     ctx.set_fonts(fonts);
 }
 

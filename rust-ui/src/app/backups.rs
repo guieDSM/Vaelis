@@ -2,6 +2,7 @@
 //! timestamps and sizes only. Restore never runs as a side effect of a click
 //! on a backup and never stops a running connection.
 use super::*;
+use crate::design::icons::Icon;
 use dto::{BackupInfo, BackupPart};
 
 pub(super) struct Restore {
@@ -79,7 +80,7 @@ impl App {
         let ready = self.storage_ready(ui);
         ui.add_enabled_ui(ready, |ui| {
             ui.add_space(6.);
-            if c::primary(ui, l.t("Создать копию", "Create backup"), icon::PLUS).clicked()
+            if c::primary(ui, l.t("Создать копию", "Create backup"), Some(Icon::Plus)).clicked()
             {
                 self.submit(Op::Backup {}, Purpose::Backup);
             }
@@ -98,7 +99,7 @@ impl App {
                         } else {
                             l.bytes(info.bytes)
                         };
-                        if c::action_row(ui, icon::ARCHIVE, &date(info.at), &size).clicked() {
+                        if c::action_row(ui, Icon::Archive, &date(info.at), &size).clicked() {
                             self.show(Dialog::Restore(Restore {
                                 at: info.at,
                                 bytes: info.bytes,

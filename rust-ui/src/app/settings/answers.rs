@@ -76,7 +76,7 @@ pub(super) fn list(ui: &mut Ui, dns: &mut dto::Dns, l: Lang) -> Option<Answer> {
         c::section(ui, l.t("Ответы для доменов", "DNS overrides"));
         c::trailing(ui, |ui| {
             ui.add_enabled_ui(dns.answers.len() < 128, |ui| {
-                if c::plain(ui, l.add(), icon::PLUS).clicked() {
+                if c::plain(ui, l.add(), Some(crate::design::icons::Icon::Plus)).clicked() {
                     edit = Some(Answer::default());
                 }
             });
@@ -124,10 +124,13 @@ pub(super) fn list(ui: &mut Ui, dns: &mut dto::Dns, l: Lang) -> Option<Answer> {
                             r.clone().on_hover_text(format!("{title}\n{details}"));
                         }
                         c::trailing(ui, |ui| {
-                            if c::tool(ui, icon::TRASH, l.delete()).clicked() {
+                            if c::tool(ui, crate::design::icons::Icon::Trash, l.delete()).clicked()
+                            {
                                 remove = Some(i);
                             }
-                            if c::tool(ui, icon::PENCIL_SIMPLE, l.edit()).clicked() || r.clicked() {
+                            if c::tool(ui, crate::design::icons::Icon::Edit, l.edit()).clicked()
+                                || r.clicked()
+                            {
                                 edit = Some(Answer {
                                     index: Some(i),
                                     domains: record.selectors.join("\n"),
@@ -136,13 +139,23 @@ pub(super) fn list(ui: &mut Ui, dns: &mut dto::Dns, l: Lang) -> Option<Answer> {
                                 });
                             }
                             ui.add_enabled_ui(i + 1 < dns.answers.len(), |ui| {
-                                if c::tool(ui, icon::ARROW_DOWN, l.t("Ниже", "Move down")).clicked()
+                                if c::tool(
+                                    ui,
+                                    crate::design::icons::Icon::ArrowDown,
+                                    l.t("Ниже", "Move down"),
+                                )
+                                .clicked()
                                 {
                                     swap = Some((i, i + 1));
                                 }
                             });
                             ui.add_enabled_ui(i > 0, |ui| {
-                                if c::tool(ui, icon::ARROW_UP, l.t("Выше", "Move up")).clicked()
+                                if c::tool(
+                                    ui,
+                                    crate::design::icons::Icon::ArrowUp,
+                                    l.t("Выше", "Move up"),
+                                )
+                                .clicked()
                                 {
                                     swap = Some((i, i - 1));
                                 }

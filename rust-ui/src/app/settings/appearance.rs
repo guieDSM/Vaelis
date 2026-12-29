@@ -1,9 +1,12 @@
 //! Appearance gallery, customization controls, live custom theme editor
 //! with WCAG 2.1 contrast indicators, and Agents / MCP configuration panel.
 use super::*;
-use crate::design::themes::{
-    self, ACCENT_SWATCHES, BUILTIN_THEMES, BaseMode, CUSTOM_PREFIX, CornerStyle, CustomThemeFile,
-    Density, SYSTEM_PRESET, ThemeColors, ThemeRuntime,
+use crate::design::{
+    icons::{self, Icon, IconStyle},
+    themes::{
+        self, ACCENT_SWATCHES, BUILTIN_THEMES, BaseMode, CUSTOM_PREFIX, CornerStyle,
+        CustomThemeFile, Density, SYSTEM_PRESET, ThemeColors, ThemeRuntime, high_contrast_palette,
+    },
 };
 use std::{io::Read, path::Path};
 
@@ -160,12 +163,15 @@ fn gallery_card(ui: &mut Ui, size: egui::Vec2, name: &str, active: bool) -> (Rec
 
 fn gallery_check(painter: &egui::Painter, center: egui::Pos2, p: Palette) {
     painter.circle_filled(center, 7., p.primary);
-    painter.text(
-        center,
-        Align2::CENTER_CENTER,
-        icon::CHECK,
-        icon_font(10.),
-        p.on_primary,
+    icons::paint(
+        painter,
+        Rect::from_center_size(center, Vec2::splat(10.)),
+        Icon::Check,
+        IconStyle {
+            active: true,
+            high_contrast: high_contrast_palette(&p),
+            ..IconStyle::new(p.on_primary)
+        },
     );
 }
 
@@ -324,12 +330,14 @@ fn app_icon_card(
             Stroke::new(1_f32, p.outline),
             egui::StrokeKind::Inside,
         );
-        painter.text(
-            preview.center(),
-            Align2::CENTER_CENTER,
-            icon::IMAGE,
-            icon_font(22.),
-            p.tint,
+        icons::paint(
+            painter,
+            Rect::from_center_size(preview.center(), Vec2::splat(22.)),
+            Icon::Image,
+            IconStyle {
+                high_contrast: high_contrast_palette(&p),
+                ..IconStyle::new(p.tint)
+            },
         );
     }
     if active {
@@ -385,25 +393,6 @@ fn contrast_badge(ui: &mut Ui, label: &str, ratio: f64) {
                     .color(fg),
             );
         });
-}
-
-fn open_directory(path: &Path) -> bool {
-    if !path.is_dir() {
-        return false;
-    }
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return false;
-    };
-    if crate::files::is_reparse(&meta) {
-        return false;
-    }
-    #[cfg(windows)]
-    let status = std::process::Command::new("explorer.exe").arg(path).spawn();
-    #[cfg(target_os = "macos")]
-    let status = std::process::Command::new("open").arg(path).spawn();
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let status = std::process::Command::new("xdg-open").arg(path).spawn();
-    status.is_ok()
 }
 
 // Capture the file that will actually be replaced, which can differ from the
@@ -476,23 +465,23 @@ impl App {
                 }
 
                 ui.horizontal_wrapped(|ui| {
-                    if c::plain(ui, l.t("Выбрать файл…", "Choose image…"), icon::FILE_PLUS)
-                        .clicked()
+                    if c::plain(
+                        ui,
+                        l.t("Выбрать файл…", "Choose image…"),
+                        Some(Icon::FileAdd),
+                    )
+                    .clicked()
                     {
                         self.file(ui.ctx(), FileJob::Read(None, Destination::AppIcon));
                     }
                     if self.custom_icon.is_some()
-                        && c::plain(ui, l.t("Удалить свою", "Remove custom"), icon::TRASH).clicked()
+                        && c::plain(ui, l.t("Удалить свою", "Remove custom"), Some(Icon::Trash))
+                            .clicked()
                     {
                         self.reset_custom_icon(ui.ctx());
                     }
                     if !self.prefs.app_icon.is_default()
-                        && c::plain(
-                            ui,
-                            l.t("По умолчанию", "Default"),
-                            icon::ARROW_COUNTER_CLOCKWISE,
-                        )
-                        .clicked()
+                        && c::plain(ui, l.t("По умолчанию", "Default"), Some(Icon::Reset)).clicked()
                     {
                         self.select_app_icon(ui.ctx(), AppIcon::MobiusVortex);
                     }
@@ -595,7 +584,7 @@ impl App {
                             self.settings.theme_editor.accent_input.clear();
                         }
                     }
-                    let apply_hex = c::plain(ui, "OK", "").clicked();
+                    let apply_hex = c::plain(ui, "OK", None).clicked();
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut self.settings.theme_editor.accent_input)
                             .desired_width(86.)
@@ -756,7 +745,7 @@ impl App {
                 if c::primary(
                     ui,
                     l.t("Создать копию и настроить", "Duplicate & customize"),
-                    icon::PAINT_BRUSH,
+                    Some(Icon::Brush),
                 )
                 .clicked()
                 {
@@ -780,14 +769,14 @@ impl App {
                     self.settings.theme_editor.open_from(draft, false);
                 }
                 if let Some(ct) = active_custom.clone() {
-                    if c::plain(ui, l.edit(), icon::PENCIL_SIMPLE).clicked() {
+                    if c::plain(ui, l.edit(), Some(Icon::Edit)).clicked() {
                         self.cancel_theme_editor(ui.ctx());
                         self.settings.theme_editor.open_from(ct.clone(), true);
                     }
                     if c::plain(
                         ui,
                         l.t("Экспорт JSON", "Export JSON"),
-                        icon::FILE_ARROW_DOWN,
+                        Some(Icon::FileDownload),
                     )
                     .clicked()
                         && let Ok(json) = ct.to_json_pretty()
@@ -800,20 +789,25 @@ impl App {
                             },
                         );
                     }
-                    if c::button(ui, l.delete(), icon::TRASH, c::Kind::Destructive).clicked() {
+                    if c::button(ui, l.delete(), Some(Icon::Trash), c::Kind::Destructive).clicked()
+                    {
                         self.delete_theme(ui.ctx(), &ct);
                     }
                 }
-                if c::plain(ui, l.t("Импорт JSON", "Import JSON"), icon::FILE_PLUS).clicked()
+                if c::plain(ui, l.t("Импорт JSON", "Import JSON"), Some(Icon::FileAdd)).clicked()
                 {
                     self.file(ui.ctx(), FileJob::Read(None, Destination::Theme));
                 }
                 if let Some(dir) = self.themes_dir()
-                    && c::plain(ui, l.t("Открыть папку", "Open folder"), icon::FOLDER_OPEN)
-                        .clicked()
+                    && c::plain(
+                        ui,
+                        l.t("Открыть папку", "Open folder"),
+                        Some(Icon::FolderOpen),
+                    )
+                    .clicked()
                 {
                     let _ = std::fs::create_dir_all(&dir);
-                    if !open_directory(&dir) {
+                    if !crate::platform::open_directory(&dir) {
                         self.report(Issue::File);
                     }
                 }
@@ -956,7 +950,8 @@ impl App {
             c::rule(ui);
             c::line(ui, 36., |ui| {
                 c::trailing(ui, |ui| {
-                    if c::primary(ui, l.t("Сохранить тему", "Save theme"), icon::CHECK).clicked()
+                    if c::primary(ui, l.t("Сохранить тему", "Save theme"), Some(Icon::Check))
+                        .clicked()
                     {
                         save_clicked = true;
                     }
@@ -1276,7 +1271,7 @@ impl App {
                             && c::quiet(ui, l.t("Открыть", "Open")).clicked()
                         {
                             let _ = std::fs::create_dir_all(dir);
-                            if !open_directory(dir) {
+                            if !crate::platform::open_directory(dir) {
                                 self.report(Issue::File);
                             }
                         }
@@ -1314,7 +1309,7 @@ impl App {
                     if c::primary(
                         ui,
                         l.t("Скопировать конфигурацию", "Copy configuration"),
-                        icon::COPY,
+                        Some(Icon::Copy),
                     )
                     .on_hover_text(l.t("Копировать MCP-конфиг JSON", "Copy MCP config JSON"))
                     .clicked()

@@ -1,7 +1,11 @@
 //! Custom theme-matched popup rendered next to the Windows system tray icon.
 use super::*;
 use crate::{
-    design::{category_icons, flags},
+    design::{
+        category_icons, flags,
+        icons::{self, Icon, IconStyle},
+        themes::high_contrast_palette,
+    },
     model::Profile,
     platform::TrayAnchor,
     server_label::CategoryIcon,
@@ -12,7 +16,6 @@ use eframe::egui::{
     ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, ViewportBuilder, ViewportClass,
     ViewportCommand, ViewportId, pos2, vec2,
 };
-use egui_phosphor::regular as icon;
 use std::time::{Duration, Instant};
 
 const POPUP_WIDTH: f32 = 336.0;
@@ -198,7 +201,7 @@ fn draw_badge_icon(ui: &mut Ui, profile: &Profile, lang: Lang, high_contrast: bo
 fn draw_mode_tile(
     ui: &mut Ui,
     width: f32,
-    glyph: &str,
+    glyph: Icon,
     label: &str,
     active: bool,
     enabled: bool,
@@ -253,12 +256,18 @@ fn draw_mode_tile(
                 StrokeKind::Outside,
             );
         }
-        ui.painter().text(
-            pos2(rect.center().x, rect.top() + 18.0),
-            Align2::CENTER_CENTER,
+        icons::paint(
+            ui.painter(),
+            Rect::from_center_size(
+                pos2(rect.center().x, rect.top() + 18.0),
+                Vec2::splat(16.0 * rt.scale),
+            ),
             glyph,
-            icon_font(16.0),
-            fg,
+            IconStyle {
+                active: active && enabled,
+                high_contrast: high_contrast_palette(&p),
+                ..IconStyle::new(fg)
+            },
         );
         ui.painter().text(
             pos2(rect.center().x, rect.bottom() - 14.0),
@@ -356,12 +365,17 @@ fn draw_profile_row(
             },
         );
         if active {
-            ui.painter().text(
-                pos2(rect.right() - 12.0, rect.center().y),
-                Align2::CENTER_CENTER,
-                icon::CHECK,
-                icon_font(14.0),
-                p.positive,
+            icons::paint(
+                ui.painter(),
+                Rect::from_center_size(
+                    pos2(rect.right() - 12.0, rect.center().y),
+                    Vec2::splat(14.0 * rt.scale),
+                ),
+                Icon::Check,
+                IconStyle {
+                    active: true,
+                    ..IconStyle::new(p.positive)
+                },
             );
         }
     }
@@ -375,7 +389,7 @@ fn draw_profile_row(
     enabled && resp.clicked()
 }
 
-fn draw_utility_icon(ui: &mut Ui, glyph: &str, hint: &str, enabled: bool, danger: bool) -> bool {
+fn draw_utility_icon(ui: &mut Ui, glyph: Icon, hint: &str, enabled: bool, danger: bool) -> bool {
     let p = Palette::get(ui);
     let rt = ThemeRuntime::get(ui.ctx());
     let (rect, resp) = ui.allocate_exact_size(
@@ -405,12 +419,14 @@ fn draw_utility_icon(ui: &mut Ui, glyph: &str, hint: &str, enabled: bool, danger
         } else {
             p.subtle
         };
-        ui.painter().text(
-            rect.center(),
-            Align2::CENTER_CENTER,
+        icons::paint(
+            ui.painter(),
+            Rect::from_center_size(rect.center(), Vec2::splat(15.0 * rt.scale)),
             glyph,
-            icon_font(15.0),
-            color,
+            IconStyle {
+                high_contrast: high_contrast_palette(&p),
+                ..IconStyle::new(color)
+            },
         );
     }
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, hint));
@@ -631,7 +647,7 @@ fn render_body(
         if draw_mode_tile(
             ui,
             tile_w,
-            icon::DESKTOP,
+            Icon::Proxy,
             l.t("Прокси", "Proxy"),
             link.desired.system_proxy,
             can_proxy,
@@ -646,9 +662,9 @@ fn render_body(
             ui,
             tile_w,
             if cap.privileged {
-                icon::SHIELD_CHECK
+                Icon::Tunnel
             } else {
-                icon::SHIELD
+                Icon::Shield
             },
             "TUN",
             link.desired.tun,
@@ -663,7 +679,7 @@ fn render_body(
         if draw_mode_tile(
             ui,
             tile_w,
-            icon::GLOBE,
+            Icon::Dns,
             "DNS",
             link.desired.system_dns,
             can_dns,
@@ -746,16 +762,22 @@ fn render_body(
         },
     );
     if ui.is_rect_visible(search_rect) {
+        let hc = high_contrast_palette(&p);
         if ready && search_resp.hovered() {
             ui.painter().rect_filled(search_rect, rt.radius, p.hovered);
         }
         let fg = if ready { p.text } else { p.subtle };
-        ui.painter().text(
-            pos2(search_rect.left() + 10.0, search_rect.center().y),
-            Align2::LEFT_CENTER,
-            icon::MAGNIFYING_GLASS,
-            icon_font(14.0),
-            p.subtle,
+        icons::paint(
+            ui.painter(),
+            Rect::from_center_size(
+                pos2(search_rect.left() + 17.0, search_rect.center().y),
+                Vec2::splat(14.0 * rt.scale),
+            ),
+            Icon::Search,
+            IconStyle {
+                high_contrast: hc,
+                ..IconStyle::new(p.subtle)
+            },
         );
         ui.painter().text(
             pos2(search_rect.left() + 30.0, search_rect.center().y),
@@ -764,12 +786,17 @@ fn render_body(
             body(rt.body_size - 0.5),
             fg,
         );
-        ui.painter().text(
-            pos2(search_rect.right() - 10.0, search_rect.center().y),
-            Align2::RIGHT_CENTER,
-            icon::CARET_RIGHT,
-            icon_font(13.0),
-            p.subtle,
+        icons::paint(
+            ui.painter(),
+            Rect::from_center_size(
+                pos2(search_rect.right() - 16.0, search_rect.center().y),
+                Vec2::splat(13.0 * rt.scale),
+            ),
+            Icon::ChevronRight,
+            IconStyle {
+                high_contrast: hc,
+                ..IconStyle::new(p.subtle)
+            },
         );
     }
     search_resp.widget_info(|| {
@@ -787,9 +814,9 @@ fn render_body(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         for (glyph, label, action) in [
-            (icon::GIT_BRANCH, l.t("Маршрут", "Route"), Action::Route),
+            (Icon::Route, l.t("Маршрут", "Route"), Action::Route),
             (
-                icon::PLUS,
+                Icon::Plus,
                 l.t("Исключение", "Exception"),
                 Action::Exception,
             ),
@@ -830,7 +857,7 @@ fn render_body(
                 child.centered_and_justified(|ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 5.0;
-                        ui.label(RichText::new(glyph).font(icon_font(13.5)).color(fg));
+                        c::glyph(ui, glyph, 13.5, fg);
                         ui.add(
                             egui::Label::new(
                                 RichText::new(label)
@@ -880,7 +907,7 @@ fn render_body(
                 ui.spacing_mut().item_spacing.x = 2.0;
                 if draw_utility_icon(
                     ui,
-                    icon::SIGN_OUT,
+                    Icon::Quit,
                     l.t("Выйти", "Quit"),
                     link.phase != Phase::Closing,
                     true,
@@ -889,14 +916,14 @@ fn render_body(
                 }
                 if draw_utility_icon(
                     ui,
-                    icon::ARROWS_CLOCKWISE,
+                    Icon::Refresh,
                     l.t("Перезапустить ядро", "Restart core"),
                     ready || (!blocked && link.phase == Phase::Offline),
                     false,
                 ) {
                     command = Some(TrayCommand::RestartCore);
                 }
-                if draw_utility_icon(ui, icon::GEAR, l.settings(), true, false) {
+                if draw_utility_icon(ui, Icon::Settings, l.settings(), true, false) {
                     command = Some(TrayCommand::Action(Action::Settings));
                 }
             });

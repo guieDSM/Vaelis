@@ -1,6 +1,7 @@
 //! List legacy identities without reading the archived secrets. Only an
 //! explicit export requests the chunks. Never render the document in egui.
 use super::*;
+use crate::design::icons::Icon;
 use dto::{LegacyCategory, LegacyChunk, LegacyItem, Secret};
 
 const LIMIT: u16 = 64;
@@ -150,7 +151,7 @@ impl App {
                     } else {
                         l.t("Оригинал", "Original")
                     };
-                    if c::action_row(ui, icon::FILE_TEXT, &title(l, item), note).clicked() {
+                    if c::action_row(ui, Icon::File, &title(l, item), note).clicked() {
                         a.selected = Some(item);
                     }
                 }

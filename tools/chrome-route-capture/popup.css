@@ -1,0 +1,99 @@
+:root {
+  color-scheme: dark;
+  --canvas: #0D0F14;
+  --surface: #151822;
+  --field: #1B202C;
+  --divider: #2D3442;
+  --outline: #414B5E;
+  --text: #EEF1F7;
+  --secondary: #AEB6C8;
+  --accent: #A5DFD9;
+  --ink: #10141A;
+  --success: #91D6D1;
+  --error: #FF9EA9;
+  font: 13px/1.4 "Segoe UI", system-ui, sans-serif;
+  color: var(--text);
+  background: var(--canvas);
+  scrollbar-color: var(--outline) transparent;
+}
+* { box-sizing: border-box; }
+::selection { color: var(--ink); background: var(--accent); }
+[hidden] { display: none; }
+body { margin: 0; width: 392px; max-height: 590px; overflow-y: auto; }
+main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 16px; }
+header, .heading, .row, button, .search { display: flex; align-items: center; gap: 10px; }
+h1, h2, p { margin: 0; }
+h1 { font-size: 18px; line-height: 1.2; font-weight: 600; }
+h2 { font-size: 13px; font-weight: 600; }
+p, footer, .meta, .count, .empty { color: var(--secondary); }
+#subtitle, footer, .meta, .count, #host-overflow, #payload-meta { font-size: 12px; }
+#pill, #delivery, #host-count {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--secondary);
+  font-variant-numeric: tabular-nums;
+}
+#pill {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid var(--divider);
+  border-radius: 20px;
+  padding: 5px 10px;
+  background: var(--surface);
+}
+#pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+#pill.success, #delivery.success { color: var(--success); }
+#pill.error, #delivery.error, #status.error, .issue { color: var(--error); }
+#status { margin-bottom: 10px; }
+button, input { font: inherit; color: inherit; width: 100%; }
+button {
+  background: var(--field);
+  border: 1px solid var(--outline);
+  border-radius: 12px;
+  justify-content: center;
+  font-weight: 600;
+  cursor: pointer;
+  min-height: 36px;
+}
+#primary { min-height: 44px; font-size: 14px; color: var(--ink); background: var(--accent); border: none; }
+#primary:enabled:hover { background: var(--success); }
+#restart { margin-top: 8px; }
+#restart:hover { border-color: var(--accent); }
+button:disabled { cursor: progress; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+#primary svg > * { display: none; }
+#primary.record .record, #primary.send .send, #primary.retry .retry, #primary.busy .spinner { display: block; }
+@media (prefers-reduced-motion: no-preference) {
+  button { transition: background-color 140ms ease-out, border-color 140ms ease-out; }
+  .busy svg { animation: spin 900ms linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+}
+section { background: var(--surface); padding: 14px; border-radius: 14px; border: 1px solid var(--divider); }
+#host-count { color: var(--accent); }
+.search { position: relative; margin-top: 10px; }
+.search svg { position: absolute; left: 10px; pointer-events: none; color: var(--secondary); width: 16px; }
+input {
+  min-width: 0;
+  background: var(--field);
+  border: 1px solid var(--outline);
+  border-radius: 9px;
+  height: 36px;
+  padding: 0 10px 0 34px;
+  caret-color: var(--accent);
+}
+input::placeholder { color: var(--secondary); opacity: 1; }
+.list { max-height: 128px; overflow-y: auto; scrollbar-width: thin; }
+main:has(#restart:not([hidden])) #hosts { max-height: 104px; }
+#hosts, #host-overflow, #payload-meta { margin-top: 8px; }
+.empty { padding: 12px 0 6px; text-align: center; text-wrap: balance; }
+.row { justify-content: space-between; align-items: baseline; padding: 7px 2px; }
+.row + .row { border-top: 1px solid var(--divider); }
+.row > div { min-width: 0; overflow-wrap: anywhere; }
+.host { font: 12px/1.45 ui-monospace, Consolas, monospace; }
+.count { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.meta { margin-top: 2px; }
+summary { color: var(--accent); cursor: pointer; margin-top: 8px; }
+footer { text-wrap: pretty; }

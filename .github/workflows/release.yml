@@ -126,6 +126,13 @@ jobs:
           cargo test --locked --test live_core -- --ignored --nocapture
           cargo test --locked --test e2e_flows -- --ignored --nocapture
 
+      - name: Test Chrome route capture and popup
+        shell: pwsh
+        run: |
+          node tools/chrome-route-capture/test_capture.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tools/chrome-route-capture/test_popup.mjs
+
       - name: Package Windows x64 Portable ZIP + Inno Setup Installer
         shell: pwsh
         run: |
@@ -161,9 +168,12 @@ jobs:
             -ConfigPath $tempCfg `
             -OutputDir $outDir | Out-Host
 
-          # Bundle Chrome route-capture extension alongside release assets
+          # Stage the same files at the ZIP root and verify every entry and hash.
+          . ./packaging/rust-windows/extension-assets.ps1
+          $extStage = Join-Path $env:RUNNER_TEMP 'chrome-route-capture'
+          Copy-ExtensionAssets -Destination $extStage
           $extZip = Join-Path $outDir "Vaelis-$ver-chrome-route-capture.zip"
-          Compress-Archive -Path 'tools/chrome-route-capture/*' -DestinationPath $extZip -Force
+          New-ExtensionZip -Root $extStage -Archive $extZip
           $extHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $extZip).Hash.ToLowerInvariant()
           [IO.File]::WriteAllText("$extZip.sha256", "$extHash  $([IO.Path]::GetFileName($extZip))`n", [Text.UTF8Encoding]::new($false))
 
@@ -236,7 +246,16 @@ jobs:
           cp rust-core/target/release/vaelis-mcp "stage/${NAME}/vaelis-mcp"
           cp LICENSE "stage/${NAME}/LICENSE"
           chmod +x "stage/${NAME}/vaelis-ui" "stage/${NAME}/vaelis-core" "stage/${NAME}/vaelis-mcp"
+          EXT_DIR="${NAME}/tools/chrome-route-capture"
+          EXT_STAGE="stage/${EXT_DIR}" pwsh -NoProfile -Command '
+            $ErrorActionPreference = "Stop"
+            . ./packaging/rust-windows/extension-assets.ps1
+            Copy-ExtensionAssets -Destination $env:EXT_STAGE
+          '
           tar -C stage -czf "release-out/linux/${NAME}.tar.gz" "${NAME}"
+          VERIFY_DIR="$(mktemp -d)"
+          tar -xzf "release-out/linux/${NAME}.tar.gz" -C "$VERIFY_DIR" "$EXT_DIR"
+          diff -r "stage/$EXT_DIR" "$VERIFY_DIR/$EXT_DIR"
           (cd release-out/linux && sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256")
           ls -lh release-out/linux/
 

@@ -1,5 +1,8 @@
 use super::*;
-use crate::journal::LogFilter;
+use crate::{
+    design::icons::{self, Icon, IconStyle},
+    journal::LogFilter,
+};
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Tab {
@@ -53,7 +56,12 @@ impl App {
             c::title(ui, Page::Activity.name(l));
             if !self.store.jobs.is_empty() {
                 c::trailing(ui, |ui| {
-                    if c::plain(ui, l.t("Остановить задачи", "Cancel jobs"), icon::STOP).clicked()
+                    if c::plain(
+                        ui,
+                        l.t("Остановить задачи", "Cancel jobs"),
+                        Some(Icon::Stop),
+                    )
+                    .clicked()
                     {
                         for job_id in self.store.jobs.clone() {
                             self.store.queue(Op::Cancel { job_id }, Purpose::Cancel);
@@ -122,22 +130,18 @@ impl App {
                 137.,
             );
             c::trailing(ui, |ui| {
-                clear = c::tool(ui, icon::BROOM, l.t("Очистить журнал", "Clear log")).clicked();
-                save = c::tool(
-                    ui,
-                    icon::FILE_ARROW_DOWN,
-                    l.t("Сохранить журнал", "Save log"),
-                )
-                .clicked();
+                clear = c::tool(ui, Icon::Broom, l.t("Очистить журнал", "Clear log")).clicked();
+                save =
+                    c::tool(ui, Icon::FileDownload, l.t("Сохранить журнал", "Save log")).clicked();
                 copy = c::tool(
                     ui,
-                    icon::COPY,
+                    Icon::Copy,
                     l.t("Скопировать видимые записи", "Copy filtered log"),
                 )
                 .clicked();
                 toggle = c::tool(
                     ui,
-                    if active { icon::PLAY } else { icon::PAUSE },
+                    if active { Icon::Play } else { Icon::Pause },
                     if active {
                         l.t("Продолжить", "Resume")
                     } else {
@@ -210,7 +214,7 @@ impl App {
             let empty = log.total() == 0;
             c::empty(
                 ui,
-                icon::SCROLL,
+                Icon::Log,
                 if empty {
                     l.t("Журнал пуст", "Log is empty")
                 } else {
@@ -304,7 +308,7 @@ impl App {
             let busy = !self.store.jobs.is_empty() || self.store.pending(Purpose::Test);
             c::empty(
                 ui,
-                icon::PULSE,
+                Icon::Activity,
                 if busy {
                     l.t("Идёт проверка…", "Testing…")
                 } else {
@@ -317,7 +321,7 @@ impl App {
             );
             if !busy {
                 ui.vertical_centered(|ui| {
-                    if c::plain(ui, Page::Profiles.name(l), icon::STACK).clicked() {
+                    if c::plain(ui, Page::Profiles.name(l), Some(Icon::Profiles)).clicked() {
                         self.go(Page::Profiles);
                     }
                 });
@@ -353,21 +357,16 @@ impl App {
                     let (rect, _) =
                         ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::hover());
                     let summary = if let Some(e) = result.error {
-                        l.error(e.into()).to_string()
+                        Some(l.error(Issue::from_operation(e)).to_string())
                     } else if let Some(ip) = &result.exit_ip {
-                        format!("{}  {ip}", result.country.as_deref().unwrap_or_default())
+                        Some(format!(
+                            "{}  {ip}",
+                            result.country.as_deref().unwrap_or_default()
+                        ))
                     } else if result.bytes.down > 0 || result.bytes.up > 0 {
-                        [("↓", result.bytes.down), ("↑", result.bytes.up)]
-                            .into_iter()
-                            .filter(|(_, bytes)| *bytes > 0)
-                            .map(|(arrow, bytes)| {
-                                let bps = bytes.saturating_mul(8000).checked_div(result.elapsed_ms);
-                                format!("{arrow} {}", speedtest::speed(bps, l))
-                            })
-                            .collect::<Vec<_>>()
-                            .join("   ")
+                        None
                     } else {
-                        l.latency(result.latency_ms, false)
+                        Some(l.latency(result.latency_ms, false))
                     };
                     let w = rect.width() * 0.53;
                     let area = c::column(rect, 0., (w - 12.).max(0.));
@@ -399,18 +398,64 @@ impl App {
                             Align::LEFT,
                         );
                     }
-                    c::clipped(
-                        ui,
-                        c::column(rect, w, rect.width() - w - 8.),
-                        &summary,
-                        medium(rt.body_size),
-                        if result.error.is_some() {
-                            p.error
-                        } else {
-                            p.text
-                        },
-                        Align::RIGHT,
-                    );
+                    let summary_rect = c::column(rect, w, rect.width() - w - 8.);
+                    if let Some(summary) = &summary {
+                        c::clipped(
+                            ui,
+                            summary_rect,
+                            summary,
+                            medium(rt.body_size),
+                            if result.error.is_some() {
+                                p.error
+                            } else {
+                                p.text
+                            },
+                            Align::RIGHT,
+                        );
+                    } else {
+                        let mut x_end = summary_rect.right();
+                        for (icon_dir, bytes) in [
+                            (Icon::TrafficUp, result.bytes.up),
+                            (Icon::TrafficDown, result.bytes.down),
+                        ] {
+                            if bytes == 0 {
+                                continue;
+                            }
+                            let bps = bytes.saturating_mul(8000).checked_div(result.elapsed_ms);
+                            let label = speedtest::speed(bps, l);
+                            let galley =
+                                ui.painter()
+                                    .layout_no_wrap(label, medium(rt.body_size), p.text);
+                            let text_x = x_end - galley.size().x;
+                            if text_x < summary_rect.left() {
+                                break;
+                            }
+                            ui.painter()
+                                .with_clip_rect(ui.clip_rect().intersect(summary_rect))
+                                .galley(
+                                    pos2(text_x, summary_rect.center().y - galley.size().y * 0.5),
+                                    galley,
+                                    p.text,
+                                );
+                            let icon_side = 14. * rt.scale;
+                            let icon_x = text_x - 4. - icon_side * 0.5;
+                            if icon_x - icon_side * 0.5 >= summary_rect.left() {
+                                icons::paint(
+                                    ui.painter(),
+                                    Rect::from_center_size(
+                                        pos2(icon_x, summary_rect.center().y),
+                                        Vec2::splat(icon_side),
+                                    ),
+                                    icon_dir,
+                                    IconStyle {
+                                        high_contrast: hc,
+                                        ..IconStyle::new(p.subtle)
+                                    },
+                                );
+                            }
+                            x_end = text_x - icon_side - 14.;
+                        }
+                    }
                 }
             });
     }
@@ -436,7 +481,7 @@ impl App {
             c::trailing(ui, |ui| {
                 if c::tool(
                     ui,
-                    if a.paused { icon::PLAY } else { icon::PAUSE },
+                    if a.paused { Icon::Play } else { Icon::Pause },
                     if a.paused {
                         l.t("Продолжить", "Resume")
                     } else {
@@ -492,7 +537,7 @@ impl App {
         if !self.store.link.running() || a.matches.is_empty() {
             c::empty(
                 ui,
-                icon::NETWORK,
+                Icon::Network,
                 l.t("Нет соединений", "No connections"),
                 if self.store.link.running() {
                     l.t(
@@ -573,7 +618,7 @@ impl App {
                                     conn.process
                                 ));
                             }
-                            let more = c::tool(ui, icon::DOTS_THREE, l.t("Действия", "Actions"));
+                            let more = c::tool(ui, Icon::More, l.t("Действия", "Actions"));
                             egui::Popup::menu(&more).show(|ui| {
                                 if !conn.domain.is_empty() && ui.button(l.exception()).clicked() {
                                     exception = Some(conn.domain.clone());

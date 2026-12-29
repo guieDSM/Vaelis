@@ -1,5 +1,5 @@
 use super::*;
-use crate::routes::Target;
+use crate::{design::icons::Icon, routes::Target};
 use std::collections::BTreeMap;
 use zeroize::Zeroize;
 
@@ -309,6 +309,8 @@ impl App {
                 form.candidate(&host);
             }
         }
+        self.capturing = None;
+        self.acknowledge_extension_setup();
     }
     pub(super) fn end_capture(&mut self) {
         if self.capturing.take().is_some() && self.store.link.ready() {
@@ -324,14 +326,14 @@ impl App {
     pub(super) fn exception_editor(&mut self, ui: &mut Ui, form: &mut Exceptions) -> bool {
         let l = self.prefs.lang;
         let p = Palette::get(ui);
-        if ui.ctx().content_rect().height() < 600. {
+        let compact = ui.ctx().content_rect().height() < 600.;
+        if compact || form.expanded {
             ui.spacing_mut().item_spacing.y = 3.;
         }
         if dialog_header(ui, l, l.exception()) {
             return true;
         }
         let previous = form.kind;
-        let compact = ui.ctx().content_rect().height() < 600.;
         ui.horizontal_wrapped(|ui| {
             for (kind, label) in [
                 (
@@ -407,11 +409,11 @@ impl App {
                 if c::button(
                     ui,
                     l.t("Связанные домены", "Related domains"),
-                    if form.expanded {
-                        icon::CARET_UP
+                    Some(if form.expanded {
+                        Icon::ChevronUp
                     } else {
-                        icon::CARET_DOWN
-                    },
+                        Icon::ChevronDown
+                    }),
                     c::Kind::Quiet,
                 )
                 .clicked()
@@ -437,7 +439,7 @@ impl App {
                                     } else {
                                         l.t("Начать захват", "Start capture")
                                     },
-                                    if enabled { icon::STOP } else { icon::PULSE },
+                                    Some(if enabled { Icon::Stop } else { Icon::Activity }),
                                 )
                                 .clicked()
                                 {
@@ -461,7 +463,8 @@ impl App {
                                 }
                             },
                         );
-                        if c::plain(ui, l.t("Открыть HAR", "Open HAR"), icon::FILE_PLUS).clicked()
+                        if c::plain(ui, l.t("Открыть HAR", "Open HAR"), Some(Icon::FileAdd))
+                            .clicked()
                         {
                             self.file(ui.ctx(), FileJob::Read(None, Destination::Har));
                         }
@@ -481,16 +484,20 @@ impl App {
                             ),
                         );
                     }
+                    self.extension_onboarding(ui, true, false);
                     if !form.candidates.is_empty() {
                         ScrollArea::vertical()
                             .id_salt("hosts")
-                            .max_height(120.)
+                            .max_height(88.)
                             .show(ui, |ui| {
                                 for (host, checked) in &mut form.candidates {
                                     changed |= c::checkbox(ui, checked, host).changed();
                                 }
                             });
                     }
+                }
+                if form.expanded {
+                    ui.spacing_mut().item_spacing.y = 3.;
                 }
             }
             Kind::App => {
@@ -503,7 +510,12 @@ impl App {
                     form.input.push_str(&path);
                     changed = true;
                 }
-                if c::plain(ui, l.t("Выбрать файл…", "Choose file…"), icon::FOLDER_OPEN).clicked()
+                if c::plain(
+                    ui,
+                    l.t("Выбрать файл…", "Choose file…"),
+                    Some(Icon::FolderOpen),
+                )
+                .clicked()
                 {
                     self.file(ui.ctx(), FileJob::Read(None, Destination::Application));
                 }
@@ -569,7 +581,7 @@ impl App {
             c::field_label(ui, l.t("Пойдут напрямую", "Direct connections"));
             ScrollArea::vertical()
                 .id_salt("targets")
-                .max_height(82.)
+                .max_height(if form.expanded { 56. } else { 82. })
                 .show(ui, |ui| {
                     for entry in &form.preview {
                         let label = match entry {
@@ -585,7 +597,7 @@ impl App {
         c::field_label(ui, l.t("Профили маршрутизации", "Routing profiles"));
         ScrollArea::vertical()
             .id_salt("apply_to")
-            .max_height(115.)
+            .max_height(if form.expanded { 68. } else { 115. })
             .show(ui, |ui| {
                 for route in &self.store.routes {
                     let mut selected = form.routes.contains(&route.id);

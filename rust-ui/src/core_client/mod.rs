@@ -124,6 +124,16 @@ fn channel(wake: impl Fn() + Send + Sync + 'static) -> (Client, Worker) {
     )
 }
 
+impl Issue {
+    /// A response from the core means IPC succeeded, even when the work timed out.
+    pub(crate) fn from_operation(error: dto::Error) -> Self {
+        match error {
+            dto::Error::Timeout => Self::OperationTimeout,
+            other => Self::from(other),
+        }
+    }
+}
+
 impl From<dto::Error> for Issue {
     fn from(error: dto::Error) -> Self {
         use dto::Error::*;

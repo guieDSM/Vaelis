@@ -1,8 +1,12 @@
-//! Reusable point-sized controls. Custom painting uses the same interaction
-//! response for pointer, focus, keyboard activation and accessibility metadata.
-use super::tokens::*;
+//! Reusable point-sized controls with custom Vaelis vector pictograms.
+//! Custom painting uses the same interaction response for pointer, focus,
+//! keyboard activation and accessibility metadata.
+use super::{
+    icons::{self, Icon, IconStyle},
+    themes::{best_on_color, high_contrast_palette},
+    tokens::*,
+};
 use eframe::egui::{self, *};
-use egui_phosphor::regular as icon;
 
 pub fn title(ui: &mut Ui, text: &str) {
     let rt = super::themes::ThemeRuntime::get(ui.ctx());
@@ -56,10 +60,18 @@ pub fn trailing<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 pub fn surface<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
+    surface_with_margin(ui, Margin::symmetric(16, 8), content)
+}
+
+pub fn surface_with_margin<R>(
+    ui: &mut Ui,
+    margin: Margin,
+    content: impl FnOnce(&mut Ui) -> R,
+) -> R {
     let rt = super::themes::ThemeRuntime::get(ui.ctx());
     Frame::new()
         .fill(Palette::get(ui).panel)
-        .inner_margin(Margin::symmetric(16, 8))
+        .inner_margin(margin)
         .corner_radius(rt.group_radius)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -180,8 +192,34 @@ pub fn multi(ui: &mut Ui, label: &str, value: &mut String, rows: usize) -> Respo
     .labelled_by(name.id)
 }
 
-pub fn glyph(ui: &mut Ui, icon: &str, pt: f32, color: Color32) -> Response {
-    ui.add(Label::new(RichText::new(icon).font(icon_font(pt)).color(color)).selectable(false))
+pub fn glyph(ui: &mut Ui, icon: Icon, pt: f32, color: Color32) -> Response {
+    let p = Palette::get(ui);
+    let rt = super::themes::ThemeRuntime::get(ui.ctx());
+    glyph_styled(
+        ui,
+        icon,
+        pt,
+        IconStyle {
+            high_contrast: high_contrast_palette(&p),
+            ..IconStyle::new(color)
+        },
+        rt.scale,
+    )
+}
+
+pub(crate) fn glyph_styled(
+    ui: &mut Ui,
+    icon: Icon,
+    pt: f32,
+    style: IconStyle,
+    scale: f32,
+) -> Response {
+    let side = (pt * scale).round();
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        icons::paint(ui.painter(), rect, icon, style);
+    }
+    response
 }
 
 pub fn focus(ui: &Ui, r: &Response, radius: u8) {
@@ -205,23 +243,52 @@ pub enum Kind {
     Selected,
 }
 
-pub fn button(ui: &mut Ui, label: &str, symbol: &str, kind: Kind) -> Response {
+#[allow(clippy::too_many_arguments)]
+pub fn button_sized(
+    ui: &mut Ui,
+    label: &str,
+    symbol: Option<Icon>,
+    kind: Kind,
+    min_size: Vec2,
+    pad_x: f32,
+    font_pt: f32,
+    icon_pt: f32,
+    gap: f32,
+    corner_radius: Option<u8>,
+    explicit_id: Option<Id>,
+) -> Response {
     let is_icon = label.is_empty();
     let p = Palette::get(ui);
     let rt = super::themes::ThemeRuntime::get(ui.ctx());
-    let radius = rt.radius;
-    let height = rt.control;
+    let hc = high_contrast_palette(&p);
+    let radius = corner_radius.unwrap_or(rt.radius);
+    let height = min_size.y.max(rt.control);
     let galley = ui
         .painter()
-        .layout_no_wrap(label.into(), medium(rt.body_size), p.text);
-    let gap = if symbol.is_empty() || is_icon { 0. } else { 6. };
-    let icon_width = if symbol.is_empty() { 0. } else { layout::ICON };
-    let width = if is_icon {
+        .layout_no_wrap(label.into(), medium(font_pt), p.text);
+    let icon_gap = if symbol.is_none() || is_icon {
+        0.
+    } else {
+        gap * rt.scale
+    };
+    let icon_width = if symbol.is_none() {
+        0.
+    } else {
+        (icon_pt * rt.scale).round()
+    };
+    let raw_width = if is_icon {
         height
     } else {
-        galley.size().x.ceil() + if kind == Kind::Quiet { 16. } else { 24. } + icon_width + gap
+        galley.size().x.ceil() + pad_x * 2. + icon_width + icon_gap
     };
-    let (rect, r) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    let width = raw_width.max(min_size.x);
+    let (rect, r) = if let Some(id) = explicit_id {
+        let (_, rect) = ui.allocate_space(vec2(width, height));
+        let r = ui.interact(rect, id, Sense::click());
+        (rect, r)
+    } else {
+        ui.allocate_exact_size(vec2(width, height), Sense::click())
+    };
     if !is_icon {
         r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label));
     }
@@ -229,7 +296,7 @@ pub fn button(ui: &mut Ui, label: &str, symbol: &str, kind: Kind) -> Response {
     let hover = r.hovered();
     let (bg, fg) = match kind {
         Kind::Primary => (p.primary, p.on_primary),
-        Kind::Danger => (p.danger, super::themes::best_on_color(p.danger)),
+        Kind::Danger => (p.danger, best_on_color(p.danger)),
         Kind::Default => (
             if pressed {
                 p.pressed
@@ -276,19 +343,35 @@ pub fn button(ui: &mut Ui, label: &str, symbol: &str, kind: Kind) -> Response {
     if kind == Kind::Default {
         ui.painter()
             .rect_stroke(b, radius, Stroke::new(1_f32, p.outline), StrokeKind::Inside);
+    } else if kind == Kind::Selected {
+        ui.painter().rect_stroke(
+            b,
+            radius,
+            Stroke::new(1_f32, p.outline.gamma_multiply(0.65)),
+            StrokeKind::Inside,
+        );
     }
-    let x = rect.center().x - (galley.size().x + icon_width + gap) / 2.;
-    if !symbol.is_empty() {
-        ui.painter().text(
+    let x = rect.center().x - (galley.size().x + icon_width + icon_gap) / 2.;
+    if let Some(icon) = symbol {
+        let icon_rect = Rect::from_center_size(
             pos2(x + icon_width / 2., rect.center().y),
-            Align2::CENTER_CENTER,
-            symbol,
-            icon_font(layout::ICON),
-            fg,
+            Vec2::splat(icon_width),
+        );
+        icons::paint(
+            ui.painter(),
+            icon_rect,
+            icon,
+            IconStyle {
+                high_contrast: hc,
+                ..IconStyle::new(fg)
+            },
         );
     }
     if !is_icon {
-        let pos = pos2(x + icon_width + gap, rect.center().y - galley.size().y / 2.);
+        let pos = pos2(
+            x + icon_width + icon_gap,
+            rect.center().y - galley.size().y / 2.,
+        );
         ui.painter()
             .galley_with_override_text_color(pos, galley, fg);
     }
@@ -296,17 +379,136 @@ pub fn button(ui: &mut Ui, label: &str, symbol: &str, kind: Kind) -> Response {
     r.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-pub fn primary(ui: &mut Ui, label: &str, symbol: &str) -> Response {
+pub fn button(ui: &mut Ui, label: &str, symbol: Option<Icon>, kind: Kind) -> Response {
+    let rt = super::themes::ThemeRuntime::get(ui.ctx());
+    let pad_x = if kind == Kind::Quiet { 8. } else { 12. };
+    button_sized(
+        ui,
+        label,
+        symbol,
+        kind,
+        Vec2::ZERO,
+        pad_x,
+        rt.body_size,
+        layout::ICON,
+        6.,
+        None,
+        None,
+    )
+}
+
+pub fn hero_action(
+    ui: &mut Ui,
+    label: &str,
+    symbol: Icon,
+    primary_style: bool,
+    compact: bool,
+) -> Response {
+    let rt = super::themes::ThemeRuntime::get(ui.ctx());
+    let p = Palette::get(ui);
+    let hc = high_contrast_palette(&p);
+    let (min_w, h, pad_x, font_base, icon_base, gap, radius) = if compact {
+        (156., 42., 16., 15., 20., 8., 11)
+    } else {
+        (176., 46., 20., 16., 21., 9., 13)
+    };
+    let width_min = (min_w * rt.scale.max(0.95)).round();
+    let height = (h * rt.scale.max(0.95)).round();
+    if primary_style {
+        return button_sized(
+            ui,
+            label,
+            Some(symbol),
+            Kind::Primary,
+            vec2(width_min, height),
+            pad_x,
+            font_base * rt.scale,
+            icon_base,
+            gap,
+            Some(radius),
+            None,
+        );
+    }
+    // Confident filled secondary Disconnect button (no destructive red on ordinary state).
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.into(), medium(font_base * rt.scale), p.text);
+    let icon_w = (icon_base * rt.scale).round();
+    let gap_scaled = gap * rt.scale;
+    let total_w = (galley.size().x.ceil() + pad_x * 2. + icon_w + gap_scaled).max(width_min);
+    let (rect, r) = ui.allocate_exact_size(vec2(total_w, height), Sense::click());
+    r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label));
+    let pressed = r.is_pointer_button_down_on();
+    let hover = r.hovered();
+    let bg = if pressed {
+        p.pressed
+    } else if hover {
+        p.hovered
+    } else {
+        p.selected
+    };
+    let b = if pressed { rect.shrink(0.8) } else { rect };
+    ui.painter().rect_filled(b, radius, bg);
+    ui.painter().rect_stroke(
+        b,
+        radius,
+        Stroke::new(1_f32, if hover { p.tint } else { p.outline }),
+        StrokeKind::Inside,
+    );
+    let fg = p.text;
+    let x = rect.center().x - (galley.size().x + icon_w + gap_scaled) / 2.;
+    icons::paint(
+        ui.painter(),
+        Rect::from_center_size(pos2(x + icon_w / 2., rect.center().y), Vec2::splat(icon_w)),
+        symbol,
+        IconStyle {
+            active: true,
+            high_contrast: hc,
+            ..IconStyle::new(fg)
+        },
+    );
+    ui.painter().galley_with_override_text_color(
+        pos2(
+            x + icon_w + gap_scaled,
+            rect.center().y - galley.size().y / 2.,
+        ),
+        galley,
+        fg,
+    );
+    focus(ui, &r, radius);
+    r.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+pub fn primary(ui: &mut Ui, label: &str, symbol: Option<Icon>) -> Response {
     button(ui, label, symbol, Kind::Primary)
 }
-pub fn plain(ui: &mut Ui, label: &str, symbol: &str) -> Response {
+pub fn plain(ui: &mut Ui, label: &str, symbol: Option<Icon>) -> Response {
     button(ui, label, symbol, Kind::Default)
 }
 pub fn quiet(ui: &mut Ui, label: &str) -> Response {
-    button(ui, label, "", Kind::Quiet)
+    button(ui, label, None, Kind::Quiet)
 }
-pub fn tool(ui: &mut Ui, symbol: &str, label: &str) -> Response {
-    let r = button(ui, "", symbol, Kind::Quiet);
+pub fn tool(ui: &mut Ui, symbol: Icon, label: &str) -> Response {
+    let r = button(ui, "", Some(symbol), Kind::Quiet);
+    r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label));
+    r.on_hover_text(label)
+}
+
+pub fn tool_with_id(ui: &mut Ui, id: Id, symbol: Icon, label: &str) -> Response {
+    let rt = super::themes::ThemeRuntime::get(ui.ctx());
+    let r = button_sized(
+        ui,
+        "",
+        Some(symbol),
+        Kind::Quiet,
+        Vec2::ZERO,
+        0.,
+        rt.body_size,
+        layout::ICON,
+        0.,
+        None,
+        Some(id),
+    );
     r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label));
     r.on_hover_text(label)
 }
@@ -328,6 +530,7 @@ pub fn search(
         Stroke::new(1_f32, p.outline)
     };
     let rt = super::themes::ThemeRuntime::get(ui.ctx());
+    let hc = high_contrast_palette(&p);
     Frame::new()
         .fill(p.field)
         .stroke(stroke)
@@ -336,7 +539,7 @@ pub fn search(
         .show(ui, |ui| {
             ui.set_width((width - 21.).max(64.));
             line(ui, rt.control, |ui| {
-                glyph(ui, icon::MAGNIFYING_GLASS, 17., p.subtle);
+                glyph(ui, Icon::Search, 17., p.subtle);
                 let mut r = ui.add(
                     TextEdit::singleline(value)
                         .id(id)
@@ -350,15 +553,19 @@ pub fn search(
                     r.request_focus();
                 }
                 if !value.is_empty() {
-                    let clear = ui.add(
-                        Button::new(
-                            RichText::new(icon::X_CIRCLE)
-                                .font(icon_font(16.))
-                                .color(p.subtle),
-                        )
-                        .frame(false)
-                        .min_size(vec2(16., 18.)),
-                    );
+                    let (crect, clear) = ui.allocate_exact_size(vec2(18., 18.), Sense::click());
+                    if ui.is_rect_visible(crect) {
+                        icons::paint(
+                            ui.painter(),
+                            Rect::from_center_size(crect.center(), Vec2::splat(16. * rt.scale)),
+                            Icon::Clear,
+                            IconStyle {
+                                high_contrast: hc,
+                                ..IconStyle::new(if clear.hovered() { p.text } else { p.subtle })
+                            },
+                        );
+                    }
+                    let clear = clear.on_hover_cursor(CursorIcon::PointingHand);
                     clear.widget_info(|| {
                         WidgetInfo::labeled(
                             WidgetType::Button,
@@ -498,18 +705,21 @@ pub fn checkbox(ui: &mut Ui, checked: &mut bool, text: impl Into<WidgetText>) ->
 
 pub fn caret_icon(ui: &mut Ui, openness: f32, response: &Response) {
     let p = Palette::get(ui);
+    let rt = super::themes::ThemeRuntime::get(ui.ctx());
     let color = if response.hovered() { p.tint } else { p.subtle };
-    let symbol = if openness > 0.5 {
-        icon::CARET_DOWN
+    let icon = if openness > 0.5 {
+        Icon::ChevronDown
     } else {
-        icon::CARET_RIGHT
+        Icon::ChevronRight
     };
-    ui.painter().text(
-        response.rect.center(),
-        Align2::CENTER_CENTER,
-        symbol,
-        icon_font(14.),
-        color,
+    icons::paint(
+        ui.painter(),
+        Rect::from_center_size(response.rect.center(), Vec2::splat(14. * rt.scale)),
+        icon,
+        IconStyle {
+            high_contrast: high_contrast_palette(&p),
+            ..IconStyle::new(color)
+        },
     );
 }
 
@@ -524,7 +734,7 @@ pub fn choice<T: Copy + PartialEq>(ui: &mut Ui, current: &mut T, value: T, label
     let r = button(
         ui,
         label,
-        "",
+        None,
         if *current == value {
             Kind::Selected
         } else {
@@ -581,15 +791,22 @@ pub fn row_background(ui: &Ui, r: &Response, selected: bool) {
     focus(ui, r, radius);
 }
 
-pub fn action_row(ui: &mut Ui, symbol: &str, label: &str, value: &str) -> Response {
+pub fn action_row(ui: &mut Ui, symbol: Icon, label: &str, value: &str) -> Response {
+    let height = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+    action_row_sized(ui, symbol, label, value, height)
+}
+
+pub fn action_row_sized(
+    ui: &mut Ui,
+    symbol: Icon,
+    label: &str,
+    value: &str,
+    height: f32,
+) -> Response {
     let p = Palette::get(ui);
-    let (rect, r) = ui.allocate_exact_size(
-        vec2(
-            ui.available_width(),
-            ui.spacing().interact_size.y + ui.spacing().item_spacing.y,
-        ),
-        Sense::click(),
-    );
+    let rt = super::themes::ThemeRuntime::get(ui.ctx());
+    let hc = high_contrast_palette(&p);
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     row_background(ui, &r, false);
     r.widget_info(|| {
         WidgetInfo::labeled(
@@ -599,14 +816,16 @@ pub fn action_row(ui: &mut Ui, symbol: &str, label: &str, value: &str) -> Respon
         )
     });
     let y = rect.center().y;
-    ui.painter().text(
-        pos2(rect.left() + 14., y),
-        Align2::CENTER_CENTER,
+    icons::paint(
+        ui.painter(),
+        Rect::from_center_size(pos2(rect.left() + 14., y), Vec2::splat(19. * rt.scale)),
         symbol,
-        icon_font(19.),
-        p.subtle,
+        IconStyle {
+            high_contrast: hc,
+            ..IconStyle::new(p.subtle)
+        },
     );
-    let label_size = super::themes::ThemeRuntime::get(ui.ctx()).label_size;
+    let label_size = rt.label_size;
     let width = (rect.width() - 74.).max(0.);
     let details = ui
         .painter()
@@ -628,12 +847,14 @@ pub fn action_row(ui: &mut Ui, symbol: &str, label: &str, value: &str) -> Respon
         p.text,
         Align::RIGHT,
     );
-    ui.painter().text(
-        pos2(rect.right() - 9., y),
-        Align2::CENTER_CENTER,
-        icon::CARET_RIGHT,
-        icon_font(14.),
-        p.subtle,
+    icons::paint(
+        ui.painter(),
+        Rect::from_center_size(pos2(rect.right() - 9., y), Vec2::splat(14. * rt.scale)),
+        Icon::ChevronRight,
+        IconStyle {
+            high_contrast: hc,
+            ..IconStyle::new(p.subtle)
+        },
     );
     let r = r.on_hover_cursor(CursorIcon::PointingHand);
     if cut || label_cut {
@@ -643,7 +864,7 @@ pub fn action_row(ui: &mut Ui, symbol: &str, label: &str, value: &str) -> Respon
     }
 }
 
-pub fn empty(ui: &mut Ui, symbol: &str, headline: &str, message: &str) {
+pub fn empty(ui: &mut Ui, symbol: Icon, headline: &str, message: &str) {
     let p = Palette::get(ui);
     ui.vertical_centered(|ui| {
         ui.add_space(36.);
@@ -653,6 +874,105 @@ pub fn empty(ui: &mut Ui, symbol: &str, headline: &str, message: &str) {
         secondary(ui, message);
         ui.add_space(12.);
     });
+}
+
+/// Prominent server identity layout tailored for the Home status card.
+pub(crate) fn home_server_identity(
+    ui: &mut Ui,
+    label: &crate::server_label::ServerLabel,
+    lang: crate::i18n::Lang,
+    group: Option<&str>,
+    high_contrast: bool,
+) {
+    use crate::server_label::CategoryIcon;
+    let p = Palette::get(ui);
+    let rt = super::themes::ThemeRuntime::get(ui.ctx());
+    let conflict = if label.measured_conflict {
+        Some(lang.t("Страна выхода не совпадает", "Exit country mismatch"))
+    } else if label.conflict {
+        Some(lang.t("Конфликт стран", "Conflicting countries"))
+    } else {
+        None
+    };
+    let mut inline_tags: Vec<String> = label.tags.iter().take(2).map(|t| t.text.clone()).collect();
+    if label.tags.len() > 2 {
+        inline_tags.push(format!("+{}", label.tags.len() - 2));
+    }
+    if let Some(multiplier) = &label.multiplier_text {
+        inline_tags.push(multiplier.clone());
+    }
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.;
+        if let Some(flag) = label
+            .declared_country
+            .or(label.declared_region)
+            .or(label.measured_country)
+        {
+            if !high_contrast {
+                super::flags::draw_flag_code(ui, flag.as_str(), flag.name(lang), false);
+            }
+        } else {
+            let category = label.category_icon.unwrap_or(CategoryIcon::Globe);
+            super::category_icons::draw_category_icon(ui, category, lang);
+        }
+        ui.add(
+            Label::new(
+                RichText::new(&label.short_label)
+                    .font(medium(18. * rt.scale))
+                    .color(p.text),
+            )
+            .truncate(),
+        )
+        .on_hover_text(&label.raw_safe);
+        if !inline_tags.is_empty() && ui.available_width() > 48. {
+            let tag_text = inline_tags.join(" · ");
+            ui.add(
+                Label::new(
+                    RichText::new(tag_text)
+                        .size(rt.caption_size)
+                        .color(p.subtle),
+                )
+                .truncate(),
+            )
+            .on_hover_text(&label.raw_safe);
+        }
+    });
+    if high_contrast
+        && let Some(flag) = label
+            .declared_country
+            .or(label.declared_region)
+            .or(label.measured_country)
+    {
+        ui.add_space(4.);
+        super::flags::draw_flag_code(ui, flag.as_str(), flag.name(lang), true);
+    }
+    if group.is_some() || conflict.is_some() {
+        ui.add_space(4.);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.;
+            if let Some(group) = group {
+                ui.add(
+                    Label::new(
+                        RichText::new(group)
+                            .size(rt.body_size - 0.5)
+                            .color(p.subtle),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(group);
+            }
+            if let Some(conflict) = conflict {
+                ui.add(
+                    Label::new(
+                        RichText::new(conflict)
+                            .size(rt.caption_size)
+                            .color(p.warning),
+                    )
+                    .truncate(),
+                );
+            }
+        });
+    }
 }
 
 /// Render the visual identity cleanly within the caller's row width:
@@ -795,31 +1115,37 @@ pub(crate) fn server_high_contrast(preset: &str) -> bool {
 }
 
 pub(crate) fn favorite_star(ui: &mut Ui, filled: bool, preset: &str) -> Response {
-    if !filled {
-        return button(ui, "", icon::STAR, Kind::Quiet);
-    }
     let rt = super::themes::ThemeRuntime::get(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(rt.control), Sense::click());
     let p = Palette::get(ui);
-    let color = if server_high_contrast(preset) || preset.ends_with("-mono") {
+    let hc = server_high_contrast(preset) || high_contrast_palette(&p);
+    let color = if !filled {
+        if response.hovered() { p.tint } else { p.subtle }
+    } else if hc || preset.ends_with("-mono") {
         p.tint
     } else if ui.visuals().dark_mode {
         Color32::from_rgb(255, 195, 61)
     } else {
         Color32::from_rgb(187, 112, 0)
     };
-    let mut mesh = Mesh::default();
-    mesh.colored_vertex(rect.center(), color);
-    for i in 0..10 {
-        let angle = (i as f32 * 0.2 - 0.5) * std::f32::consts::PI;
-        let radius = if i % 2 == 0 { 10. } else { 4.8 };
-        mesh.colored_vertex(
-            rect.center() + Vec2::angled(angle) * radius * rt.scale,
-            color,
+    if ui.is_rect_visible(rect) {
+        if filled && response.hovered() {
+            ui.painter().rect_filled(rect, rt.radius, p.hovered);
+        }
+        icons::paint(
+            ui.painter(),
+            Rect::from_center_size(
+                rect.center(),
+                Vec2::splat((layout::ICON * rt.scale).round()),
+            ),
+            Icon::Star,
+            IconStyle {
+                active: filled,
+                high_contrast: hc,
+                ..IconStyle::new(color)
+            },
         );
-        mesh.add_triangle(0, i + 1, (i + 1) % 10 + 1);
     }
-    ui.painter().add(Shape::mesh(mesh));
     focus(ui, &response, rt.radius);
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
@@ -871,7 +1197,7 @@ fn star_fill_and_group_bounds() {
                     });
                 });
                 let star = out.shapes.iter().any(|s| {
-                    matches!(&s.shape, Shape::Mesh(m) if m.indices.len() == 30 && m.vertices.len() == 11)
+                    matches!(&s.shape, Shape::Mesh(m) if m.indices.len() == 24 && m.vertices.len() == 10)
                 });
                 assert_eq!(star, filled);
                 let visible = out.shapes.iter().any(|s| {

@@ -1,4 +1,8 @@
 use super::*;
+use crate::design::{
+    icons::{self, Icon, IconStyle},
+    themes::high_contrast_palette,
+};
 
 fn modal_shell(ctx: &Context, id: egui::Id) -> egui::Modal {
     let style = ctx.style();
@@ -160,8 +164,8 @@ impl App {
             _ => 492.,
         };
         let compact = ctx.content_rect().height() < 600.;
-        let vertical_margin = if compact && matches!(dialog, Dialog::Exception(_)) {
-            36.
+        let vertical_margin = if matches!(dialog, Dialog::Exception(_)) {
+            if compact { 36. } else { 64. }
         } else if compact {
             62.
         } else {
@@ -220,7 +224,7 @@ impl App {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
-                            c::glyph(ui, icon::WARNING_CIRCLE, 16., p.error);
+                            c::glyph(ui, Icon::Warning, 16., p.error);
                             ui.add(
                                 egui::Label::new(RichText::new(l.error(issue)).color(p.error))
                                     .wrap(),
@@ -301,7 +305,7 @@ impl App {
                 if busy {
                     false
                 } else {
-                    c::plain(ui, l.close(), "").clicked()
+                    c::plain(ui, l.close(), None).clicked()
                 }
             }
             Dialog::RouteForm(form) => self.route_editor(ui, form),
@@ -645,7 +649,7 @@ impl App {
         if rows.is_empty() {
             c::empty(
                 ui,
-                icon::MAGNIFYING_GLASS,
+                Icon::Search,
                 l.t("Ничего не найдено", "No matches"),
                 l.t("Измените запрос.", "Try a different search."),
             );
@@ -767,12 +771,18 @@ impl App {
                     });
                     c::row_background(ui, &r, picker.cursor == Some(n));
                     if current == Some(id) {
-                        ui.painter().text(
-                            pos2(rect.left() + 16., rect.center().y),
-                            Align2::CENTER_CENTER,
-                            icon::CHECK,
-                            icon_font(18.),
-                            p.tint,
+                        icons::paint(
+                            ui.painter(),
+                            Rect::from_center_size(
+                                pos2(rect.left() + 16., rect.center().y),
+                                Vec2::splat(18. * rt.scale),
+                            ),
+                            Icon::Check,
+                            IconStyle {
+                                active: true,
+                                high_contrast: high_contrast_palette(&p),
+                                ..IconStyle::new(p.tint)
+                            },
                         );
                     }
                     let mut text = rect.shrink2(vec2(33., 0.));
@@ -802,7 +812,7 @@ impl App {
             let id = self.store.profiles[i].id;
             ui.horizontal_wrapped(|ui| {
                 ui.add_enabled_ui(self.store.link.ready(), |ui| {
-                    if c::primary(ui, l.connect(), icon::POWER).clicked() {
+                    if c::primary(ui, l.connect(), Some(Icon::Power)).clicked() {
                         choose = Some(id);
                         connect = true;
                     }
@@ -846,7 +856,7 @@ impl App {
 pub(super) fn dialog_header(ui: &mut Ui, l: Lang, title: &str) -> bool {
     let close = c::line(ui, 32., |ui| {
         c::section(ui, title);
-        c::trailing(ui, |ui| c::tool(ui, icon::X, l.close()).clicked())
+        c::trailing(ui, |ui| c::tool(ui, Icon::Close, l.close()).clicked())
     });
     ui.add_space(8.);
     close
@@ -875,7 +885,7 @@ pub(super) fn dialog_buttons(
                 if c::button(
                     ui,
                     label,
-                    "",
+                    None,
                     if danger {
                         c::Kind::Danger
                     } else {
@@ -887,7 +897,7 @@ pub(super) fn dialog_buttons(
                     action = Decision::Submit;
                 }
             });
-            if c::plain(ui, l.cancel(), "").clicked() {
+            if c::plain(ui, l.cancel(), None).clicked() {
                 action = Decision::Cancel;
             }
             action

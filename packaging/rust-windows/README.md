@@ -15,6 +15,23 @@
   - локализация RU/EN.
 - [build-installer.ps1](build-installer.ps1) — автоматически ищет `ISCC.exe` (в `PATH`, `Program Files (x86)`, `Program Files`, `%LOCALAPPDATA%\Programs`), переиспользует проверенную сборку `build-portable.ps1`, компилирует `installer.iss` и пишет `.sha256`.
 
+## Расширение браузера
+
+[extension-assets.ps1](extension-assets.ps1) берёт версию расширения из его [manifest.json](../../tools/chrome-route-capture/manifest.json) независимо от версии приложения. Скрипт копирует только файлы из явного списка, проверяет манифест, значки, локали RU/EN и контрольные суммы. Ссылки, точки повторной обработки и лишние файлы в подготовленной папке приводят к ошибке сборки.
+
+Portable и установщик включают `tools/chrome-route-capture` рядом с `vaelis-ui.exe`. Расширение попадает в `SHA256SUMS.txt` до упаковки. Перед запуском ISCC скрипт повторно проверяет распакованную папку. Установка расширения в профиль браузера остаётся ручной. См. [инструкцию для Chrome](../../tools/chrome-route-capture/README.md).
+
+В CI тот же список используется для архива Linux и отдельного `Vaelis-<Version>-chrome-route-capture.zip` с файлом `.sha256`. В отдельном ZIP файл `manifest.json` лежит в корне. Для проверки исходников и копирования в новую пустую папку из корня репозитория выполните
+
+```powershell
+node tools/chrome-route-capture/test_capture.mjs
+node tools/chrome-route-capture/test_popup.mjs
+. ./packaging/rust-windows/extension-assets.ps1
+$stage = Join-Path $env:TEMP ("vaelis-extension-" + [guid]::NewGuid())
+Copy-ExtensionAssets -Destination $stage
+Assert-ExtensionAssets -Root $stage -Verbose
+```
+
 ## Требования
 
 1. Windows x64 и PowerShell 5.1+.
@@ -68,5 +85,6 @@ cargo build --manifest-path rust-core\Cargo.toml --bin vaelis-core --bin vaelis-
 - Сверить версию выпуска с `version` и `versionInfo` в [package-config.json](package-config.json).
 - Проверить совпадение контрольной суммы `.zip.sha256` и всех строк внутри `SHA256SUMS.txt`.
 - Распаковать portable-архив в новую папку с пробелами в пути и запустить по `README-PORTABLE.txt`.
+- Проверить папку `tools/chrome-route-capture` в portable и после установки. Загрузить её в Chrome и проверить, что нет ошибок ресурсов и CSP. Сверить файлы с отдельным ZIP и убедиться, что тесты `test_*.mjs` исключены.
 - Установить `.exe` от обычного пользователя (без UAC): проверить ярлыки, автозапуск, обновление поверх работающего приложения и удаление (с выбором «Нет» и «Да» для данных `%LOCALAPPDATA%`).
 - Убедиться, что внутри архива/установщика нет `*.db`, `*.json` настроек, `*.key`, `*.log` и `storage.key`.

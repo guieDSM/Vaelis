@@ -60,6 +60,16 @@ function message(command) {
   return new Promise(resolve => onMessage({command}, {}, resolve));
 }
 
+assert.equal((await message('invalid')).errorCode, 'unknownCommand');
+assert.equal((await message('stop')).errorCode, 'notActive');
+assert.equal((await message('send')).errorCode, 'noCapture');
+const query = chrome.tabs.query;
+chrome.tabs.query = async () => [{id: 7, url: 'chrome://extensions'}];
+assert.equal((await message('start')).errorCode, 'invalidTab');
+chrome.tabs.query = query;
+chrome.debugger.attach = async () => { throw new Error('private debugger details'); };
+assert.equal((await message('start')).errorCode, 'attachFailed');
+chrome.debugger.attach = async () => {};
 assert.equal((await message('start')).active, true);
 onEvent({tabId: 7}, 'Target.attachedToTarget', {sessionId: 'iframe-1'});
 await new Promise(resolve => setImmediate(resolve));
@@ -112,11 +122,33 @@ vm.runInNewContext(fs.readFileSync(new URL('./background.js', import.meta.url), 
 assert.equal((await message('status')).snapshot.delivered, true);
 assert((await message('status')).snapshot.hosts.some(item => item.host === 'cdn.example.test'));
 failFetch = true;
-assert.match((await message('send')).message, /не принял/);
+assert.equal((await message('send')).errorCode, 'deliveryFailed');
 assert.equal((await message('status')).snapshot.delivered, false);
 failFetch = false;
 assert.equal((await message('send')).snapshot.delivered, true);
 responseStatus = 200;
-assert.equal((await message('send')).snapshot.delivered, false);
+assert.equal((await message('send')).errorCode, 'deliveryFailed');
 assert.equal(fetchCount, 4);
+responseStatus = 204;
+await message('start');
+for (const url of ['file:///private', 'http://0.0.0.0/', 'https://bad-.test/', 'http://[::]/']) {
+  onEvent(frame, 'Network.requestWillBeSent', {requestId: url, request: {url}});
+}
+for (let i = 0; i < 510; i++) {
+  onEvent(frame, 'Network.responseReceived', {requestId: String(i),
+    response: {url: `https://host${i}.example.test/private`, status: i < 110 ? 404 : 200}});
+}
+onDetach({tabId: 7});
+const interrupted = (await message('status')).snapshot;
+assert(interrupted.interrupted);
+assert.equal(interrupted.hosts.length, 500);
+assert.equal(interrupted.hostOverflow, 10);
+assert.equal(interrupted.events.length, 100);
+assert.equal(interrupted.eventOverflow, 10);
+assert.equal(interrupted.observed.length, 100);
+assert(!JSON.stringify(interrupted).includes('private'));
+const retry = message('send');
+assert.equal((await message('status')).pendingCommand, 'send');
+assert.equal((await retry).snapshot.delivered, true);
+assert.equal(fetchCount, 5);
 console.log('capture test passed');

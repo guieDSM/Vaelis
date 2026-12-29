@@ -290,11 +290,11 @@ impl App {
         if c::button(
             ui,
             l.t("Дополнительно", "Advanced"),
-            if form.advanced {
-                icon::CARET_UP
+            Some(if form.advanced {
+                crate::design::icons::Icon::ChevronUp
             } else {
-                icon::CARET_DOWN
-            },
+                crate::design::icons::Icon::ChevronDown
+            }),
             c::Kind::Quiet,
         )
         .clicked()

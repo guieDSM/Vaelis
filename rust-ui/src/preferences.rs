@@ -3,7 +3,7 @@ use crate::{
     core_client::Backend,
     design::{
         themes::{self, CornerStyle, Density},
-        tokens::Appearance,
+        tokens::{Appearance, layout},
     },
     files::{is_reparse, open_regular_nofollow},
     i18n::Lang,
@@ -30,6 +30,51 @@ pub enum Scope {
 }
 pub const MAX_RECENT: usize = 24;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PingMode {
+    #[default]
+    Tcp,
+    Url,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WindowGeometry {
+    #[serde(deserialize_with = "read_size")]
+    pub inner_size: Option<[u32; 2]>,
+    pub maximized: bool,
+}
+
+// Consume the entire field even if one dimension is missing or malformed.
+fn read_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<[u32; 2]>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).ok())
+}
+
+fn read_window<'de, D: serde::Deserializer<'de>>(d: D) -> Result<WindowGeometry, D::Error> {
+    let mut window: WindowGeometry =
+        serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default();
+    window.sanitize();
+    Ok(window)
+}
+
+impl WindowGeometry {
+    pub fn sanitize(&mut self) {
+        self.inner_size = self.inner_size.filter(|s| !s.contains(&0)).map(|mut size| {
+            for (dim, min) in size.iter_mut().zip(layout::MIN) {
+                *dim = (*dim).clamp(min as u32, 8192);
+            }
+            size
+        });
+    }
+
+    pub fn restore_size(mut self) -> [f32; 2] {
+        self.sanitize();
+        self.inner_size
+            .map_or(layout::INITIAL, |s| s.map(|n| n as f32))
+    }
+}
+
 fn default_theme_preset() -> String {
     themes::SYSTEM_PRESET.into()
 }
@@ -47,6 +92,12 @@ fn default_sources_width() -> u16 {
 #[serde(default, deny_unknown_fields)]
 pub struct Preferences {
     pub lang: Lang,
+    #[serde(default)]
+    pub ping_mode: PingMode,
+    #[serde(default, deserialize_with = "read_window")]
+    pub window: WindowGeometry,
+    #[serde(default)]
+    pub extension_setup_version: Option<String>,
     pub theme: Appearance,
     #[serde(default = "default_theme_preset")]
     pub theme_preset: String,
@@ -100,6 +151,9 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             lang: Lang::Ru,
+            ping_mode: PingMode::default(),
+            window: WindowGeometry::default(),
+            extension_setup_version: None,
             theme: Appearance::System,
             theme_preset: themes::SYSTEM_PRESET.into(),
             accent_override: None,
@@ -489,6 +543,10 @@ mod tests {
             fs::write(&file, r#"{"lang":"en","theme":"dark","log_limit":500}"#).unwrap();
             let loaded = Preferences::load(Some(&file)).unwrap();
             assert_eq!(loaded.last_scope, None);
+            assert_eq!(loaded.ping_mode, PingMode::Tcp);
+            assert_eq!(loaded.window, WindowGeometry::default());
+            assert_eq!(loaded.window.restore_size(), [1016., 704.]);
+            assert_eq!(loaded.extension_setup_version, None);
             assert!(loaded.recent_profile_ids.is_empty());
             assert_eq!(loaded.theme, Appearance::Dark);
             assert_eq!(loaded.theme_preset, "apple-dark");
@@ -499,6 +557,60 @@ mod tests {
             assert!(!loaded.compact_sidebar);
             assert!(loaded.accent_override.is_none());
         }
+    }
+
+    #[test]
+    fn ping_geometry_and_extension_version_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("ui.json");
+        for (ping_mode, wire) in [(PingMode::Tcp, "tcp"), (PingMode::Url, "url")] {
+            let prefs = Preferences {
+                ping_mode,
+                window: WindowGeometry {
+                    inner_size: Some([1200, 800]),
+                    maximized: true,
+                },
+                extension_setup_version: Some("0.3.6".into()),
+                ..Default::default()
+            };
+            prefs.save(&file).unwrap();
+            assert_eq!(serde_json::to_value(&prefs).unwrap()["ping_mode"], wire);
+            assert_eq!(Preferences::load(Some(&file)).unwrap(), prefs);
+        }
+    }
+
+    #[test]
+    fn invalid_geometry_is_local_to_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("ui.json");
+        for size in [
+            "null",
+            "[0,720]",
+            "[-1,900]",
+            "[800]",
+            "[1.5,700]",
+            "[800,9999999999]",
+            "false",
+        ] {
+            fs::write(&file, format!(r#"{{"lang":"en","favorites":[42],"window":{{"maximized":true,"inner_size":{size}}}}}"#)).unwrap();
+            let prefs = Preferences::load(Some(&file)).unwrap();
+            assert_eq!(prefs.lang, Lang::En);
+            assert!(prefs.favorites.contains(&42));
+            assert!(prefs.window.maximized);
+            assert_eq!(prefs.window.inner_size, None);
+        }
+        fs::write(&file, r#"{"lang":"en","window":"broken"}"#).unwrap();
+        let prefs = Preferences::load(Some(&file)).unwrap();
+        assert_eq!(prefs.lang, Lang::En);
+        assert_eq!(prefs.window, WindowGeometry::default());
+        let mut window = WindowGeometry {
+            inner_size: Some([1, 99999]),
+            maximized: false,
+        };
+        assert_eq!(window.restore_size(), [720., 8192.]);
+        window.inner_size = Some([99999, 1]);
+        window.sanitize();
+        assert_eq!(window.inner_size, Some([8192, 520]));
     }
 
     #[test]

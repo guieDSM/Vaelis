@@ -80,6 +80,35 @@ mod tests_window {
     use egui::SystemTheme::{Dark, Light, SystemDefault};
 
     #[test]
+    fn capture_timeout_ends_only_the_capture_and_logs_an_operation_error() {
+        let ctx = Context::default();
+        let options = Options::parse(["--mock", "--no-save", "--no-tray"].map(Into::into)).unwrap();
+        let mut app = App::new(
+            &ctx,
+            options,
+            Rc::new(Cell::new(false)),
+            platform::RootWake::fallback(&ctx),
+        );
+        assert!(app.geometry.is_none());
+        for lang in [Lang::Ru, Lang::En] {
+            app.prefs.lang = lang;
+            app.capturing = Some("example.org".into());
+            for message in [WireLog::Probe, WireLog::Capture] {
+                app.event(Event::Log {
+                    at: 1,
+                    level: WireLevel::Error,
+                    message,
+                    code: Some(dto::Error::Timeout),
+                });
+                assert_eq!(app.capturing.is_none(), matches!(message, WireLog::Capture));
+                let entry = app.log.latest_error().unwrap();
+                assert!(entry.message.contains(lang.error(Issue::OperationTimeout)));
+                assert!(!entry.message.contains(lang.error(Issue::Timeout)));
+            }
+        }
+    }
+
+    #[test]
     fn builtin_window_themes_follow_the_resolved_palette() {
         let cases = [
             ("warm-paper", Light),
@@ -160,14 +189,15 @@ mod tests_window {
 mod app_picker;
 mod traffic;
 mod transfer;
+mod window_geometry;
 
 use crate::{
     app_icon::{self, AppIcon, BUILTIN_ICONS},
-    core_client::{Backend, Client, Command as Op, Event, Reply, WireLevel, dto},
+    core_client::{Backend, Client, Command as Op, Event, Log as WireLog, Reply, WireLevel, dto},
     design::{
         components as c,
         themes::{self, CornerStyle, CustomThemeFile, Density, ThemeRuntime, ThemeWatcher},
-        tokens::{self, Appearance, Palette, body, icon_font, layout, medium, size},
+        tokens::{self, Appearance, Palette, body, layout, medium, size},
     },
     files::{self, Clipboard, Destination, FileJob, FileResult, Files},
     i18n::{self, Lang},
@@ -181,10 +211,9 @@ use crate::{
 };
 use dialogs::{Confirm, Decision, Dialog, dialog_buttons, dialog_header};
 use eframe::egui::{
-    self, Align, Align2, Color32, Context, FontId, Layout, Rect, RichText, ScrollArea, Sense,
-    Stroke, Ui, ViewportCommand as Window, pos2, vec2,
+    self, Align, Align2, Color32, Context, FontId, Frame, Layout, Margin, Rect, RichText,
+    ScrollArea, Sense, Stroke, Ui, Vec2, ViewportCommand as Window, pos2, vec2,
 };
-use egui_phosphor::regular as icon;
 use navigation::Page;
 use std::{
     cell::Cell,
@@ -263,8 +292,10 @@ pub fn run() -> eframe::Result {
             options.backend.demo(),
             options.lang.unwrap_or_default(),
         ))
-        .with_inner_size(layout::INITIAL)
+        .with_inner_size(prefs.window.restore_size())
         .with_min_inner_size(layout::MIN)
+        .with_maximized(prefs.window.maximized)
+        .with_clamp_size_to_monitor_size(true)
         .with_app_id("Vaelis-UI")
         .with_drag_and_drop(true);
     if let Ok(icon) = eframe::icon_data::from_png_bytes(&initial_png) {
@@ -388,6 +419,7 @@ struct App {
     store: Store,
     prefs: Preferences,
     prefs_path: Option<PathBuf>,
+    geometry: Option<window_geometry::Tracker>,
     custom_themes: Vec<CustomThemeFile>,
     custom_rev: usize,
     theme_watcher: ThemeWatcher,
@@ -534,6 +566,11 @@ impl App {
             settings,
             speed_ui: Default::default(),
             catalog: catalog::Catalog::default(),
+            geometry: (!cfg!(test)
+                && !options_no_save
+                && options.preview.is_none()
+                && prefs_path.is_some())
+            .then(|| window_geometry::Tracker::new(prefs.window, Instant::now())),
             prefs,
             prefs_path,
             custom_themes,
@@ -666,9 +703,23 @@ impl App {
     }
     fn show_window(&mut self, ctx: &Context) {
         self.tray_popup.close();
-        self.hidden.set(false);
+        let was_hidden = self.hidden.replace(false);
         ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, Window::Visible(true));
         ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, Window::Minimized(false));
+        if was_hidden
+            && let Some(tracker) = &mut self.geometry
+            && tracker.reopen(
+                ctx.input(|i| {
+                    i.raw
+                        .viewports
+                        .get(&egui::ViewportId::ROOT)
+                        .and_then(|v| v.maximized)
+                }),
+                Instant::now(),
+            )
+        {
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, Window::Maximized(true));
+        }
         ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, Window::Focus);
         self.root_wake.request_root();
     }
@@ -1036,6 +1087,7 @@ impl App {
                 Effect::End => {
                     match self.restart.take() {
                         Some(Restart::Core) => {
+                            self.flush_window();
                             self.store.link.phase = Phase::Offline;
                             self.reconnect(ctx);
                             return;
@@ -1335,6 +1387,7 @@ impl App {
             return;
         }
         let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+        self.flush_window();
         if platform::relaunch_elevated(&args) {
             self.prefs.prefer_admin = true;
             self.persist();
@@ -1430,6 +1483,9 @@ impl App {
                 message,
                 code,
             } => {
+                if matches!(message, WireLog::Capture) && code == Some(dto::Error::Timeout) {
+                    self.capturing = None;
+                }
                 let level = match level {
                     WireLevel::Info => Level::Info,
                     WireLevel::Warn => Level::Warn,
@@ -1437,7 +1493,7 @@ impl App {
                 };
                 let msg = l.log(message);
                 let message = code
-                    .map(|e| format!("{msg}. {}", l.error(e.into())))
+                    .map(|e| format!("{msg}. {}", l.error(Issue::from_operation(e))))
                     .unwrap_or_else(|| msg.into());
                 self.log.push(Entry {
                     time: at,
@@ -1455,7 +1511,7 @@ impl App {
                     let manual = self.update.check_job.take().is_some_and(|(_, m)| m);
                     if let Some(err) = error {
                         if manual {
-                            self.update.error = Some(err.into());
+                            self.update.error = Some(Issue::from_operation(err));
                         } else {
                             // Retry transient silent errors after 5 minutes while window is open.
                             self.update.next_auto = Some(Instant::now() + Duration::from_secs(300));
@@ -1466,7 +1522,7 @@ impl App {
                 if self.update.download_job == Some(job_id) {
                     self.update.download_job = None;
                     if let Some(err) = error {
-                        self.update.error = Some(err.into());
+                        self.update.error = Some(Issue::from_operation(err));
                     }
                     return;
                 }
@@ -1530,6 +1586,9 @@ impl App {
                 self.prefs.favorites.clone_from(&self.store.favorites);
             }
             self.prefs.save(path)?;
+            if let Some(tracker) = &mut self.geometry {
+                tracker.saved(self.prefs.window);
+            }
             self.theme_watcher.record_prefs_saved(path);
         }
         Ok(())
@@ -1538,6 +1597,7 @@ impl App {
 
 impl App {
     fn hide_to_tray(&mut self, ctx: &Context) {
+        self.flush_window();
         self.tray_popup.close();
         egui::Popup::close_all(ctx);
         self.hidden.set(true);
@@ -1547,6 +1607,9 @@ impl App {
     fn frame(&mut self, ctx: &Context) {
         if self.exiting {
             return;
+        }
+        if !self.hidden.get() {
+            self.track_window(ctx);
         }
         if ctx.input(|i| i.viewport().close_requested()) {
             self.cancel_theme_editor(ctx);

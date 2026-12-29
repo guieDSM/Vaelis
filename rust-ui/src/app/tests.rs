@@ -117,6 +117,18 @@ impl WindowTest {
         self.click_at(pos);
     }
 
+    #[track_caller]
+    fn click_id(&mut self, id: egui::Id) {
+        self.frame(vec![]);
+        let _ = self.frame(vec![]);
+        let rect = self
+            .ctx
+            .read_response(id)
+            .unwrap_or_else(|| panic!("missing widget response for {id:?}"))
+            .rect;
+        self.click_at(rect.center());
+    }
+
     fn click_at(&mut self, pos: Pos2) {
         let mouse = |pressed| Input::PointerButton {
             pos,
@@ -736,13 +748,12 @@ fn narrow_catalog_and_escape_keep_search_context() {
 fn subscription_probe_recommends_without_starting() {
     use crate::core_client::{CoreClient, Frame, Request};
 
-    struct ProbeClient(Client, Cell<bool>);
+    struct ProbeClient(Client, std::cell::RefCell<Vec<dto::TestKind>>);
     impl CoreClient for ProbeClient {
         fn submit(&self, request: Request) -> Checked<()> {
             if let Op::Test { kind, url, .. } = &request.command {
-                assert_eq!(*kind, dto::TestKind::Url);
                 assert!(url.is_none());
-                self.1.set(true);
+                self.1.borrow_mut().push(*kind);
             }
             self.0.submit(request)
         }
@@ -754,45 +765,54 @@ fn subscription_probe_recommends_without_starting() {
         }
     }
 
-    let mut w = WindowTest::new("--mock");
-    w.size = vec2(1280., 820.);
-    w.app.catalog.filter = Filter {
-        group: Some(2),
-        ..Default::default()
-    };
-    w.app.go(Page::Profiles);
-    let selected = w.app.store.link.selected;
-    let expected = w
-        .app
-        .store
-        .profiles
-        .iter()
-        .filter(|p| p.group == 2 && p.protocol != "autoselector")
-        .map(|p| p.id)
-        .collect::<Vec<_>>();
-    assert_eq!(w.app.store.best_now(2, dto::now()), None);
-    let mut client = ProbeClient(w.app.client.take().unwrap(), Cell::new(false));
-    w.click("Ping");
-    w.app.store.pump(&mut client);
-    assert!(client.1.get());
-    w.app.client = Some(client.0);
-    assert!(w.app.dialog.is_none());
-    assert!(w.app.page == Page::Profiles);
-    w.until(|a| a.store.series.as_ref().is_some_and(|s| s.finished) && !a.store.loading());
-    assert_eq!(w.app.store.test_results.len(), expected.len());
-    let (id, ms) = w.app.store.best_now(2, dto::now()).unwrap();
-    assert!(ms > 0);
-    assert_eq!(w.app.store.test_results[&id].latency_ms, Some(ms));
-    let p = w.app.store.profile(id).unwrap();
-    assert_eq!(p.latency, Some(ms));
-    assert!(p.latency_at > 0);
-    let title = format!("Best now · {} · {} ms", p.label(Lang::En).short_label, ms);
-    w.app.go(Page::Profiles);
-    w.click("Best now");
-    w.click(&title);
-    assert_eq!(w.app.catalog.inspected, Some(id));
-    assert_eq!(w.app.store.link.selected, selected);
-    assert_eq!(w.app.store.link.phase, Phase::Idle);
+    for (mode, expected_kind) in [
+        (crate::preferences::PingMode::Tcp, dto::TestKind::Tcp),
+        (crate::preferences::PingMode::Url, dto::TestKind::Url),
+    ] {
+        let mut w = WindowTest::new("--mock");
+        w.size = vec2(1280., 820.);
+        w.app.prefs.ping_mode = mode;
+        w.app.catalog.filter = Filter {
+            group: Some(2),
+            ..Default::default()
+        };
+        w.app.go(Page::Profiles);
+        let selected = w.app.store.link.selected;
+        let expected = w
+            .app
+            .store
+            .profiles
+            .iter()
+            .filter(|p| p.group == 2 && p.protocol != "autoselector")
+            .map(|p| p.id)
+            .collect::<Vec<_>>();
+        assert_eq!(w.app.store.best_now(2, dto::now()), None);
+        let mut client = ProbeClient(
+            w.app.client.take().unwrap(),
+            std::cell::RefCell::new(Vec::new()),
+        );
+        w.click("Ping");
+        w.app.store.pump(&mut client);
+        assert_eq!(*client.1.borrow(), vec![expected_kind]);
+        w.app.client = Some(client.0);
+        assert!(w.app.dialog.is_none());
+        assert!(w.app.page == Page::Profiles);
+        w.until(|a| a.store.series.as_ref().is_some_and(|s| s.finished) && !a.store.loading());
+        assert_eq!(w.app.store.test_results.len(), expected.len());
+        let (id, ms) = w.app.store.best_now(2, dto::now()).unwrap();
+        assert!(ms > 0);
+        assert_eq!(w.app.store.test_results[&id].latency_ms, Some(ms));
+        let p = w.app.store.profile(id).unwrap();
+        assert_eq!(p.latency, Some(ms));
+        assert!(p.latency_at > 0);
+        let title = format!("Best now · {} · {} ms", p.label(Lang::En).short_label, ms);
+        w.app.go(Page::Profiles);
+        w.click("Best now");
+        w.click(&title);
+        assert_eq!(w.app.catalog.inspected, Some(id));
+        assert_eq!(w.app.store.link.selected, selected);
+        assert_eq!(w.app.store.link.phase, Phase::Idle);
+    }
 }
 
 #[test]
@@ -865,7 +885,7 @@ fn speed_test_compares_current_server_in_one_click() {
 #[test]
 fn inline_speedtest_layout_dismiss_and_cancel_behave_safely() {
     let mut w = WindowTest::new("--mock");
-    w.size = vec2(1016., 1100.);
+    w.size = vec2(1016., 1300.);
     let id = w.app.store.link.current().unwrap();
     w.app.start_speedtest(id, true);
     assert!(w.app.dialog.is_none());
@@ -1056,13 +1076,10 @@ fn diagnostics_render_atlas_and_category_without_raw_emoji() {
                     egui::Shape::Mesh(mesh) if mesh.calc_bounds().size() == vec2(20., 14.) => {
                         flags += 1
                     }
+                    egui::Shape::Circle(c) if c.radius > 0. => ai = true,
                     egui::Shape::Text(t) => {
                         let text = t.galley.text();
                         assert!(!text.contains(['🇪', '🇩', '🇫', '🤖', '⚡', '️']), "{text}");
-                        ai |= text
-                            == crate::design::category_icons::icon_glyph(
-                                crate::server_label::CategoryIcon::Ai,
-                            );
                         if captions.iter().any(|s| s == text) {
                             endpoints += 1;
                             assert!(t.pos.y + t.galley.size().y <= item.clip_rect.bottom() + 1.);
@@ -1073,7 +1090,11 @@ fn diagnostics_render_atlas_and_category_without_raw_emoji() {
             }
             assert_eq!(endpoints, 4);
             assert_eq!(flags, 3);
-            assert!(ai);
+            assert!(
+                ai && crate::design::category_icons::icon_for_category(
+                    crate::server_label::CategoryIcon::Ai
+                ) == crate::design::icons::Icon::CategoryAi
+            );
         }
     }
 }
@@ -1105,8 +1126,16 @@ fn home_modes_and_dns_settings_have_separate_help() {
                 .any(|item| matches!(&item.shape,egui::Shape::Text(t)
             if t.galley.text()==l.system_dns() || t.galley.text().contains("127.0.0.1:")))
         );
-        w.click(icon::INFO);
-        w.frame(vec![]);
+        w.click_id(egui::Id::new("mode_info_proxy"));
+        assert!(
+            w.frame(vec![])
+                .shapes
+                .iter()
+                .any(|item| matches!(&item.shape, egui::Shape::Text(t)
+            if t.galley.text().contains(l.t("системный прокси", "Windows system proxy"))))
+        );
+        egui::Popup::close_all(&w.ctx);
+        w.click_id(egui::Id::new("mode_info_tun"));
         assert!(
             w.frame(vec![])
                 .shapes
@@ -1118,7 +1147,7 @@ fn home_modes_and_dns_settings_have_separate_help() {
         w.app.go(Page::Settings);
         w.app.settings.tab = settings::Section::Dns;
         w.text(l.system_dns());
-        w.click(icon::INFO);
+        w.click_id(egui::Id::new("mode_info_dns"));
         w.text(settings::dns_hint(l));
         egui::Popup::close_all(&w.ctx);
     }
@@ -1144,8 +1173,11 @@ fn advanced_test_dialog_stays_on_profiles() {
     };
     w.app.go(Page::Profiles);
     let selected = w.app.store.link.selected;
-    w.click("…");
-    assert!(matches!(w.app.dialog, Some(Dialog::Test(..))));
+    w.click_id(egui::Id::new("more_tests"));
+    assert!(matches!(
+        w.app.dialog,
+        Some(Dialog::Test(_, dto::TestKind::Tcp, ..))
+    ));
     w.click("Run test");
     assert!(w.app.dialog.is_none());
     assert!(w.app.page == Page::Profiles);
@@ -1252,4 +1284,245 @@ fn close_to_tray_resets_popup_and_popup_reveal_uses_root_wake() {
     assert!(w.app.tray_popup.is_open());
     w.frame(vec![]);
     assert!(w.app.hidden.get());
+}
+
+#[test]
+fn speedtest_timeout_short_sample_and_completion_toast_rules() {
+    let mut w = WindowTest::new("--mock");
+    w.size = vec2(1016., 1100.);
+    let id = w.app.store.link.current().unwrap();
+    w.app.start_speedtest(id, true);
+    w.until(|app| {
+        !app.store.speed.running && app.store.speed.vpn.is_some() && !app.store.loading()
+    });
+    // Generic "Done" toast is suppressed on speed comparison finish.
+    assert!(w.app.notice.is_none());
+
+    // Simulate screenshot-equivalent partial timeout (download failed, upload + ping succeeded).
+    w.app.store.speed.direct = Some(dto::SpeedSample {
+        phase: dto::SpeedPhase::Direct,
+        download_bps: None,
+        upload_bps: Some(49_600_000),
+        latency_ms: Some(26),
+        download_bytes: 0,
+        upload_bytes: 1_048_576,
+        elapsed_ms: 9_000,
+        error: Some(dto::Error::Timeout),
+    });
+    w.app.store.speed.vpn = Some(dto::SpeedSample {
+        phase: dto::SpeedPhase::Vpn,
+        download_bps: Some(69_700_000),
+        upload_bps: Some(6_100_000),
+        latency_ms: Some(64),
+        download_bytes: 10_485_760,
+        upload_bytes: 1_048_576,
+        elapsed_ms: 1_200,
+        error: None,
+    });
+    for (lang, expected_err, forbidden) in [
+        (
+            Lang::Ru,
+            "Скачивание · Сервер измерения не ответил вовремя.",
+            "ядра",
+        ),
+        (
+            Lang::En,
+            "Download · The test server did not respond in time.",
+            "core",
+        ),
+    ] {
+        w.app.prefs.lang = lang;
+        let out = w.frame(vec![]);
+        let rendered = out
+            .shapes
+            .iter()
+            .filter_map(|item| match &item.shape {
+                egui::Shape::Text(t) => Some(t.galley.text()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(rendered.contains(expected_err), "missing {expected_err}");
+        assert!(!rendered.contains(forbidden), "unexpected core copy");
+    }
+
+    // Short-sample fallback (<= 1 MiB) shows badge and omits mismatched % ratio.
+    w.app.store.speed.direct = Some(dto::SpeedSample {
+        phase: dto::SpeedPhase::Direct,
+        download_bps: Some(22_400_000),
+        upload_bps: Some(49_000_000),
+        latency_ms: Some(25),
+        download_bytes: 1_048_576,
+        upload_bytes: 1_048_576,
+        elapsed_ms: 400,
+        error: None,
+    });
+    w.app.prefs.lang = Lang::En;
+    let out = w.frame(vec![]);
+    let rendered = out
+        .shapes
+        .iter()
+        .filter_map(|item| match &item.shape {
+            egui::Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(rendered.contains("Short sample"));
+    assert!(!rendered.contains("of direct speed"));
+    assert!(rendered.contains("+39 ms"));
+
+    // Unrelated successful operation retains normal toast reporting.
+    w.app.event(Event::Finished {
+        job_id: 999_999,
+        changes: None,
+        error: None,
+    });
+    assert!(w.app.notice.is_some());
+}
+
+#[test]
+fn home_hero_optical_alignment_and_spacing_across_states() {
+    for (viewport, lang, connect_first) in [
+        (vec2(1016., 704.), Lang::Ru, false),
+        (vec2(1016., 704.), Lang::Ru, true),
+        (vec2(1016., 704.), Lang::En, false),
+        (vec2(720., 520.), Lang::En, true),
+    ] {
+        let mut w = WindowTest::new("--mock");
+        w.size = viewport;
+        w.app.prefs.lang = lang;
+        if connect_first {
+            w.click(lang.t("Подключиться", "Connect"));
+            w.until(|a| a.store.link.phase == Phase::Online);
+        }
+        w.frame(vec![]);
+        let out = w.frame(vec![]);
+        let orb_cy = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Circle(c) if (c.radius - 23.).abs() < 0.5 => Some(c.center.y),
+                _ => None,
+            })
+            .expect("hero orb circle");
+        let expected_title = w.app.prefs.lang.phase(w.app.store.link.phase);
+        let title_cy = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == expected_title => {
+                    let ink = t.galley.mesh_bounds;
+                    Some(
+                        t.pos.y
+                            + if ink.is_finite() && ink.height() > 0. {
+                                ink.center().y
+                            } else {
+                                t.galley.size().y * 0.5
+                            },
+                    )
+                }
+                _ => None,
+            })
+            .expect("hero title galley");
+        assert!(
+            (title_cy - orb_cy).abs() <= 1.5,
+            "optical offset {} too large at {:?} ({expected_title})",
+            (title_cy - orb_cy).abs(),
+            viewport
+        );
+    }
+}
+
+#[test]
+fn ping_mode_setting_persists_and_initializes_test_dialog() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs_path = dir.path().join("ui.json");
+    let mut w = WindowTest::new("--mock");
+    w.size = vec2(1016., 1280.);
+    w.app.prefs_path = Some(prefs_path.clone());
+    assert_eq!(w.app.prefs.ping_mode, crate::preferences::PingMode::Tcp);
+
+    w.app.go(Page::Settings);
+    w.app.settings.tab = settings::Section::General;
+    w.click("URL");
+    assert_eq!(w.app.prefs.ping_mode, crate::preferences::PingMode::Url);
+    let saved = Preferences::load(Some(&prefs_path)).unwrap();
+    assert_eq!(saved.ping_mode, crate::preferences::PingMode::Url);
+
+    w.app.go(Page::Profiles);
+    w.click_id(egui::Id::new("more_tests"));
+    assert!(matches!(
+        w.app.dialog,
+        Some(Dialog::Test(_, dto::TestKind::Url, ..))
+    ));
+    w.key(Key::Escape, Modifiers::NONE);
+
+    w.app.go(Page::Settings);
+    w.app.settings.tab = settings::Section::General;
+    w.click("TCP");
+    assert_eq!(w.app.prefs.ping_mode, crate::preferences::PingMode::Tcp);
+    let saved = Preferences::load(Some(&prefs_path)).unwrap();
+    assert_eq!(saved.ping_mode, crate::preferences::PingMode::Tcp);
+}
+
+#[test]
+fn extension_onboarding_is_version_aware_collapsible_and_completes_on_capture() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs_path = dir.path().join("ui.json");
+    let ext_dir = dir.path().join("chrome-route-capture");
+    std::fs::create_dir_all(&ext_dir).unwrap();
+    std::fs::write(ext_dir.join("popup.html"), "<html></html>").unwrap();
+    std::fs::write(ext_dir.join("background.js"), "// worker").unwrap();
+    std::fs::write(ext_dir.join("manifest.json"), r#"{"version":"0.3.6"}"#).unwrap();
+
+    let mut w = WindowTest::new("--mock");
+    w.size = vec2(1016., 960.);
+    w.app.prefs_path = Some(prefs_path.clone());
+    w.app.prefs.lang = Lang::En;
+    w.app.routing.extension.candidates_override = Some(vec![ext_dir.clone()]);
+    w.app.routing.extension.refresh();
+    w.app.go(Page::Routes);
+
+    // Unseen version auto-expands setup guide.
+    w.text("Done, installed");
+
+    // Manual collapse is session-local and does not persist acknowledgement.
+    w.click_id(egui::Id::new("extension_guide_toggle"));
+    w.frame(vec![]);
+    assert_eq!(w.app.prefs.extension_setup_version, None);
+
+    // Reopen and confirm installation -> persists version and collapses guide.
+    w.click_id(egui::Id::new("extension_guide_toggle"));
+    w.text("Done, installed");
+    w.click_id(egui::Id::new("extension_guide_done"));
+    w.frame(vec![]);
+    assert_eq!(
+        w.app.prefs.extension_setup_version.as_deref(),
+        Some("0.3.6")
+    );
+
+    // Guide remains reopenable indefinitely after acknowledgement.
+    w.click_id(egui::Id::new("extension_guide_toggle"));
+    w.text("Done, installed");
+    w.click_id(egui::Id::new("extension_guide_toggle"));
+
+    // Bumping bundled extension version auto-expands the update flow.
+    std::fs::write(ext_dir.join("manifest.json"), r#"{"version":"0.3.7"}"#).unwrap();
+    w.app.routing.extension.refresh();
+    w.text("Reloaded extension");
+
+    // Receiving live browser capture acknowledges bundled version and clears capture state.
+    w.app.capturing = Some("example.org".into());
+    w.app.accept_capture(dto::Capture {
+        site: "example.org".into(),
+        events: vec![],
+        observed: vec!["cdn.example.org".into()],
+        blocked: 1,
+    });
+    assert!(w.app.capturing.is_none());
+    assert_eq!(
+        w.app.prefs.extension_setup_version.as_deref(),
+        Some("0.3.7")
+    );
 }
