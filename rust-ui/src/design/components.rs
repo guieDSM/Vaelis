@@ -96,6 +96,28 @@ pub fn trailing<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
         .inner
 }
 
+/// Allocates a wrapping-safe horizontal slot inside `ui.horizontal_wrapped`.
+pub fn wrapped_group<R>(
+    ui: &mut Ui,
+    enabled: bool,
+    width: f32,
+    height: f32,
+    content: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let w = width.min(ui.available_size().x).max(0.);
+    ui.allocate_ui_with_layout(
+        vec2(w, height),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            if !enabled {
+                ui.disable();
+            }
+            content(ui)
+        },
+    )
+    .inner
+}
+
 pub fn surface<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
     surface_with_margin(ui, Margin::symmetric(16, 8), content)
 }

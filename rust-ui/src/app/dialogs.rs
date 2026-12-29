@@ -834,8 +834,8 @@ impl App {
         c::rule(ui);
         if server && let Some(&i) = rows.get(picker.cursor.unwrap_or_default()) {
             let id = self.store.profiles[i].id;
-            ui.horizontal_wrapped(|ui| {
-                ui.add_enabled_ui(self.store.link.ready(), |ui| {
+            ui.add_enabled_ui(self.store.link.ready(), |ui| {
+                ui.horizontal_wrapped(|ui| {
                     if c::primary(ui, l.connect(), Some(Icon::Power)).clicked() {
                         choose = Some(id);
                         connect = true;

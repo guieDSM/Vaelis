@@ -827,40 +827,58 @@ impl App {
                         "URL website latency test through each server",
                     )
                 };
-                let ping = ui
-                    .add_enabled_ui(enabled, |ui| {
-                        c::plain(ui, l.t("Пинг", "Ping"), Some(Icon::Latency))
-                            .on_hover_text(ping_tip)
-                            .clicked()
-                    })
-                    .inner;
+                let rt = ThemeRuntime::get(ui.ctx());
+                let p = Palette::get(ui);
+                let ping_label = l.t("Пинг", "Ping");
                 let mode_tag = if default_kind == dto::TestKind::Tcp {
                     "TCP"
                 } else {
                     "URL"
                 };
-                let p = Palette::get(ui);
-                Frame::new()
-                    .fill(p.field)
-                    .stroke(Stroke::new(1_f32, p.line))
-                    .corner_radius(6)
-                    .inner_margin(Margin::symmetric(6, 2))
-                    .show(ui, |ui| {
-                        c::caption(ui, mode_tag);
-                    })
-                    .response
-                    .on_hover_text(ping_tip);
-                let advanced = ui
-                    .add_enabled_ui(enabled, |ui| {
-                        c::tool_with_id(
-                            ui,
-                            egui::Id::new("more_tests"),
-                            Icon::More,
-                            l.t("Другие проверки", "More tests"),
-                        )
+                let ping_w = c::button_width(ui, ping_label, true);
+                let tag_w = c::text_width(ui, mode_tag, body(rt.caption_size)) + 14.;
+                let more_w = rt.control;
+                let gap = ui.spacing().item_spacing.x;
+                let cluster_w = ping_w + gap + tag_w + gap + more_w;
+                let draw_ping = |ui: &mut Ui| {
+                    c::plain(ui, ping_label, Some(Icon::Latency))
+                        .on_hover_text(ping_tip)
                         .clicked()
+                };
+                let draw_tag = |ui: &mut Ui| {
+                    Frame::new()
+                        .fill(p.field)
+                        .stroke(Stroke::new(1_f32, p.line))
+                        .corner_radius(6)
+                        .inner_margin(Margin::symmetric(6, 2))
+                        .show(ui, |ui| {
+                            c::caption(ui, mode_tag);
+                        })
+                        .response
+                        .on_hover_text(ping_tip);
+                };
+                let draw_more = |ui: &mut Ui| {
+                    c::tool_with_id(
+                        ui,
+                        egui::Id::new("more_tests"),
+                        Icon::More,
+                        l.t("Другие проверки", "More tests"),
+                    )
+                    .clicked()
+                };
+                let (ping, advanced) = if cluster_w <= ui.available_size().x {
+                    c::wrapped_group(ui, true, cluster_w, rt.control, |ui| {
+                        let ping = ui.add_enabled_ui(enabled, draw_ping).inner;
+                        draw_tag(ui);
+                        let advanced = ui.add_enabled_ui(enabled, draw_more).inner;
+                        (ping, advanced)
                     })
-                    .inner;
+                } else {
+                    let ping = c::wrapped_group(ui, enabled, ping_w, rt.control, draw_ping);
+                    c::wrapped_group(ui, true, tag_w, rt.control, draw_tag);
+                    let advanced = c::wrapped_group(ui, enabled, more_w, rt.control, draw_more);
+                    (ping, advanced)
+                };
                 if ping || advanced {
                     let ids = shown.map(|p| p.id).collect();
                     if ping {
@@ -1045,8 +1063,8 @@ impl App {
                     if space > 0. {
                         ui.add_space(space);
                     }
-                    ui.add_enabled_ui(ready, |ui| {
-                        ui.horizontal_wrapped(|ui| {
+                    if actions_width <= ui.available_size().x {
+                        c::wrapped_group(ui, ready, actions_width, rt.control, |ui| {
                             if c::primary(ui, l.add(), Some(Icon::Plus)).clicked() {
                                 self.new_profile();
                             }
@@ -1054,7 +1072,23 @@ impl App {
                                 self.import_profiles(None);
                             }
                         });
-                    });
+                    } else {
+                        for (kind, label, icon, is_add) in [
+                            (c::Kind::Primary, l.add(), Icon::Plus, true),
+                            (c::Kind::Default, l.import(), Icon::Import, false),
+                        ] {
+                            let w = c::button_width(ui, label, true);
+                            if c::wrapped_group(ui, ready, w, rt.control, |ui| {
+                                c::button(ui, label, Some(icon), kind).clicked()
+                            }) {
+                                if is_add {
+                                    self.new_profile();
+                                } else {
+                                    self.import_profiles(None);
+                                }
+                            }
+                        }
+                    }
                 });
                 ui.add_space(if compact_h { 2. } else { 9. });
 

@@ -1953,3 +1953,51 @@ fn parse_server_label_recognizes_expanded_countries_and_guards_ambiguous_words()
         assert_ne!(code, Some(rejected), "false positive {rejected} on {raw:?}");
     }
 }
+
+#[test]
+fn source_header_controls_wrap_inside_viewport_across_scales_and_sizes() {
+    use crate::preferences::PingMode;
+
+    let mut w = WindowTest::new("--mock");
+    w.app.go(Page::Profiles);
+    w.app.catalog.filter.group = Some(2);
+    for (mode, expected) in [
+        (PingMode::Url, dto::TestKind::Url),
+        (PingMode::Tcp, dto::TestKind::Tcp),
+    ] {
+        w.app.prefs.ping_mode = mode;
+        for lang in [Lang::En, Lang::Ru] {
+            w.app.prefs.lang = lang;
+            for scale in [100, 120, 130] {
+                w.app.prefs.font_scale = scale;
+                w.app.apply_theme_now(&w.ctx);
+                for size in [
+                    vec2(1016., 1280.),
+                    layout::INITIAL.into(),
+                    layout::MIN.into(),
+                    vec2(610., 520.),
+                ] {
+                    w.size = size;
+                    w.frame(vec![]);
+                    let _ = w.frame(vec![]);
+                    let visible = Rect::from_min_size(Pos2::ZERO, w.size);
+                    let rect = w
+                        .ctx
+                        .read_response(egui::Id::new("more_tests"))
+                        .expect("more_tests widget response")
+                        .rect;
+                    assert!(
+                        visible.contains_rect(rect),
+                        "more_tests rect {rect:?} clipped outside {visible:?} for {mode:?} {lang:?} scale={scale}"
+                    );
+                    w.click_id(egui::Id::new("more_tests"));
+                    assert!(
+                        matches!(w.app.dialog, Some(Dialog::Test(_, kind, ..)) if kind == expected),
+                        "failed to open {expected:?} Test dialog for {lang:?} scale={scale} at {size:?}"
+                    );
+                    w.app.dismiss();
+                }
+            }
+        }
+    }
+}
